@@ -6,11 +6,15 @@ import { CANONICAL_FACULTY } from "@/lib/canonicalCampus";
 interface TeacherMetricBentoProps {
   totalAssignedStudents: number;
   sessionCount: number;
+  office?: string;
+  officeHours?: string;
 }
 
 export function TeacherMetricBento({
   totalAssignedStudents,
   sessionCount,
+  office = CANONICAL_FACULTY.office,
+  officeHours = CANONICAL_FACULTY.officeHours,
 }: TeacherMetricBentoProps) {
   return (
     <section>
@@ -97,12 +101,12 @@ export function TeacherMetricBento({
           </div>
           <div className="flex items-baseline">
             <span className="text-base font-semibold text-fg tracking-tight font-sans tabular-nums">
-              Today {CANONICAL_FACULTY.officeHours.replace(/^Mon\s+/, "")}
+              Today {officeHours.replace(/^Mon\s+/, "")}
             </span>
           </div>
           <p className="text-xs text-fg-muted mt-2 flex items-center gap-1.5 font-normal">
             <MapPin className="w-3.5 h-3.5 text-brand shrink-0" />
-            <span>{CANONICAL_FACULTY.office} • 3 student slots booked</span>
+            <span>{office} • Consultation hours</span>
           </p>
         </div>
       </div>

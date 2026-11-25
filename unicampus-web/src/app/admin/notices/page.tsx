@@ -67,6 +67,7 @@ export default function AdminNoticesPage() {
   }, []);
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
     queueMicrotask(() => {
       loadNotices();
       setDepartments(adminService.getDepartments());

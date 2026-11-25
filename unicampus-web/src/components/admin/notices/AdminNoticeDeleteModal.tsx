@@ -1,6 +1,7 @@
 "use client";
 
 import { Trash2 } from "lucide-react";
+import { Button, Modal } from "@/components/ui";
 
 interface AdminNoticeDeleteModalProps {
   confirmDeleteId: string | null;
@@ -13,13 +14,16 @@ export function AdminNoticeDeleteModal({
   onCancel,
   onConfirmDelete,
 }: AdminNoticeDeleteModalProps) {
-  if (!confirmDeleteId) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="w-full max-w-md rounded-2xl bg-surface border border-danger/30 shadow-xl p-6 text-center">
+    <Modal
+      open={Boolean(confirmDeleteId)}
+      onClose={onCancel}
+      hideCloseButton
+      className="max-w-md border-danger/30"
+    >
+      <div className="text-center">
         <div className="w-11 h-11 rounded-xl bg-danger-light border border-danger/20 flex items-center justify-center mx-auto mb-3.5">
-          <Trash2 className="w-5 h-5 text-danger" />
+          <Trash2 className="w-5 h-5 text-danger" aria-hidden="true" />
         </div>
         <h3 className="text-base font-semibold text-fg mb-1.5">
           Delete Announcement Broadcast?
@@ -28,22 +32,20 @@ export function AdminNoticeDeleteModal({
           This notice will be permanently deleted from the student noticeboard and administrative records.
         </p>
         <div className="flex items-center justify-center gap-2.5">
-          <button
-            type="button"
-            onClick={onCancel}
-            className="min-h-[40px] px-4 py-2 bg-canvas hover:bg-surface-2 text-fg border border-line rounded-xl font-semibold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-          >
+          <Button variant="secondary" size="sm" onClick={onCancel}>
             Cancel
-          </button>
-          <button
-            type="button"
-            onClick={() => onConfirmDelete(confirmDeleteId)}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-danger hover:opacity-90 text-on-brand text-xs font-semibold transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => {
+              if (confirmDeleteId) onConfirmDelete(confirmDeleteId);
+            }}
           >
             Confirm Delete
-          </button>
+          </Button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

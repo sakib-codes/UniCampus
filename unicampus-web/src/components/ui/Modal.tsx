@@ -12,12 +12,15 @@ export interface ModalProps {
   onClose: () => void;
   title?: React.ReactNode;
   description?: React.ReactNode;
+  icon?: React.ReactNode;
   footer?: React.ReactNode;
   size?: ModalSize;
   closeOnBackdrop?: boolean;
   closeOnEsc?: boolean;
+  hideCloseButton?: boolean;
   children: React.ReactNode;
   className?: string;
+  bodyClassName?: string;
 }
 
 const sizeClasses: Record<ModalSize, string> = {
@@ -32,12 +35,15 @@ export function Modal({
   onClose,
   title,
   description,
+  icon,
   footer,
   size = "md",
   closeOnBackdrop = true,
   closeOnEsc = true,
+  hideCloseButton = false,
   children,
   className,
+  bodyClassName,
 }: ModalProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -91,7 +97,7 @@ export function Modal({
           key="modal-backdrop"
           initial={shouldReduceMotion ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
+          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, transition: { duration: 0.14, ease: "easeIn" } }}
           transition={transition}
           className="fixed inset-0 z-[60] flex items-center justify-center p-4"
         >
@@ -121,33 +127,42 @@ export function Modal({
             )}
           >
             {(title || description) && (
-              <div className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-5 pb-4 border-b border-line">
-                <div className="min-w-0">
-                  {title && (
-                    <h2 id={titleId} className="text-lg font-semibold text-fg tracking-tight">
-                      {title}
-                    </h2>
+              <div className="flex items-start justify-between gap-4 px-5 sm:px-6 pt-5 pb-4 border-b border-line shrink-0">
+                <div className="flex items-center gap-3 min-w-0">
+                  {icon && (
+                    <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand/25 text-brand flex items-center justify-center shrink-0">
+                      {icon}
+                    </div>
                   )}
-                  {description && (
-                    <p id={descriptionId} className="text-sm text-fg-muted mt-1">
-                      {description}
-                    </p>
-                  )}
+                  <div className="min-w-0">
+                    {title && (
+                      <h2 id={titleId} className="text-base sm:text-lg font-semibold text-fg tracking-tight truncate">
+                        {title}
+                      </h2>
+                    )}
+                    {description && (
+                      <p id={descriptionId} className="text-xs sm:text-sm text-fg-muted mt-0.5">
+                        {description}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close modal"
-                  className="min-w-[44px] min-h-[44px] -mt-1.5 -mr-2 rounded-xl inline-flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer shrink-0"
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
+                {!hideCloseButton && (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    aria-label="Close modal"
+                    className="min-w-[44px] min-h-[44px] -mt-1.5 -mr-2 rounded-xl inline-flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             )}
 
-            {!title && !description && (
-              <div className="flex justify-end px-4 pt-3">
+            {!title && !description && !hideCloseButton && (
+              <div className="flex justify-end px-4 pt-3 shrink-0">
                 <button
                   type="button"
                   onClick={onClose}
@@ -159,12 +174,12 @@ export function Modal({
               </div>
             )}
 
-            <div className="px-5 sm:px-6 py-5 overflow-y-auto flex-1">
+            <div className={cn("px-5 sm:px-6 py-5 overflow-y-auto flex-1", bodyClassName)}>
               {children}
             </div>
 
             {footer && (
-              <div className="px-5 sm:px-6 py-4 border-t border-line bg-surface-2/40 flex flex-wrap items-center justify-end gap-2.5">
+              <div className="px-5 sm:px-6 py-4 border-t border-line bg-surface-2/40 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
                 {footer}
               </div>
             )}

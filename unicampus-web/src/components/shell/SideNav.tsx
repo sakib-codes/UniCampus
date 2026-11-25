@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
@@ -12,12 +13,33 @@ import {
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
   PORTAL_NAV,
+  adaptPortalNavItems,
+  hasAnyOpenOrHybridAdvising,
   isNavItemActive,
   resolveNavBadge,
   type NavItem,
   type PortalRole,
 } from "@/lib/navigation";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  readAdminSettings,
+} from "@/lib/adminSettings";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { BUILT_IN_ACADEMIC_PROGRAMS } from "@/lib/academicPrograms";
+import {
+  DEFAULT_INSTITUTION_BRANDING,
+  getInstitutionBranding,
+  getStudentNavLabels,
+  isSchoolOrCollegeTier,
+  resolveInstitutionTerminology,
+} from "@/lib/programTerminology";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
+
+const emptySubscribe = () => () => {};
 
 export const NAV_GROUPS: Record<
   PortalRole,
@@ -28,12 +50,12 @@ export const NAV_GROUPS: Record<
     {
       key: "academic",
       label: "Academic",
-      ids: ["users", "departments", "routine"],
+      ids: ["programs", "users", "departments", "routine", "results", "promotion"],
     },
     {
       key: "operations",
       label: "Operations",
-      ids: ["notices", "finance", "analytics", "settings"],
+      ids: ["certificates", "notices", "finance", "analytics", "settings"],
     },
   ],
   student: [
@@ -77,10 +99,132 @@ export function SideNav({
 }: SideNavProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { currentUser, isDeptAdmin, logout } = useAdminAuth();
+  const { currentUser, isDeptAdmin, isDemoMode, logout } = useAdminAuth();
   const reduceMotion = useReducedMotion();
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const [syncTick, setSyncTick] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setSyncTick((t) => t + 1);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
 
   const config = PORTAL_NAV[role];
+
+  const branding = useMemo(() => {
+    void syncTick;
+    if (!mounted) return DEFAULT_INSTITUTION_BRANDING;
+    return getInstitutionBranding(readAdminSettings());
+  }, [mounted, syncTick]);
+
+  const enabledPrograms = useMemo(() => {
+    void syncTick;
+    if (!mounted) return [];
+    try {
+      return adminService.getEnabledPrograms();
+    } catch {
+      return [];
+    }
+  }, [mounted, syncTick]);
+
+  const institutionTerminology = useMemo(
+    () => resolveInstitutionTerminology(enabledPrograms),
+    [enabledPrograms]
+  );
+
+  const isSchoolOnlyMode = useMemo(
+    () =>
+      enabledPrograms.length > 0 &&
+      enabledPrograms.every((p) => isSchoolOrCollegeTier(p.tier_category)),
+    [enabledPrograms]
+  );
+
+  const desktopItems = useMemo(() => {
+    void syncTick;
+    if (!mounted) return config.desktop;
+    if (role === "admin") {
+      return config.desktop.map((item) =>
+        item.id === "departments"
+          ? { ...item, label: institutionTerminology.unitLabelPlural }
+          : item
+      );
+    }
+    try {
+      const programs = adminService.getPrograms();
+      const departments = adminService.getDepartments();
+      const subjects = adminService.getSubjects();
+      const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+
+      if (role === "student") {
+        const student = resolveStudentIdentity(
+          currentUser,
+          isDemoMode,
+          departments,
+          programs,
+          subjects
+        );
+        const program =
+          programPool.find(
+            (p) => p.id === student.programId || p.slug === student.programSlug
+          ) ?? null;
+        const dept =
+          departments.find(
+            (d) =>
+              d.id === student.departmentId ||
+              d.code.toLowerCase() === student.departmentCode.toLowerCase()
+          ) ?? null;
+        const isClosedInDemo =
+          isDemoMode &&
+          (dept?.credit_mode === "closed" ||
+            ((!dept?.credit_mode || dept.credit_mode === "inherit") &&
+              program?.default_credit_mode === "closed"));
+        const advisingEnabled = isDemoMode
+          ? !isClosedInDemo
+          : student.effectiveAdvisingState.advisingEnabled;
+        const labels = getStudentNavLabels({ program, advisingEnabled });
+        return adaptPortalNavItems("student", config.desktop, {
+          studentAdvisingLabel: advisingEnabled ? "Advising" : labels.advisingLabel,
+          studentFacultyLabel: labels.facultyLabel,
+        });
+      }
+
+      if (role === "teacher") {
+        const teacherAdvisingEnabled = hasAnyOpenOrHybridAdvising(
+          programs,
+          departments,
+          subjects,
+          isDemoMode
+        );
+        return adaptPortalNavItems("teacher", config.desktop, {
+          teacherAdvisingEnabled,
+        });
+      }
+    } catch {
+      return config.desktop;
+    }
+    return config.desktop;
+  }, [
+    mounted,
+    role,
+    syncTick,
+    config.desktop,
+    currentUser,
+    isDemoMode,
+    institutionTerminology.unitLabelPlural,
+  ]);
 
   const defaultName =
     role === "admin"
@@ -89,14 +233,23 @@ export function SideNav({
       ? "Dr. Asif Rahman"
       : "Sakib Ahmed";
 
-  const displayName = currentUser?.full_name || defaultName;
+  const rawDisplayName = currentUser?.full_name || defaultName;
+  const displayName =
+    role === "admin" &&
+    isSchoolOnlyMode &&
+    rawDisplayName.toLowerCase() === "university admin"
+      ? "School Admin"
+      : rawDisplayName;
   const displayMeta =
     role === "admin"
       ? isDeptAdmin
-        ? "Department Admin"
+        ? isSchoolOnlyMode
+          ? "Wing Admin"
+          : "Department Admin"
         : "Admin"
       : role === "teacher"
-      ? currentUser?.department_name || "Faculty"
+      ? currentUser?.department_name ||
+        (isSchoolOnlyMode ? "Teacher" : "Faculty")
       : currentUser?.student_id || "Student";
 
   return (
@@ -116,18 +269,18 @@ export function SideNav({
           <Link
             href={config.homeHref}
             className="flex items-center gap-2.5 min-w-0 rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            title={`UniCampus ${config.portalLabel}`}
+            title={`${branding.name} ${config.portalLabel}`}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src="/images/unicampus_logo.png"
-              alt="UniCampus"
+              src={branding.logoUrl || "/images/unicampus_logo.png"}
+              alt={branding.name}
               className="w-8 h-8 rounded-xl object-contain shrink-0"
             />
             {!collapsed && (
               <div className="min-w-0">
                 <p className="text-[15px] font-semibold tracking-tight text-fg truncate leading-tight">
-                  UniCampus
+                  {branding.name}
                 </p>
                 <p className="text-xs text-fg-muted truncate leading-tight">
                   {config.portalLabel}
@@ -247,7 +400,7 @@ export function SideNav({
                     const groupItems = group.ids
                       .map((id) => {
                         renderedIds.add(id);
-                        return config.desktop.find((item) => item.id === id);
+                        return desktopItems.find((item) => item.id === id);
                       })
                       .filter((item): item is NavItem => Boolean(item));
                     if (groupItems.length === 0) return null;
@@ -261,14 +414,14 @@ export function SideNav({
                     );
                   })}
                   {/* Failsafe to ensure zero dropped navigation items */}
-                  {config.desktop
+                  {desktopItems
                     .filter((item) => !renderedIds.has(item.id))
                     .map(renderNavItem)}
                 </div>
               );
             }
 
-            return config.desktop.map(renderNavItem);
+            return desktopItems.map(renderNavItem);
           })()}
         </nav>
       </div>

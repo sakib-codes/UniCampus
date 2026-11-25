@@ -13,7 +13,22 @@ import {
 } from "lucide-react";
 import { SearchIcon, type SearchIconHandle } from "@/components/icons/search";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { adminService } from "@/lib/services/adminService";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  readAdminSettings,
+} from "@/lib/adminSettings";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { BUILT_IN_ACADEMIC_PROGRAMS } from "@/lib/academicPrograms";
+import {
+  DEFAULT_INSTITUTION_BRANDING,
+  getInstitutionBranding,
+  getStudentNavLabels,
+  resolveInstitutionTerminology,
+} from "@/lib/programTerminology";
 import type { PortalRole } from "@/lib/navigation";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { NotificationsMenu } from "@/components/shell/NotificationsMenu";
@@ -39,6 +54,7 @@ export function TopBar({
   onOpenShortcuts,
 }: TopBarProps) {
   const {
+    currentUser,
     isSuperAdmin,
     isDeptAdmin,
     adminDepartmentName,
@@ -55,19 +71,107 @@ export function TopBar({
     () => false
   );
   const [scopeOpen, setScopeOpen] = useState(false);
+  const [syncTick, setSyncTick] = useState(0);
   const scopeRef = useRef<HTMLDivElement>(null);
   const mobileSearchRef = useRef<SearchIconHandle>(null);
   const desktopSearchRef = useRef<SearchIconHandle>(null);
   const reduceMotion = useReducedMotion();
 
+  useEffect(() => {
+    const bump = () => setSyncTick((t) => t + 1);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+
+  const branding = useMemo(() => {
+    void syncTick;
+    if (!mounted) return DEFAULT_INSTITUTION_BRANDING;
+    return getInstitutionBranding(readAdminSettings());
+  }, [mounted, syncTick]);
+
+  const institutionTerminology = useMemo(() => {
+    void syncTick;
+    if (!mounted) return resolveInstitutionTerminology([]);
+    try {
+      return resolveInstitutionTerminology(adminService.getEnabledPrograms());
+    } catch {
+      return resolveInstitutionTerminology([]);
+    }
+  }, [mounted, syncTick]);
+
+  const resolvedTitle = useMemo(() => {
+    void syncTick;
+    if (!mounted) return title;
+    if (role === "admin" && pathname?.startsWith("/admin/departments")) {
+      return institutionTerminology.unitLabelPlural;
+    }
+    if (role !== "student") return title;
+    if (pathname !== "/advising" && pathname !== "/teachers") return title;
+    try {
+      const programs = adminService.getPrograms();
+      const departments = adminService.getDepartments();
+      const subjects = adminService.getSubjects();
+      const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+      const student = resolveStudentIdentity(
+        currentUser,
+        isDemoMode,
+        departments,
+        programs,
+        subjects
+      );
+      const program =
+        programPool.find(
+          (p) => p.id === student.programId || p.slug === student.programSlug
+        ) ?? null;
+      const dept =
+        departments.find(
+          (d) =>
+            d.id === student.departmentId ||
+            d.code.toLowerCase() === student.departmentCode.toLowerCase()
+        ) ?? null;
+      const isClosedInDemo =
+        isDemoMode &&
+        (dept?.credit_mode === "closed" ||
+          ((!dept?.credit_mode || dept.credit_mode === "inherit") &&
+            program?.default_credit_mode === "closed"));
+      const advisingEnabled = isDemoMode
+        ? !isClosedInDemo
+        : student.effectiveAdvisingState.advisingEnabled;
+      const labels = getStudentNavLabels({ program, advisingEnabled });
+      if (pathname === "/advising") return labels.advisingLabel;
+      if (pathname === "/teachers") return labels.facultyLabel;
+    } catch {
+      return title;
+    }
+    return title;
+  }, [
+    mounted,
+    role,
+    title,
+    pathname,
+    syncTick,
+    currentUser,
+    isDemoMode,
+    institutionTerminology.unitLabelPlural,
+  ]);
+
   const departments = useMemo(() => {
+    void syncTick;
     if (!mounted || role !== "admin") return [];
     try {
       return adminService.getDepartments();
     } catch {
       return [];
     }
-  }, [mounted, role]);
+  }, [mounted, role, syncTick]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -88,10 +192,13 @@ export function TopBar({
 
   const activeScopeDepartment = departments.find((d) => d.id === effectiveDeptId);
   const activeScopeLabel = isDeptAdmin
-    ? adminDepartmentName || activeScopeDepartment?.code || "Department"
+    ? adminDepartmentName ||
+      activeScopeDepartment?.code ||
+      institutionTerminology.unitLabel
     : activeScopeDeptId === "all"
-    ? "All Departments"
-    : departments.find((d) => d.id === activeScopeDeptId)?.code || "Department";
+    ? `All ${institutionTerminology.unitLabelPlural}`
+    : departments.find((d) => d.id === activeScopeDeptId)?.code ||
+      institutionTerminology.unitLabel;
 
   return (
     <header className="h-14 sticky top-0 z-30 bg-surface/85 backdrop-blur-md border-b border-line px-3 sm:px-4 md:px-6 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 select-none">
@@ -99,10 +206,19 @@ export function TopBar({
       <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
         <Link
           href={homeHref}
-          aria-label={`UniCampus ${section}`}
-          className="md:hidden w-8 h-8 rounded-lg bg-brand-soft text-brand flex items-center justify-center shrink-0"
+          aria-label={`${branding.name} ${section}`}
+          className="md:hidden w-8 h-8 rounded-lg bg-brand-soft text-brand flex items-center justify-center shrink-0 overflow-hidden"
         >
-          <GraduationCap className="w-[18px] h-[18px]" />
+          {branding.logoUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={branding.logoUrl}
+              alt={branding.name}
+              className="w-8 h-8 object-contain"
+            />
+          ) : (
+            <GraduationCap className="w-[18px] h-[18px]" />
+          )}
         </Link>
 
         <div className="flex items-center gap-2 min-w-0">
@@ -111,7 +227,7 @@ export function TopBar({
           </span>
           <span className="hidden lg:inline text-fg-subtle shrink-0">/</span>
           <span className="text-sm sm:text-[15px] font-semibold text-fg truncate">
-            {title}
+            {resolvedTitle}
           </span>
           {mounted && isDemoMode && (
             <span

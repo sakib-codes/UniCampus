@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowRight,
   ArrowLeft,
@@ -17,29 +17,59 @@ import {
   ShieldAlert,
   Upload,
 } from "lucide-react";
-import { adminService } from "@/lib/services/adminService";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  hydrateAdminSettingsFromSupabase,
+  readAdminSettings,
+} from "@/lib/adminSettings";
+import { BUILT_IN_ACADEMIC_PROGRAMS } from "@/lib/academicPrograms";
+import {
+  DEFAULT_INSTITUTION_BRANDING,
+  getInstitutionBranding,
+  isSchoolOrCollegeTier,
+  resolveInstitutionTerminology,
+  resolveProgramTerminology,
+  type InstitutionBranding,
+} from "@/lib/programTerminology";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
+  type AcademicProgram,
+  type AcademicTermName,
   type BoardExamRecord,
   type Department,
-  type OrdinalSemesterName,
   type Profile,
+  type UndergradDossierRecord,
   type UserRoleType,
 } from "@/types/admin";
 import { INITIAL_DEPARTMENTS } from "@/lib/mockData";
-import { getSemesterIndex } from "@/lib/canonicalCampus";
-import { getAcademicYearForSemester } from "@/lib/canonicalCampus";
+import {
+  getAcademicYearForSemester,
+  getSemesterIndex,
+} from "@/lib/canonicalCampus";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { Button, buttonVariants } from "@/components/ui/Button";
+import { Collapse } from "@/components/ui/Collapse";
 import { AcademicIdCard } from "@/components/common/AcademicIdCard";
-import { CampusLottie, type CampusAnimationName } from "@/components/common/CampusLottie";
+import {
+  CampusLottie,
+  type CampusAnimationName,
+} from "@/components/common/CampusLottie";
 import {
   INITIAL_STUDENT_FORM,
   INITIAL_TEACHER_FORM,
+  getDesignationsForTier,
+  getProgramsForDepartment,
   type StudentRegistrationForm,
   type TeacherRegistrationForm,
 } from "@/components/register/registerConstants";
-import { StudentRegistrationSteps } from "@/components/register/StudentRegistrationSteps";
+import {
+  StudentRegistrationSteps,
+  filterDepartmentsForProgram,
+} from "@/components/register/StudentRegistrationSteps";
 import { TeacherRegistrationSteps } from "@/components/register/TeacherRegistrationSteps";
 import { ContactVerificationStep } from "@/components/register/ContactVerificationStep";
 import { ApplicationStatusPanel } from "@/components/register/ApplicationStatusPanel";
@@ -50,11 +80,17 @@ interface StepMeta {
   animation: CampusAnimationName;
 }
 
-function getStepMeta(step: number, role: "student" | "teacher"): StepMeta {
+function getStepMeta(
+  step: number,
+  role: "student" | "teacher",
+  branding: InstitutionBranding,
+  selectedProgram?: AcademicProgram
+): StepMeta {
   if (step === 0) {
     return {
-      title: "Join UniCampus",
-      subtitle: "Choose how you will use the university portal.",
+      title: `Join ${branding.name}`,
+      subtitle:
+        branding.tagline || "Choose how you will use the academic portal.",
       animation: "rocket",
     };
   }
@@ -68,7 +104,8 @@ function getStepMeta(step: number, role: "student" | "teacher"): StepMeta {
   if (step === 2) {
     return {
       title: "Verify your email & phone",
-      subtitle: "Confirm both with a 6-digit OTP so we can protect your account.",
+      subtitle:
+        "Confirm both with a 6-digit OTP so we can protect your account.",
       animation: "rocket",
     };
   }
@@ -88,16 +125,33 @@ function getStepMeta(step: number, role: "student" | "teacher"): StepMeta {
         }
       : {
           title: "Emergency contact & address",
-          subtitle: "Kept private for faculty HR and campus administration.",
+          subtitle: "Kept private for HR and campus administration.",
           animation: "routine",
         };
   }
   if (step === 5) {
-    return role === "student"
+    if (role === "student") {
+      const isSchool = isSchoolOrCollegeTier(selectedProgram?.tier_category);
+      return isSchool
+        ? {
+            title: "Choose your program & class",
+            subtitle:
+              "Select your enabled academic level, class or year, and group.",
+            animation: "routine",
+          }
+        : {
+            title: "Choose your department & program",
+            subtitle:
+              "Select your academic program, department, and semester track.",
+            animation: "routine",
+          };
+    }
+    const isSchool = isSchoolOrCollegeTier(selectedProgram?.tier_category);
+    return isSchool
       ? {
-          title: "Choose your department & program",
-          subtitle: "Select your department, degree program, and semester track.",
-          animation: "routine",
+          title: "Teaching wing & designation",
+          subtitle: "Select your teaching wing, subjects, and designation.",
+          animation: "teacher",
         }
       : {
           title: "Department & academic rank",
@@ -106,64 +160,130 @@ function getStepMeta(step: number, role: "student" | "teacher"): StepMeta {
         };
   }
   if (step === 6) {
-    return role === "student"
-      ? {
-          title: "Your board exam results",
-          subtitle: "Fill SSC and HSC details one tab at a time (JSC is optional).",
-          animation: "teacher",
-        }
-      : {
-          title: "Academic degrees & CV",
-          subtitle: "Add your undergraduate degree, postgraduate (optional), and CV.",
+    if (role === "student") {
+      const req = selectedProgram?.required_prior_exams ?? ["SSC", "HSC"];
+      if (req.length === 0) {
+        return {
+          title: "Previous school details",
+          subtitle:
+            "Optional transfer or prior school details (no board exams required).",
           animation: "teacher",
         };
+      }
+      if (req.length === 1 && req[0] === "SSC") {
+        return {
+          title: "Your SSC exam results",
+          subtitle:
+            "Enter your SSC board roll, registration number, and GPA.",
+          animation: "teacher",
+        };
+      }
+      if (req.includes("UNDERGRAD")) {
+        return {
+          title: "Academic credentials",
+          subtitle:
+            "Provide SSC, HSC, and Undergraduate degree details one tab at a time.",
+          animation: "teacher",
+        };
+      }
+      return {
+        title: "Your board exam results",
+        subtitle:
+          "Fill SSC and HSC details one tab at a time (JSC is optional).",
+        animation: "teacher",
+      };
+    }
+    return {
+      title: "Academic degrees & CV",
+      subtitle:
+        "Add your undergraduate degree, postgraduate (optional), and CV.",
+      animation: "teacher",
+    };
   }
   if (role === "student" && step === 7) {
     return {
       title: "Admission payment verification",
-      subtitle: "Enter your TrxID and upload your admission pay slip screenshot or PDF.",
+      subtitle:
+        "Enter your TrxID and upload your admission pay slip screenshot or PDF.",
       animation: "routine",
     };
   }
   return {
     title: "Add a photo & secure your account",
-    subtitle: "Your photo appears on your ID card. You can also skip it for now.",
+    subtitle:
+      "Your photo appears on your ID card. You can also skip it for now.",
     animation: "rocket",
   };
 }
 
 export default function RegisterPage() {
+  const prefersReducedMotion = useReducedMotion();
+
   const [departments, setDepartments] = useState<Department[]>(() =>
     supabaseSyncBridge.isLive() ? [] : INITIAL_DEPARTMENTS
   );
+  const [programs, setPrograms] = useState<AcademicProgram[]>(
+    BUILT_IN_ACADEMIC_PROGRAMS
+  );
+  const [branding, setBranding] = useState<InstitutionBranding>(
+    DEFAULT_INSTITUTION_BRANDING
+  );
 
+  // Hydrate enabled programs, departments, and white-label settings on mount (pre-auth)
   useEffect(() => {
-    const syncDepts = () => {
+    const syncLocal = () => {
       try {
-        const loaded = adminService.getDepartments();
-        if (supabaseSyncBridge.isLive() || loaded.length > 0) {
-          setDepartments(loaded);
+        const loadedDepts = adminService.getDepartments();
+        if (supabaseSyncBridge.isLive() || loadedDepts.length > 0) {
+          setDepartments(loadedDepts);
         }
+        const loadedPrograms = adminService.getPrograms();
+        if (loadedPrograms.length > 0) {
+          setPrograms(loadedPrograms);
+        }
+        setBranding(getInstitutionBranding(readAdminSettings()));
       } catch {
-        // ignore storage error
+        // ignore storage errors
       }
     };
-    queueMicrotask(() => syncDepts());
+    queueMicrotask(syncLocal);
     void adminService.hydrateFromSupabase().then((hydrated) => {
-      if (hydrated) syncDepts();
+      if (hydrated) syncLocal();
     });
-    window.addEventListener("unicampus:departments-updated", syncDepts);
+    void hydrateAdminSettingsFromSupabase().then((settings) => {
+      setBranding(getInstitutionBranding(settings));
+    });
+
+    window.addEventListener("unicampus:departments-updated", syncLocal);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, syncLocal);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncLocal);
     return () => {
-      window.removeEventListener("unicampus:departments-updated", syncDepts);
+      window.removeEventListener("unicampus:departments-updated", syncLocal);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, syncLocal);
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncLocal);
     };
   }, []);
 
+  const enabledPrograms = useMemo(() => {
+    const enabled = programs.filter((p) => p.is_enabled);
+    return enabled.length > 0 ? enabled : programs.slice(0, 1);
+  }, [programs]);
+
+  const institutionTerms = useMemo(
+    () => resolveInstitutionTerminology(enabledPrograms),
+    [enabledPrograms]
+  );
+
   const [viewMode, setViewMode] = useState<"register" | "status">("register");
-  const [resubmittingProfile, setResubmittingProfile] = useState<Profile | null>(null);
-  const [step, setStep] = useState<number>(0); // 0 = Role Picker, 1..6 = Micro-steps
+  const [resubmittingProfile, setResubmittingProfile] =
+    useState<Profile | null>(null);
+  const [step, setStep] = useState<number>(0);
+  const [direction, setDirection] = useState<1 | -1>(1);
   const [role, setRole] = useState<"student" | "teacher">("student");
-  const [studentForm, setStudentForm] = useState<StudentRegistrationForm>(INITIAL_STUDENT_FORM);
-  const [teacherForm, setTeacherForm] = useState<TeacherRegistrationForm>(INITIAL_TEACHER_FORM);
+  const [studentForm, setStudentForm] =
+    useState<StudentRegistrationForm>(INITIAL_STUDENT_FORM);
+  const [teacherForm, setTeacherForm] =
+    useState<TeacherRegistrationForm>(INITIAL_TEACHER_FORM);
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -174,7 +294,94 @@ export default function RegisterPage() {
   const [createdProfile, setCreatedProfile] = useState<Profile | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Auto-detect Google OAuth handoff (/register?oauth=google) — pre-fill email/name & skip asking email!
+  const selectedStudentProgram = useMemo(() => {
+    return (
+      enabledPrograms.find((p) => p.id === studentForm.programId) ||
+      enabledPrograms[0]
+    );
+  }, [enabledPrograms, studentForm.programId]);
+
+  const selectedTeacherProgram = useMemo(() => {
+    return (
+      enabledPrograms.find((p) => p.id === teacherForm.programId) ||
+      enabledPrograms[0]
+    );
+  }, [enabledPrograms, teacherForm.programId]);
+
+  // Helper to cleanly align student form fields when switching/hydrating an enabled program
+  const applyProgramToStudentForm = (
+    program: AcademicProgram,
+    currentDepts: Department[]
+  ) => {
+    const matchingDepts = filterDepartmentsForProgram(currentDepts, program);
+    const defaultDept = matchingDepts[0];
+    const defaultTerm = (program.term_labels[0] ||
+      "1st Semester") as AcademicTermName;
+    const isSchool = isSchoolOrCollegeTier(program.tier_category);
+    const defaultDegree = isSchool
+      ? program.name
+      : getProgramsForDepartment(
+          defaultDept?.code,
+          defaultDept?.name,
+          program.tier_category
+        )[0] || program.name;
+
+    setStudentForm((prev) => ({
+      ...prev,
+      programId: program.id,
+      deptId: defaultDept?.id || prev.deptId,
+      programName: defaultDegree,
+      semesterName: program.term_labels.includes(prev.semesterName)
+        ? prev.semesterName
+        : defaultTerm,
+      academicGroup:
+        program.tier_category === "higher_secondary" ||
+        program.tier_category === "secondary"
+          ? prev.academicGroup || "Science"
+          : "",
+    }));
+  };
+
+  const applyProgramToTeacherForm = (
+    program: AcademicProgram,
+    currentDepts: Department[]
+  ) => {
+    const matchingDepts = filterDepartmentsForProgram(currentDepts, program);
+    const defaultDept = matchingDepts[0];
+    const validDesignations = getDesignationsForTier(program.tier_category, true);
+
+    setTeacherForm((prev) => ({
+      ...prev,
+      programId: program.id,
+      deptId: defaultDept?.id || prev.deptId,
+      designation: validDesignations.includes(prev.designation)
+        ? prev.designation
+        : validDesignations[0],
+    }));
+  };
+
+  // Auto-select enabled program when programs/departments hydrate
+  useEffect(() => {
+    if (enabledPrograms.length === 0) return;
+    const studentValid = enabledPrograms.some(
+      (p) => p.id === studentForm.programId
+    );
+    if (!studentValid) {
+      queueMicrotask(() => {
+        applyProgramToStudentForm(enabledPrograms[0], departments);
+      });
+    }
+    const teacherValid = enabledPrograms.some(
+      (p) => p.id === teacherForm.programId
+    );
+    if (!teacherValid) {
+      queueMicrotask(() => {
+        applyProgramToTeacherForm(enabledPrograms[0], departments);
+      });
+    }
+  }, [enabledPrograms, departments, studentForm.programId, teacherForm.programId]);
+
+  // Auto-detect Google OAuth handoff (/register?oauth=google)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -221,6 +428,22 @@ export default function RegisterPage() {
     if (errorMsg) setErrorMsg("");
   };
 
+  const handleSelectStudentProgram = (programId: string) => {
+    const next = enabledPrograms.find((p) => p.id === programId);
+    if (next) {
+      applyProgramToStudentForm(next, departments);
+      if (errorMsg) setErrorMsg("");
+    }
+  };
+
+  const handleSelectTeacherProgram = (programId: string) => {
+    const next = enabledPrograms.find((p) => p.id === programId);
+    if (next) {
+      applyProgramToTeacherForm(next, departments);
+      if (errorMsg) setErrorMsg("");
+    }
+  };
+
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -241,6 +464,7 @@ export default function RegisterPage() {
     setResubmittingProfile(profile);
     setCreatedProfile(null);
     setErrorMsg("");
+    setDirection(1);
     setStep(1);
     setViewMode("register");
 
@@ -266,6 +490,7 @@ export default function RegisterPage() {
         nidNumber: profile.nid_or_birth_cert || "",
         presentAddress: profile.present_address || "",
         permanentAddress: profile.permanent_address || "",
+        programId: profile.program_id || enabledPrograms[0]?.id || "",
         deptId: profile.department_id || "dept-cse",
         designation: q?.designation || "Lecturer",
         employmentType: q?.employment_type || "Full-Time",
@@ -287,6 +512,7 @@ export default function RegisterPage() {
       const jsc = profile.board_exams?.find((b) => b.exam === "JSC");
       const ssc = profile.board_exams?.find((b) => b.exam === "SSC");
       const hsc = profile.board_exams?.find((b) => b.exam === "HSC");
+      const ug = profile.undergrad_dossier;
       setStudentForm({
         ...INITIAL_STUDENT_FORM,
         firstName: parsedFirstName,
@@ -307,9 +533,11 @@ export default function RegisterPage() {
         motherPhone: profile.mother_phone || "",
         presentAddress: profile.present_address || "",
         permanentAddress: profile.permanent_address || "",
+        programId: profile.program_id || enabledPrograms[0]?.id || "",
         deptId: profile.department_id || "dept-cse",
         programName: profile.program_name || INITIAL_STUDENT_FORM.programName,
-        semesterName: (profile.semester_name as OrdinalSemesterName) || "1st Semester",
+        academicGroup: profile.academic_group || "Science",
+        semesterName: (profile.semester_name as AcademicTermName) || "1st Semester",
         jscBoard: jsc?.board || "Dhaka",
         jscYear: jsc?.passing_year || "2019",
         jscGpa: jsc?.gpa || "",
@@ -330,6 +558,12 @@ export default function RegisterPage() {
         hscRegNo: hsc?.registration_number || "",
         hscGpa: hsc?.gpa || "",
         hscMarksheetName: hsc?.marksheet_filename || "",
+        undergradDegree: ug?.degree || "",
+        undergradUniversity: ug?.university || "",
+        undergradDepartment: ug?.department || "",
+        undergradYear: ug?.passing_year || "2025",
+        undergradCgpa: ug?.cgpa || "",
+        undergradTranscriptName: ug?.transcript_filename || "",
         paymentMethod: profile.admission_payment?.method || "bKash",
         paymentTrxId: profile.admission_payment?.trx_id || "",
         paymentAmount: profile.admission_payment?.amount || "15000",
@@ -342,16 +576,23 @@ export default function RegisterPage() {
 
   const totalFormSteps = role === "student" ? 8 : 7;
 
+  const goToStep = (next: number) => {
+    setDirection(next >= step ? 1 : -1);
+    setStep(next);
+  };
+
   const validateAndAdvance = () => {
     setErrorMsg("");
 
     // Step 2 is shared OTP verification for both Student and Teacher
     if (step === 2) {
       if (!emailVerified || !phoneVerified) {
-        setErrorMsg("Please verify both your email address and mobile number via 6-digit OTP before continuing.");
+        setErrorMsg(
+          "Please verify both your email address and mobile number via 6-digit OTP before continuing."
+        );
         return;
       }
-      setStep(3);
+      goToStep(3);
       return;
     }
 
@@ -365,7 +606,9 @@ export default function RegisterPage() {
           !studentForm.email.trim() ||
           !studentForm.phone.trim()
         ) {
-          setErrorMsg("Please enter your first name, last name, email address, and mobile number.");
+          setErrorMsg(
+            "Please enter your first name, last name, email address, and mobile number."
+          );
           return;
         }
         if (!studentForm.email.includes("@")) {
@@ -374,7 +617,9 @@ export default function RegisterPage() {
         }
       } else if (innerStep === 2) {
         if (!studentForm.dateOfBirth || !studentForm.nidOrBirthCert.trim()) {
-          setErrorMsg("Please enter your date of birth and NID / Birth Certificate number.");
+          setErrorMsg(
+            "Please enter your date of birth and NID / Birth Certificate number."
+          );
           return;
         }
       } else if (innerStep === 3) {
@@ -385,38 +630,76 @@ export default function RegisterPage() {
           !studentForm.motherPhone.trim() ||
           !studentForm.presentAddress.trim()
         ) {
-          setErrorMsg("Please enter both parents' names, phone numbers, and your present address.");
+          setErrorMsg(
+            "Please enter both parents' names, phone numbers, and your present address."
+          );
           return;
         }
       } else if (innerStep === 4) {
-        if (!studentForm.deptId || !studentForm.programName.trim() || !studentForm.semesterName) {
-          setErrorMsg("Please select your department, academic program, and semester.");
+        const program = selectedStudentProgram;
+        const programDepts = filterDepartmentsForProgram(departments, program);
+        const isSchool = isSchoolOrCollegeTier(program?.tier_category);
+        if (!program || !studentForm.semesterName) {
+          setErrorMsg(
+            `Please select your academic program and ${resolveProgramTerminology(program).termLabel.toLowerCase()}.`
+          );
+          return;
+        }
+        if (!isSchool && programDepts.length > 0 && !studentForm.deptId) {
+          setErrorMsg("Please select your academic department.");
           return;
         }
       } else if (innerStep === 5) {
-        if (
-          !studentForm.sscRoll.trim() ||
-          !studentForm.sscRegNo.trim() ||
-          !studentForm.sscGpa.trim()
-        ) {
-          setErrorMsg("Please complete your SSC Roll, Registration Number, and GPA.");
-          return;
+        const requiredExams =
+          selectedStudentProgram?.required_prior_exams ?? ["SSC", "HSC"];
+        if (requiredExams.includes("SSC")) {
+          if (
+            !studentForm.sscRoll.trim() ||
+            !studentForm.sscRegNo.trim() ||
+            !studentForm.sscGpa.trim()
+          ) {
+            setErrorMsg(
+              "Please complete your SSC Roll, Registration Number, and GPA."
+            );
+            return;
+          }
         }
-        if (
-          !studentForm.hscRoll.trim() ||
-          !studentForm.hscRegNo.trim() ||
-          !studentForm.hscGpa.trim()
-        ) {
-          setErrorMsg("Please switch to the HSC tab and enter your HSC Roll, Registration Number, and GPA.");
-          return;
+        if (requiredExams.includes("HSC")) {
+          if (
+            !studentForm.hscRoll.trim() ||
+            !studentForm.hscRegNo.trim() ||
+            !studentForm.hscGpa.trim()
+          ) {
+            setErrorMsg(
+              "Please switch to the HSC tab and enter your HSC Roll, Registration Number, and GPA."
+            );
+            return;
+          }
+        }
+        if (requiredExams.includes("UNDERGRAD")) {
+          if (
+            !studentForm.undergradDegree.trim() ||
+            !studentForm.undergradUniversity.trim() ||
+            !studentForm.undergradYear.trim() ||
+            !studentForm.undergradCgpa.trim()
+          ) {
+            setErrorMsg(
+              "Please switch to the Undergrad tab and complete your Undergraduate Degree, University, Passing Year, and CGPA."
+            );
+            return;
+          }
         }
       } else if (innerStep === 6) {
         if (!studentForm.paymentTrxId.trim()) {
-          setErrorMsg("Please enter your Admission Fee Transaction ID (TrxID) or Bank Slip number.");
+          setErrorMsg(
+            "Please enter your Admission Fee Transaction ID (TrxID) or Bank Slip number."
+          );
           return;
         }
         if (!studentForm.paymentSlipName.trim()) {
-          setErrorMsg("Please upload your Admission Pay Slip screenshot or PDF for verification.");
+          setErrorMsg(
+            "Please upload your Admission Pay Slip screenshot or PDF for verification."
+          );
           return;
         }
       }
@@ -428,7 +711,9 @@ export default function RegisterPage() {
           !teacherForm.email.trim() ||
           !teacherForm.phone.trim()
         ) {
-          setErrorMsg("Please enter your first name, last name, email address, and mobile number.");
+          setErrorMsg(
+            "Please enter your first name, last name, email address, and mobile number."
+          );
           return;
         }
         if (!teacherForm.email.includes("@")) {
@@ -437,17 +722,33 @@ export default function RegisterPage() {
         }
       } else if (innerStep === 2) {
         if (!teacherForm.dateOfBirth || !teacherForm.nidNumber.trim()) {
-          setErrorMsg("Please provide your date of birth and National ID (NID) number.");
+          setErrorMsg(
+            "Please provide your date of birth and National ID (NID) number."
+          );
           return;
         }
       } else if (innerStep === 3) {
-        if (!teacherForm.emergencyPhone.trim() || !teacherForm.presentAddress.trim()) {
-          setErrorMsg("Please provide an emergency contact number and present address.");
+        if (
+          !teacherForm.emergencyPhone.trim() ||
+          !teacherForm.presentAddress.trim()
+        ) {
+          setErrorMsg(
+            "Please provide an emergency contact number and present address."
+          );
           return;
         }
       } else if (innerStep === 4) {
-        if (!teacherForm.deptId || !teacherForm.specialization.trim()) {
-          setErrorMsg("Please select a department and enter your research specialization.");
+        const programDepts = filterDepartmentsForProgram(
+          departments,
+          selectedTeacherProgram
+        );
+        if (
+          (programDepts.length > 0 && !teacherForm.deptId) ||
+          !teacherForm.specialization.trim()
+        ) {
+          setErrorMsg(
+            "Please select your teaching unit and enter your subject specialization."
+          );
           return;
         }
       } else if (innerStep === 5) {
@@ -457,13 +758,15 @@ export default function RegisterPage() {
           !teacherForm.undergradYear.trim() ||
           !teacherForm.undergradCgpa.trim()
         ) {
-          setErrorMsg("Please fill in your Undergraduate degree, university, passing year, and CGPA.");
+          setErrorMsg(
+            "Please fill in your Undergraduate degree, university, passing year, and CGPA."
+          );
           return;
         }
       }
     }
 
-    setStep((prev) => Math.min(totalFormSteps, prev + 1));
+    goToStep(Math.min(totalFormSteps, step + 1));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -486,24 +789,50 @@ export default function RegisterPage() {
       }
     }
     if (!agreedPolicy) {
-      setErrorMsg("Please confirm the academic accuracy declaration to proceed.");
+      setErrorMsg(
+        "Please confirm the academic accuracy declaration to proceed."
+      );
       return;
     }
 
     if (role === "student") {
-      const selectedDept = departments.find((d) => d.id === studentForm.deptId);
-      const semIdx = getSemesterIndex(studentForm.semesterName);
-      const deptSlug = (selectedDept?.code || studentForm.deptId.replace(/^dept-/, "") || "cse").toLowerCase();
+      const program = selectedStudentProgram;
+      const programDepts = filterDepartmentsForProgram(departments, program);
+      const selectedDept =
+        programDepts.find((d) => d.id === studentForm.deptId) ||
+        departments.find((d) => d.id === studentForm.deptId) ||
+        programDepts[0];
+      const semIdx = getSemesterIndex(
+        studentForm.semesterName,
+        program?.term_labels
+      );
+      const deptSlug = (
+        selectedDept?.code ||
+        program?.slug ||
+        studentForm.deptId.replace(/^dept-/, "") ||
+        "gen"
+      ).toLowerCase();
 
-      const boardExams: BoardExamRecord[] = [
-        {
+      const requiredExams = program?.required_prior_exams ?? ["SSC", "HSC"];
+      const boardExams: BoardExamRecord[] = [];
+
+      if (
+        (requiredExams.includes("JSC") ||
+          studentForm.jscRoll.trim() ||
+          studentForm.jscGpa.trim()) &&
+        requiredExams.length > 0
+      ) {
+        boardExams.push({
           exam: "JSC",
           board: studentForm.jscBoard,
           passing_year: studentForm.jscYear,
           roll_number: studentForm.jscRoll || undefined,
           gpa: studentForm.jscGpa || "N/A",
-        },
-        {
+        });
+      }
+
+      if (requiredExams.includes("SSC")) {
+        boardExams.push({
           exam: "SSC",
           board: studentForm.sscBoard,
           group: studentForm.sscGroup,
@@ -513,8 +842,11 @@ export default function RegisterPage() {
           gpa: studentForm.sscGpa,
           institution: studentForm.sscInstitution || undefined,
           marksheet_filename: studentForm.sscMarksheetName || undefined,
-        },
-        {
+        });
+      }
+
+      if (requiredExams.includes("HSC")) {
+        boardExams.push({
           exam: "HSC",
           board: studentForm.hscBoard,
           group: studentForm.hscGroup,
@@ -524,17 +856,45 @@ export default function RegisterPage() {
           gpa: studentForm.hscGpa,
           institution: studentForm.hscInstitution || undefined,
           marksheet_filename: studentForm.hscMarksheetName || undefined,
-        },
-      ];
+        });
+      }
+
+      const undergradDossier: UndergradDossierRecord | null =
+        requiredExams.includes("UNDERGRAD")
+          ? {
+              degree: studentForm.undergradDegree.trim(),
+              university: studentForm.undergradUniversity.trim(),
+              department: studentForm.undergradDepartment.trim() || undefined,
+              passing_year: studentForm.undergradYear.trim(),
+              cgpa: studentForm.undergradCgpa.trim(),
+              transcript_filename:
+                studentForm.undergradTranscriptName || undefined,
+            }
+          : null;
+
+      const isSchool = isSchoolOrCollegeTier(program?.tier_category);
+      const isSecondaryGroupClass =
+        program?.tier_category === "secondary" &&
+        (studentForm.semesterName === "Class 9" ||
+          studentForm.semesterName === "Class 10");
+      const effectiveAcademicGroup =
+        program?.tier_category === "higher_secondary" || isSecondaryGroupClass
+          ? studentForm.academicGroup || "Science"
+          : null;
 
       const studentPayload: Omit<Profile, "id" | "created_at"> = {
         full_name: `${studentForm.firstName.trim()} ${studentForm.lastName.trim()}`.trim(),
         email: studentForm.email.trim().toLowerCase(),
         phone: studentForm.phone.trim(),
         role: "student" as UserRoleType,
-        department_id: studentForm.deptId,
-        department_name: selectedDept?.name || "Computer Science & Engineering",
-        program_name: studentForm.programName.trim(),
+        program_id: program?.id || null,
+        department_id: selectedDept?.id || studentForm.deptId || "dept-general",
+        department_name:
+          selectedDept?.name || program?.name || "General Academic Unit",
+        program_name: isSchool
+          ? program?.name || studentForm.programName.trim()
+          : studentForm.programName.trim() || program?.name || null,
+        academic_group: effectiveAcademicGroup,
         student_id: resubmittingProfile?.student_id || null,
         teacher_code: null,
         semester_name: studentForm.semesterName,
@@ -556,13 +916,17 @@ export default function RegisterPage() {
         mother_phone: studentForm.motherPhone.trim(),
         emergency_phone: studentForm.fatherPhone.trim(),
         present_address: studentForm.presentAddress.trim(),
-        permanent_address: studentForm.permanentAddress.trim() || studentForm.presentAddress.trim(),
+        permanent_address:
+          studentForm.permanentAddress.trim() ||
+          studentForm.presentAddress.trim(),
         board_exams: boardExams,
+        undergrad_dossier: undergradDossier,
         admission_payment: {
           method: studentForm.paymentMethod,
           trx_id: studentForm.paymentTrxId.trim(),
           amount: studentForm.paymentAmount.trim() || "15000",
-          paid_date: studentForm.paymentDate || new Date().toISOString().slice(0, 10),
+          paid_date:
+            studentForm.paymentDate || new Date().toISOString().slice(0, 10),
           slip_filename: studentForm.paymentSlipName || undefined,
           slip_preview_url: studentForm.paymentSlipPreviewUrl || undefined,
         },
@@ -595,14 +959,22 @@ export default function RegisterPage() {
       setResubmittingProfile(null);
       setCreatedProfile(profile);
     } else {
-      const selectedDept = departments.find((d) => d.id === teacherForm.deptId);
+      const program = selectedTeacherProgram;
+      const programDepts = filterDepartmentsForProgram(departments, program);
+      const selectedDept =
+        programDepts.find((d) => d.id === teacherForm.deptId) ||
+        departments.find((d) => d.id === teacherForm.deptId) ||
+        programDepts[0];
+
       const teacherPayload: Omit<Profile, "id" | "created_at"> = {
         full_name: `${teacherForm.firstName.trim()} ${teacherForm.lastName.trim()}`.trim(),
         email: teacherForm.email.trim().toLowerCase(),
         phone: teacherForm.phone.trim(),
         role: "teacher" as UserRoleType,
-        department_id: teacherForm.deptId,
-        department_name: selectedDept?.name || "Computer Science & Engineering",
+        program_id: program?.id || selectedDept?.program_id || null,
+        department_id: selectedDept?.id || teacherForm.deptId || "dept-general",
+        department_name:
+          selectedDept?.name || program?.name || "General Academic Unit",
         student_id: null,
         teacher_code: resubmittingProfile?.teacher_code || null,
         semester_id: null,
@@ -618,7 +990,9 @@ export default function RegisterPage() {
         nid_or_birth_cert: teacherForm.nidNumber.trim(),
         emergency_phone: teacherForm.emergencyPhone.trim(),
         present_address: teacherForm.presentAddress.trim(),
-        permanent_address: teacherForm.permanentAddress.trim() || teacherForm.presentAddress.trim(),
+        permanent_address:
+          teacherForm.permanentAddress.trim() ||
+          teacherForm.presentAddress.trim(),
         teacher_qualifications: {
           designation: teacherForm.designation,
           employment_type: teacherForm.employmentType,
@@ -628,7 +1002,8 @@ export default function RegisterPage() {
           undergrad_year: teacherForm.undergradYear.trim(),
           undergrad_cgpa: teacherForm.undergradCgpa.trim(),
           postgrad_degree: teacherForm.postgradDegree.trim() || undefined,
-          postgrad_university: teacherForm.postgradUniversity.trim() || undefined,
+          postgrad_university:
+            teacherForm.postgradUniversity.trim() || undefined,
           postgrad_year: teacherForm.postgradYear.trim() || undefined,
           experience_years: teacherForm.experienceYears,
           specialization: teacherForm.specialization.trim(),
@@ -645,7 +1020,9 @@ export default function RegisterPage() {
         : adminService.createProfile(teacherPayload);
 
       if (!resubmittingProfile && supabaseSyncBridge.isLive()) {
-        const deptCode = selectedDept?.code || teacherForm.deptId.replace(/^dept-/, "").toUpperCase();
+        const deptCode =
+          selectedDept?.code ||
+          teacherForm.deptId.replace(/^dept-/, "").toUpperCase();
         if (isGoogleOAuth) {
           void supabaseSyncBridge.completeOAuthProfile(
             { ...teacherPayload, teacher_code: profile.teacher_code },
@@ -669,6 +1046,7 @@ export default function RegisterPage() {
   const resetAll = () => {
     setCreatedProfile(null);
     setResubmittingProfile(null);
+    setDirection(-1);
     setStep(0);
     setStudentForm(INITIAL_STUDENT_FORM);
     setTeacherForm(INITIAL_TEACHER_FORM);
@@ -683,32 +1061,49 @@ export default function RegisterPage() {
   const activeDept = departments.find(
     (d) =>
       d.id ===
-      (createdProfile?.department_id || (role === "student" ? studentForm.deptId : teacherForm.deptId))
+      (createdProfile?.department_id ||
+        (role === "student" ? studentForm.deptId : teacherForm.deptId))
   );
-  const currentPhotoUrl = role === "student" ? studentForm.photoUrl : teacherForm.photoUrl;
-  const stepMeta = getStepMeta(step, role);
+  const currentPhotoUrl =
+    role === "student" ? studentForm.photoUrl : teacherForm.photoUrl;
+  const activeProgram =
+    role === "student" ? selectedStudentProgram : selectedTeacherProgram;
+  const stepMeta = getStepMeta(step, role, branding, activeProgram);
   const progressPct = Math.round(((step + 1) / (totalFormSteps + 1)) * 100);
+
+  const enabledProgramSummary = useMemo(() => {
+    if (enabledPrograms.length === 0) return "Student admission & digital ID.";
+    const labels = enabledPrograms.map((p) => p.short_label);
+    return `${labels.slice(0, 3).join(", ")}${labels.length > 3 ? ` +${labels.length - 3} more` : ""} admission.`;
+  }, [enabledPrograms]);
 
   return (
     <div className="min-h-dvh flex flex-col bg-canvas text-fg px-4 py-5 sm:py-7">
-      {/* Clean Minimal Top Bar (Google / Discord / X pattern) */}
+      {/* Clean Minimal Top Bar (White-Label Branded) */}
       <header className="w-full max-w-[540px] mx-auto flex items-center justify-between gap-3 print:hidden">
-        <Link href="/" className="inline-flex items-center gap-2.5 min-h-[44px] group">
+        <Link
+          href="/"
+          className="inline-flex items-center gap-2.5 min-h-[44px] min-w-0 group"
+        >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src="/images/unicampus_logo.png"
-            alt="UniCampus"
-            className="w-8 h-8 rounded-xl object-contain"
+            src={branding.logoUrl || "/images/unicampus_logo.png"}
+            alt={branding.name}
+            className="w-8 h-8 rounded-xl object-contain shrink-0"
           />
-          <span className="font-semibold text-base text-fg tracking-tight">UniCampus</span>
+          <span className="font-semibold text-base text-fg tracking-tight truncate">
+            {branding.name}
+          </span>
         </Link>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {!createdProfile && (
             <button
               type="button"
               onClick={() => {
-                setViewMode((prev) => (prev === "register" ? "status" : "register"));
+                setViewMode((prev) =>
+                  prev === "register" ? "status" : "register"
+                );
                 setErrorMsg("");
               }}
               className={`h-11 px-3.5 rounded-xl border text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
@@ -718,7 +1113,9 @@ export default function RegisterPage() {
               }`}
             >
               <FileSearch className="w-4 h-4" />
-              <span>{viewMode === "status" ? "New Application" : "Check Status"}</span>
+              <span>
+                {viewMode === "status" ? "New Application" : "Check Status"}
+              </span>
             </button>
           )}
           <div className="h-11 w-11 rounded-xl bg-surface border border-line flex items-center justify-center">
@@ -730,7 +1127,7 @@ export default function RegisterPage() {
       {/* Main Centered Onboarding Card */}
       <main className="w-full max-w-[540px] mx-auto flex-1 flex flex-col justify-center py-6">
         {viewMode === "status" && !createdProfile ? (
-          <div className="p-6 sm:p-8 rounded-2xl bg-surface border border-line shadow-sm">
+          <div className="p-6 sm:p-8 rounded-[20px] bg-surface border border-line shadow-sm">
             <ApplicationStatusPanel
               departments={departments}
               onStartReapply={handleStartReapply}
@@ -739,7 +1136,7 @@ export default function RegisterPage() {
           </div>
         ) : createdProfile ? (
           /* Success Screen + Printable Official Academic ID Card */
-          <div className="p-6 sm:p-8 rounded-2xl bg-surface border border-line shadow-sm space-y-6">
+          <div className="p-6 sm:p-8 rounded-[20px] bg-surface border border-line shadow-sm space-y-6">
             <div className="text-center space-y-2 print:hidden">
               <CampusLottie
                 name="rocket"
@@ -751,7 +1148,7 @@ export default function RegisterPage() {
                 <span>Application Submitted</span>
               </div>
               <h1 className="text-2xl font-semibold tracking-tight text-fg">
-                Welcome to UniCampus!
+                Welcome to {branding.name}!
               </h1>
               <p className="text-xs sm:text-sm text-fg-muted max-w-md mx-auto">
                 Your Academic ID has been generated automatically. Once Academic Administration verifies your dossier, you can sign in immediately.
@@ -769,9 +1166,9 @@ export default function RegisterPage() {
               departmentName={
                 createdProfile.department_name ||
                 activeDept?.name ||
-                "Computer Science & Engineering"
+                "General Academic Unit"
               }
-              departmentCode={activeDept?.code || "CSE"}
+              departmentCode={activeDept?.code || branding.shortName}
               photoUrl={createdProfile.avatar_url}
               semesterName={createdProfile.semester_name}
               designation={createdProfile.teacher_qualifications?.designation}
@@ -787,7 +1184,8 @@ export default function RegisterPage() {
               <div>
                 <span className="font-semibold">Status: Pending Verification</span>
                 <p className="text-fg-muted mt-0.5">
-                  You can track approval or re-apply anytime using <span className="font-medium text-fg">Check Status</span>.
+                  You can track approval or re-apply anytime using{" "}
+                  <span className="font-medium text-fg">Check Status</span>.
                 </p>
               </div>
             </div>
@@ -795,7 +1193,11 @@ export default function RegisterPage() {
             <div className="flex flex-col sm:flex-row gap-2.5 print:hidden">
               <Link
                 href="/login"
-                className={buttonVariants({ variant: "primary", size: "lg", fullWidth: true })}
+                className={buttonVariants({
+                  variant: "primary",
+                  size: "lg",
+                  fullWidth: true,
+                })}
               >
                 Go to Sign In
               </Link>
@@ -823,7 +1225,7 @@ export default function RegisterPage() {
                     type="button"
                     onClick={() => {
                       setErrorMsg("");
-                      setStep((prev) => Math.max(0, prev - 1));
+                      goToStep(Math.max(0, step - 1));
                     }}
                     className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg-muted hover:text-fg min-h-[44px] -ml-2 px-2 rounded-xl cursor-pointer transition-colors"
                   >
@@ -847,11 +1249,15 @@ export default function RegisterPage() {
                   <ShieldAlert className="w-4 h-4 text-warning shrink-0 mt-0.5" />
                   <div className="space-y-0.5 min-w-0">
                     <div className="font-semibold text-fg">
-                      Updating Rejected Application ({resubmittingProfile.student_id || resubmittingProfile.teacher_code})
+                      Updating Rejected Application (
+                      {resubmittingProfile.student_id ||
+                        resubmittingProfile.teacher_code}
+                      )
                     </div>
                     {resubmittingProfile.rejection_reason && (
                       <p className="text-fg-muted">
-                        Admin Note: &ldquo;{resubmittingProfile.rejection_reason}&rdquo;
+                        Admin Note: &ldquo;{resubmittingProfile.rejection_reason}
+                        &rdquo;
                       </p>
                     )}
                   </div>
@@ -872,15 +1278,26 @@ export default function RegisterPage() {
                 </p>
               </div>
 
-              {/* Animated Step Body */}
+              {/* Animated Step Body (Directional + Reduced-Motion Aware) */}
               <form onSubmit={handleSubmit} className="space-y-5">
-                <AnimatePresence mode="wait">
+                <AnimatePresence mode="wait" initial={false}>
                   <motion.div
                     key={`${role}-${step}`}
-                    initial={{ opacity: 0, x: 10 }}
+                    initial={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, x: direction * 12 }
+                    }
                     animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -10 }}
-                    transition={{ duration: 0.16, ease: "easeOut" }}
+                    exit={
+                      prefersReducedMotion
+                        ? { opacity: 0 }
+                        : { opacity: 0, x: direction * -12 }
+                    }
+                    transition={{
+                      duration: prefersReducedMotion ? 0.08 : 0.16,
+                      ease: "easeOut",
+                    }}
                   >
                     {step === 0 ? (
                       /* Step 0: Cohesive Visual Role Picker */
@@ -890,7 +1307,7 @@ export default function RegisterPage() {
                           onClick={() => {
                             setRole("student");
                             setErrorMsg("");
-                            setStep(1);
+                            goToStep(1);
                           }}
                           className="group p-5 rounded-2xl bg-surface border border-line hover:border-brand hover:bg-brand-soft/30 text-left flex flex-col gap-4 transition-colors cursor-pointer"
                         >
@@ -901,9 +1318,11 @@ export default function RegisterPage() {
                             <ArrowRight className="w-4 h-4 text-fg-muted group-hover:text-brand group-hover:translate-x-0.5 transition-transform" />
                           </div>
                           <div>
-                            <div className="text-[15px] font-semibold text-fg">I&apos;m a Student</div>
+                            <div className="text-[15px] font-semibold text-fg">
+                              I&apos;m a Student
+                            </div>
                             <p className="text-[13px] text-fg-muted mt-1 leading-snug">
-                              4-Year undergraduate admission &amp; Student ID.
+                              {enabledProgramSummary}
                             </p>
                           </div>
                         </button>
@@ -913,7 +1332,7 @@ export default function RegisterPage() {
                           onClick={() => {
                             setRole("teacher");
                             setErrorMsg("");
-                            setStep(1);
+                            goToStep(1);
                           }}
                           className="group p-5 rounded-2xl bg-surface border border-line hover:border-brand hover:bg-brand-soft/30 text-left flex flex-col gap-4 transition-colors cursor-pointer"
                         >
@@ -924,17 +1343,27 @@ export default function RegisterPage() {
                             <ArrowRight className="w-4 h-4 text-fg-muted group-hover:text-brand group-hover:translate-x-0.5 transition-transform" />
                           </div>
                           <div>
-                            <div className="text-[15px] font-semibold text-fg">I&apos;m Faculty</div>
+                            <div className="text-[15px] font-semibold text-fg">
+                              I&apos;m {institutionTerms.facultyLabel}
+                            </div>
                             <p className="text-[13px] text-fg-muted mt-1 leading-snug">
-                              Academic appointment &amp; Faculty ID.
+                              Teaching appointment &amp; digital ID card.
                             </p>
                           </div>
                         </button>
                       </div>
                     ) : step === 2 ? (
                       <ContactVerificationStep
-                        email={role === "student" ? studentForm.email : teacherForm.email}
-                        phone={role === "student" ? studentForm.phone : teacherForm.phone}
+                        email={
+                          role === "student"
+                            ? studentForm.email
+                            : teacherForm.email
+                        }
+                        phone={
+                          role === "student"
+                            ? studentForm.phone
+                            : teacherForm.phone
+                        }
                         emailVerified={emailVerified}
                         phoneVerified={phoneVerified}
                         onEmailVerified={() => {
@@ -953,6 +1382,9 @@ export default function RegisterPage() {
                           form={studentForm}
                           onChange={updateStudent}
                           departments={departments}
+                          enabledPrograms={enabledPrograms}
+                          selectedProgram={selectedStudentProgram}
+                          onSelectProgram={handleSelectStudentProgram}
                           hideEmailField={isGoogleOAuth}
                         />
                       ) : (
@@ -961,11 +1393,14 @@ export default function RegisterPage() {
                           form={teacherForm}
                           onChange={updateTeacher}
                           departments={departments}
+                          enabledPrograms={enabledPrograms}
+                          selectedProgram={selectedTeacherProgram}
+                          onSelectProgram={handleSelectTeacherProgram}
                           hideEmailField={isGoogleOAuth}
                         />
                       )
                     ) : (
-                      /* Step 6: Optional Photo + Password + Policy */
+                      /* Final Step: Optional Photo + Password + Policy */
                       <div className="space-y-4">
                         <div className="flex items-center gap-4 p-3.5 rounded-xl bg-surface-2 border border-line">
                           <div className="w-16 h-16 rounded-full bg-surface border border-line overflow-hidden flex items-center justify-center shrink-0">
@@ -982,14 +1417,21 @@ export default function RegisterPage() {
                           </div>
                           <div className="flex-1 min-w-0 space-y-1">
                             <div className="text-xs font-semibold text-fg">
-                              ID Card Photo <span className="text-fg-muted font-normal">(Optional)</span>
+                              ID Card Photo{" "}
+                              <span className="text-fg-muted font-normal">
+                                (Optional)
+                              </span>
                             </div>
                             <p className="text-[11px] text-fg-muted">
                               Front-facing JPG/PNG printed on your digital ID card.
                             </p>
-                            <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface border border-line hover:border-brand text-xs font-semibold text-fg cursor-pointer transition-colors">
+                            <label className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-lg bg-surface border border-line hover:border-brand text-xs font-semibold text-fg cursor-pointer transition-colors">
                               <Upload className="w-3.5 h-3.5 text-brand" />
-                              <span>{currentPhotoUrl ? "Change Photo" : "Upload Photo"}</span>
+                              <span>
+                                {currentPhotoUrl
+                                  ? "Change Photo"
+                                  : "Upload Photo"}
+                              </span>
                               <input
                                 type="file"
                                 accept="image/*"
@@ -1004,20 +1446,25 @@ export default function RegisterPage() {
                           <>
                             <div>
                               <div className="flex items-center justify-between mb-1.5">
-                                <label htmlFor="reg-password" className="text-xs font-semibold text-fg">
+                                <label
+                                  htmlFor="reg-password"
+                                  className="text-xs font-semibold text-fg"
+                                >
                                   Create Password *
                                 </label>
                                 {password.length > 0 && (
                                   <span
                                     className={`text-[11px] font-semibold ${
-                                      password.length >= 10 && /[0-9]/.test(password)
+                                      password.length >= 10 &&
+                                      /[0-9]/.test(password)
                                         ? "text-success"
                                         : password.length >= 6
                                           ? "text-warning"
                                           : "text-danger"
                                     }`}
                                   >
-                                    {password.length >= 10 && /[0-9]/.test(password)
+                                    {password.length >= 10 &&
+                                    /[0-9]/.test(password)
                                       ? "Strong"
                                       : password.length >= 6
                                         ? "Fair"
@@ -1037,17 +1484,30 @@ export default function RegisterPage() {
                                 />
                                 <button
                                   type="button"
-                                  onClick={() => setShowPassword((prev) => !prev)}
+                                  onClick={() =>
+                                    setShowPassword((prev) => !prev)
+                                  }
                                   className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-fg cursor-pointer"
-                                  aria-label={showPassword ? "Hide password" : "Show password"}
+                                  aria-label={
+                                    showPassword
+                                      ? "Hide password"
+                                      : "Show password"
+                                  }
                                 >
-                                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                  {showPassword ? (
+                                    <EyeOff className="w-4 h-4" />
+                                  ) : (
+                                    <Eye className="w-4 h-4" />
+                                  )}
                                 </button>
                               </div>
                             </div>
 
                             <div>
-                              <label htmlFor="reg-confirm-password" className="text-xs font-semibold text-fg block mb-1.5">
+                              <label
+                                htmlFor="reg-confirm-password"
+                                className="text-xs font-semibold text-fg block mb-1.5"
+                              >
                                 Confirm Password *
                               </label>
                               <input
@@ -1055,20 +1515,25 @@ export default function RegisterPage() {
                                 type={showPassword ? "text" : "password"}
                                 required
                                 value={confirmPassword}
-                                onChange={(e) => setConfirmPassword(e.target.value)}
+                                onChange={(e) =>
+                                  setConfirmPassword(e.target.value)
+                                }
                                 placeholder="Re-enter your password"
                                 className="w-full h-11 px-3.5 rounded-xl bg-surface border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors"
                               />
-                              {confirmPassword.length > 0 && password !== confirmPassword && (
-                                <p className="text-[11px] text-danger mt-1">
-                                  Passwords do not match yet.
-                                </p>
-                              )}
+                              {confirmPassword.length > 0 &&
+                                password !== confirmPassword && (
+                                  <p className="text-[11px] text-danger mt-1">
+                                    Passwords do not match yet.
+                                  </p>
+                                )}
                             </div>
                           </>
                         ) : (
                           <div className="p-3.5 rounded-xl bg-success-light/60 border border-success/30 text-xs text-fg">
-                            <span className="font-semibold text-success">Google Authentication Linked</span>
+                            <span className="font-semibold text-success">
+                              Google Authentication Linked
+                            </span>
                             <p className="text-fg-muted mt-0.5">
                               No separate password required — you will sign in using your verified Google account.
                             </p>
@@ -1080,7 +1545,7 @@ export default function RegisterPage() {
                             type="checkbox"
                             checked={agreedPolicy}
                             onChange={(e) => setAgreedPolicy(e.target.checked)}
-                            className="w-4 h-4 mt-0.5 rounded text-brand border-line focus:ring-brand cursor-pointer shrink-0"
+                            className="w-4 h-4 mt-0.5 rounded accent-[var(--brand)] border-line cursor-pointer shrink-0"
                           />
                           <span>
                             I confirm all personal, guardian, and academic credentials are accurate and match my official documents.
@@ -1092,14 +1557,19 @@ export default function RegisterPage() {
                 </AnimatePresence>
 
                 {/* Inline Validation Error */}
-                {errorMsg && (
+                <Collapse
+                  open={Boolean(errorMsg)}
+                  suppressStackMargin
+                  spacingClassName="pt-3"
+                >
                   <div
                     role="alert"
-                    className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger"
+                    aria-live="polite"
+                    className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger font-medium leading-relaxed"
                   >
                     {errorMsg}
                   </div>
-                )}
+                </Collapse>
 
                 {/* Primary CTA (hidden on Step 0 since tapping either card advances immediately) */}
                 {step > 0 && (
@@ -1125,7 +1595,10 @@ export default function RegisterPage() {
         {/* Minimal Footer anchored directly below the card */}
         <footer className="w-full text-center text-[13px] text-fg-muted mt-6 print:hidden">
           Already have an account?{" "}
-          <Link href="/login" className="font-semibold text-brand hover:underline">
+          <Link
+            href="/login"
+            className="font-semibold text-brand hover:underline"
+          >
             Sign in
           </Link>
         </footer>

@@ -47,6 +47,20 @@ function ToastToneIcon({ tone }: { tone: ToastTone }) {
   return <Info className="w-4 h-4 text-brand shrink-0" aria-hidden="true" />;
 }
 
+const TONE_WRAP: Record<ToastTone, string> = {
+  success: "bg-success-light text-success border-success/25",
+  warning: "bg-warning-light text-warning border-warning/25",
+  danger: "bg-danger-light text-danger border-danger/25",
+  neutral: "bg-brand-soft text-brand border-brand/25",
+};
+
+const TONE_BAR: Record<ToastTone, string> = {
+  success: "bg-success/75",
+  warning: "bg-warning/75",
+  danger: "bg-danger/75",
+  neutral: "bg-brand/75",
+};
+
 export function Toast({
   open,
   onClose,
@@ -75,43 +89,73 @@ export function Toast({
 
   const transition = shouldReduceMotion
     ? { duration: 0 }
-    : { duration: 0.18, ease: [0.16, 1, 0.3, 1] as const };
+    : { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const };
 
   return (
     <AnimatePresence>
       {open && (
         <motion.div
           key="ui-toast"
-          role="status"
-          aria-live="polite"
-          initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
+          role={tone === "danger" ? "alert" : "status"}
+          aria-live={tone === "danger" ? "assertive" : "polite"}
+          initial={shouldReduceMotion ? false : { opacity: 0, y: 14, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.97 }}
           transition={transition}
           className={cn(
-            "fixed bottom-20 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-[60] max-w-sm bg-surface border border-line rounded-2xl shadow-lg px-4 py-3 text-fg flex items-start gap-3",
+            "fixed bottom-20 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-[80] sm:w-[368px] max-w-sm overflow-hidden bg-surface border border-line rounded-2xl shadow-lg text-fg",
             className
           )}
         >
-          <div className="mt-0.5"><ToastToneIcon tone={tone} /></div>
+          <div className="px-3.5 py-3 flex items-start gap-3">
+            <div
+              className={cn(
+                "w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5",
+                TONE_WRAP[tone]
+              )}
+            >
+              <ToastToneIcon tone={tone} />
+            </div>
 
-          <div className="min-w-0 flex-1">
-            {title && (
-              <p className="text-sm font-semibold text-fg leading-snug">{title}</p>
+            <div className="min-w-0 flex-1 pt-0.5">
+              {title && (
+                <p className="text-sm font-semibold text-fg leading-snug tracking-tight">
+                  {title}
+                </p>
+              )}
+              <div
+                className={cn(
+                  "leading-relaxed",
+                  title ? "text-xs text-fg-muted mt-0.5" : "text-sm text-fg font-medium"
+                )}
+              >
+                {message}
+              </div>
+              {action && <div className="mt-2">{action}</div>}
+            </div>
+
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Dismiss notification"
+                className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
             )}
-            <div className="text-sm text-fg-muted leading-snug">{message}</div>
-            {action && <div className="mt-2">{action}</div>}
           </div>
 
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Dismiss notification"
-              className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
+          {durationMs && durationMs > 0 && !shouldReduceMotion && (
+            <div className="h-[2px] w-full bg-surface-2 overflow-hidden" aria-hidden="true">
+              <motion.div
+                initial={{ scaleX: 1 }}
+                animate={{ scaleX: 0 }}
+                transition={{ duration: durationMs / 1000, ease: "linear" }}
+                style={{ transformOrigin: "left center" }}
+                className={cn("h-full w-full", TONE_BAR[tone])}
+              />
+            </div>
           )}
         </motion.div>
       )}

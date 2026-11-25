@@ -34,15 +34,28 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
      - Dark Mode: Canvas `#0B0B10`, Surface `#15151D`, Border `#262630`, Brand Indigo `#7C78FF`.
      - Always use semantic classes (`bg-canvas`, `bg-surface`, `border-line`, `text-fg`, `text-fg-muted`, `bg-brand`, `text-brand-fg`). Avoid hardcoded hex classes.
    - **UI Primitives & Retirement of Gimmicks**:
-     - Use `@/components/ui/` primitives for all standard UI: `Button`, `Card`, `PageHeader`, `Stat`, `Badge`, `Chip`, `ListRow`, `DataTable`, `Tabs`, `Modal`, `Sheet`, `Toast`, `EmptyState`, `Skeleton`, `Avatar`.
+     - Use `@/components/ui/` primitives for all standard UI: `Button`, `Card`, `PageHeader`, `Stat`, `Badge`, `Chip`, `ListRow`, `DataTable`, `Tabs`, `BilingualToggle`, `Modal`, `Sheet`, `Toast`, `EmptyState`, `Skeleton`, `Avatar`, `Select`, `Collapse`.
      - Gimmicks (`SpotlightCard`, `PixelCard`, `Aurora`, `BlurText`, `ShinyText`, `TiltedCard`, `DecryptedText`, `StarBorder`, `TrueFocus`, `ClickSpark`) have been removed.
 
-3. **Role Gates & Layout Protection**:
+3. **Strict DRY, Component Reuse & Motion Standards (Mandatory)**:
+   - **Never Re-Design Existing Primitives**: Before writing any modal, tab bar, dropdown, collapsible panel, stat card, toast, or language toggle, check `src/components/ui/` and `src/hooks/` and reuse them directly:
+     - **Modals**: Always use `<Modal />` (`@/components/ui/Modal` — supports `icon`, `footer`, `hideCloseButton`, `bodyClassName`, `z-[60]`, focus trap, Escape-key, and inset inner-body scrolling). **Never** write raw `fixed inset-0` modal overlays.
+     - **Tabs & Language Toggles**: Always use `<Tabs />` and `<BilingualToggle />` from `@/components/ui` instead of hand-rolled `inline-flex rounded-xl` pill bars.
+     - **Expandable Panels & Forms**: Always wrap conditional inline forms, alerts, and accordions in `<Collapse open={...}>` so height transitions never jump abruptly.
+     - **Shared Hooks**: Always use `useInstitutionBranding()` (`@/hooks/useInstitutionBranding`) instead of duplicating `readAdminSettings()` + `ADMIN_SETTINGS_UPDATED_EVENT` effects. Extract a shared hook or component whenever logic/UI would otherwise be repeated in 2+ places.
+   - **Consistent Animations & Exit Lifecycle**:
+     - **Never break `<Modal>` exit animations**: Do **not** return `null` early before `<Modal open={Boolean(item)}>`. Keep `<Modal>` mounted with `open={Boolean(item)}` (or render `<Modal open={false} ...>{null}</Modal>`) so Framer Motion's 140ms exit animation always plays on close (`×` or backdrop).
+     - **View & Tab Transitions**: Wrap dynamic tab/view swaps in `<AnimatePresence mode="wait" initial={false}>` (or `<TabPanel>`) with `useReducedMotion()` support and stable container heights (`min-h-[...]`) to prevent sudden card height snaps.
+     - **Overlay Z-Index Layering**: Keep `<Toast />` at `z-[80]` above `<Modal />` (`z-[60]`) so feedback notifications are never hidden behind an open dialog.
+   - **No AI-Style Icons**:
+     - **Never** use `Sparkles`, `Wand2`, `WandSparkles`, or `Stars` on standard ERP actions (issue, generate, create, promote, autofill, preview). Always choose domain-authentic Lucide icons (`FileBadge2`, `Plus`, `UserCheck`, `Hash`, `Receipt`, `FilePlus2`, `Layers`, `KeyRound`, `Landmark`, `ClipboardCheck`).
+
+4. **Role Gates & Layout Protection**:
    - **Student routes**: Standard routes wrapped by `PortalShell` via `AppShell.tsx`.
    - **Admin routes** (`src/app/admin/*`): Wrapped with `AdminRoleGate.tsx` and access auth state via `AdminAuthContext.tsx`.
    - **Teacher routes** (`src/app/teacher/*`): Wrapped with `TeacherRoleGate.tsx`.
 
-4. **Zero Evaporation Rule**:
+5. **Zero Evaporation Rule**:
    - Never remove existing components or utility functions without verifying zero usages across `src/` using `grep` or search.
    - Do not remove the `<!-- BEGIN:nextjs-agent-rules -->` block above.
 

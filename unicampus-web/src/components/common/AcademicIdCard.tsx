@@ -17,7 +17,10 @@ import {
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import { formatYearSemester } from "@/lib/canonicalCampus";
+import { resolveInstitutionTerminology } from "@/lib/programTerminology";
+import { adminService } from "@/lib/services/adminService";
 import {
   getIdCardStatusLabel,
   getIdCardStatusVariant,
@@ -46,6 +49,9 @@ export interface AcademicIdCardProps {
   validThrough?: string;
   showPrintButton?: boolean;
   enableIssuanceActions?: boolean;
+  studentIdLabel?: string;
+  termLabel?: string;
+  unitLabel?: string;
 }
 
 function getInitials(name: string): string {
@@ -109,9 +115,18 @@ export function AcademicIdCard({
   validThrough,
   showPrintButton = true,
   enableIssuanceActions = true,
+  studentIdLabel,
+  termLabel,
+  unitLabel,
 }: AcademicIdCardProps) {
+  const branding = useInstitutionBranding();
+  const instTerms = resolveInstitutionTerminology(adminService.getPrograms());
+  const resolvedIdLabel = studentIdLabel || instTerms.studentIdLabel;
+  const resolvedTermLabel = termLabel || instTerms.termLabel;
+  const resolvedUnitLabel = unitLabel || instTerms.unitLabel;
+
   const isStudent = role === "student";
-  const validity = validThrough || (isStudent ? "2026 – 2030" : "Active Faculty");
+  const validity = validThrough || (isStudent ? "2026 – 2030" : `Active ${instTerms.facultyLabel}`);
   const resolvedSection = section || (isStudent ? "Section A" : null);
   const resolvedRoll = isStudent
     ? academicId.split("-").pop() || academicId
@@ -120,7 +135,7 @@ export function AcademicIdCard({
     ? semesterName
       ? formatYearSemester(semesterName)
       : "1st Year • 1st Semester"
-    : designation || "Faculty Member";
+    : designation || instTerms.facultyLabel;
 
   const [latestRequest, setLatestRequest] = useState<IdCardRequest | null>(() =>
     idCardService.getLatestRequest(academicId)
@@ -162,8 +177,8 @@ export function AcademicIdCard({
   <rect width="640" height="1020" rx="36" fill="#FFFFFF" stroke="#E7E7F0" stroke-width="4"/>
   <path d="M0 36 Q0 0 36 0 H604 Q640 0 640 36 V240 H0 Z" fill="#605BFF"/>
   <rect x="270" y="24" width="100" height="18" rx="9" fill="#FFFFFF" opacity="0.85"/>
-  <text x="320" y="96" text-anchor="middle" font-family="Inter, sans-serif" font-size="26" font-weight="700" fill="#FFFFFF">UniCampus University</text>
-  <text x="320" y="128" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" fill="#FFFFFF" opacity="0.88">Official ${isStudent ? "Student" : "Faculty"} Identity Card</text>
+  <text x="320" y="96" text-anchor="middle" font-family="Inter, sans-serif" font-size="26" font-weight="700" fill="#FFFFFF">${escapeXml(branding.name)}</text>
+  <text x="320" y="128" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" fill="#FFFFFF" opacity="0.88">Official ${isStudent ? "Student" : escapeXml(instTerms.facultyLabel)} Identity Card</text>
   <circle cx="320" cy="240" r="96" fill="#EEF0FF" stroke="#FFFFFF" stroke-width="10"/>
   <text x="320" y="256" text-anchor="middle" font-family="Inter, sans-serif" font-size="48" font-weight="700" fill="#605BFF">${escapeXml(initials)}</text>
   <text x="320" y="388" text-anchor="middle" font-family="Inter, sans-serif" font-size="32" font-weight="700" fill="#111118">${escapeXml(fullName)}</text>
@@ -171,9 +186,9 @@ export function AcademicIdCard({
   <rect x="190" y="448" width="260" height="44" rx="12" fill="#EEF0FF" stroke="#605BFF" stroke-opacity="0.3"/>
   <text x="320" y="477" text-anchor="middle" font-family="monospace" font-size="22" font-weight="700" fill="#605BFF">${escapeXml(academicId)}</text>
   <rect x="44" y="528" width="552" height="310" rx="20" fill="#F5F5FA" stroke="#E7E7F0"/>
-  <text x="72" y="576" font-family="Inter, sans-serif" font-size="16" fill="#5A5A6E">${isStudent ? "Roll" : "Designation"}</text>
-  <text x="568" y="576" text-anchor="end" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#111118">${escapeXml(isStudent ? (resolvedRoll || academicId) : resolvedSemester)}</text>
-  <text x="72" y="624" font-family="Inter, sans-serif" font-size="16" fill="#5A5A6E">${isStudent ? "Section" : "Department"}</text>
+  <text x="72" y="576" font-family="Inter, sans-serif" font-size="16" fill="#5A5A6E">${escapeXml(isStudent ? resolvedTermLabel : "Designation")}</text>
+  <text x="568" y="576" text-anchor="end" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#111118">${escapeXml(resolvedSemester)}</text>
+  <text x="72" y="624" font-family="Inter, sans-serif" font-size="16" fill="#5A5A6E">${escapeXml(isStudent ? "Section" : resolvedUnitLabel)}</text>
   <text x="568" y="624" text-anchor="end" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#111118">${escapeXml(resolvedSection || departmentCode)}</text>
   <text x="72" y="672" font-family="Inter, sans-serif" font-size="16" fill="#5A5A6E">Phone</text>
   <text x="568" y="672" text-anchor="end" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#111118">${escapeXml(phone || "N/A")}</text>
@@ -184,13 +199,13 @@ export function AcademicIdCard({
   <text x="72" y="816" font-family="Inter, sans-serif" font-size="16" fill="#5A5A6E">Valid Through</text>
   <text x="568" y="816" text-anchor="end" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#111118">${escapeXml(validity)}</text>
   <text x="320" y="920" text-anchor="middle" font-family="monospace" font-size="18" fill="#5A5A6E">${escapeXml(academicId)}</text>
-  <text x="320" y="968" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#16A34A">Verified · Office of the Registrar</text>
+  <text x="320" y="968" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#16A34A">Verified · ${escapeXml(branding.shortName)} Registrar</text>
 </svg>`;
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `UniCampus-ID-${academicId}.svg`;
+    a.download = `${branding.shortName}-ID-${academicId}.svg`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -309,14 +324,25 @@ export function AcademicIdCard({
                 aria-hidden="true"
               />
               <div className="flex items-center justify-center gap-1.5">
-                <GraduationCap className="w-4 h-4 text-on-brand shrink-0" />
-                <span className="text-xs font-semibold tracking-tight">
-                  UniCampus University
+                {branding.logoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={branding.logoUrl}
+                    alt={branding.name}
+                    className="w-5 h-5 rounded object-contain bg-surface/90 p-0.5 shrink-0"
+                  />
+                ) : (
+                  <GraduationCap className="w-4 h-4 text-on-brand shrink-0" />
+                )}
+                <span className="text-xs font-semibold tracking-tight truncate">
+                  {branding.name}
                 </span>
               </div>
               <div className="mt-1">
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white/18 text-[10px] font-semibold uppercase tracking-wider">
-                  {isStudent ? "Official Student ID" : "Official Faculty ID"}
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-on-brand/15 text-[10px] font-semibold uppercase tracking-wider">
+                  {isStudent
+                    ? "Official Student ID"
+                    : `Official ${instTerms.facultyLabel} ID`}
                 </span>
               </div>
             </div>
@@ -351,7 +377,7 @@ export function AcademicIdCard({
                 <div className="pt-1 flex items-center justify-center">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand-soft border border-brand/25">
                     <span className="text-[11px] font-medium text-fg-muted">
-                      {isStudent ? "ID" : "Code"}
+                      {isStudent ? resolvedIdLabel : "Code"}
                     </span>
                     <span className="font-mono text-xs font-semibold text-brand">
                       {academicId}
@@ -362,9 +388,16 @@ export function AcademicIdCard({
 
               {/* Structured Portrait Metadata Table (uniform vertical rhythm) */}
               <div className="rounded-xl bg-surface-2 border border-line px-3 py-1.5 text-left text-xs divide-y divide-line">
-                {!isStudent && (
+                {!isStudent ? (
                   <div className="flex items-center justify-between gap-2 py-1.5">
                     <span className="text-fg-muted">Designation</span>
+                    <span className="font-semibold text-fg text-right truncate">
+                      {resolvedSemester}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="text-fg-muted">{resolvedTermLabel}</span>
                     <span className="font-semibold text-fg text-right truncate">
                       {resolvedSemester}
                     </span>
@@ -477,7 +510,7 @@ export function AcademicIdCard({
                   Lost or Stolen Notice
                 </p>
                 <p className="text-[11px] text-fg-muted leading-relaxed">
-                  This card is the property of UniCampus University and is
+                  This card is the property of {branding.name} and is
                   non-transferable. If found, please return it to the Office of
                   the Registrar or nearest Campus Security Desk.
                 </p>
@@ -485,10 +518,8 @@ export function AcademicIdCard({
 
               {/* Campus Address & Registrar Contact */}
               <div className="space-y-1 text-[11px] text-fg-muted px-0.5">
-                <p className="font-semibold text-fg">UniCampus University</p>
-                <p className="leading-snug">
-                  Main Campus, Birulia, Savar, Dhaka-1216, Bangladesh
-                </p>
+                <p className="font-semibold text-fg">{branding.name}</p>
+                <p className="leading-snug">{branding.tagline}</p>
                 <p className="tabular-nums">
                   registrar@unicampus.edu · +880 9612-800900
                 </p>

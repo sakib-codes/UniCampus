@@ -12,6 +12,7 @@ export interface SubmitGradesModalProps {
   selectedCourse: string;
   selectedSemester: string;
   enrolledCount: number;
+  instructorName?: string;
 }
 
 export function SubmitGradesModal({
@@ -21,6 +22,7 @@ export function SubmitGradesModal({
   selectedCourse,
   selectedSemester,
   enrolledCount,
+  instructorName = CANONICAL_FACULTY.name,
 }: SubmitGradesModalProps) {
   return (
     <Modal
@@ -79,7 +81,7 @@ export function SubmitGradesModal({
           </div>
           <div className="flex justify-between gap-2 text-fg-muted">
             <span>Instructor:</span>
-            <span className="font-semibold text-fg">{CANONICAL_FACULTY.name}</span>
+            <span className="font-semibold text-fg">{instructorName}</span>
           </div>
         </div>
 
@@ -94,15 +96,17 @@ export function SubmitGradesModal({
 export interface ImportCsvModalProps {
   open: boolean;
   onClose: () => void;
+  onImportFile?: (file: File) => void;
 }
 
-export function ImportCsvModal({ open, onClose }: ImportCsvModalProps) {
+export function ImportCsvModal({ open, onClose, onImportFile }: ImportCsvModalProps) {
+  const fileRef = React.useRef<HTMLInputElement>(null);
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Import Marks Spreadsheet"
-      description="Upload a UTF-8 formatted CSV or Excel file containing columns: StudentID, Quiz, Midterm, Lab, Final."
+      description="Upload a UTF-8 formatted CSV file containing columns: StudentID, Attendance, Quiz, Midterm, Lab, Final."
       size="sm"
       footer={
         <button
@@ -114,15 +118,36 @@ export function ImportCsvModal({ open, onClose }: ImportCsvModalProps) {
         </button>
       }
     >
-      <div className="border-2 border-dashed border-line hover:border-brand/60 rounded-2xl p-6 flex flex-col items-center justify-center text-center transition-colors bg-surface-2/50">
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".csv,text/csv"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f && onImportFile) onImportFile(f);
+          e.target.value = "";
+        }}
+      />
+      <button
+        type="button"
+        onClick={() => fileRef.current?.click()}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          const f = e.dataTransfer.files?.[0];
+          if (f && onImportFile) onImportFile(f);
+        }}
+        className="w-full border-2 border-dashed border-line hover:border-brand/60 rounded-2xl p-6 flex flex-col items-center justify-center text-center transition-colors bg-surface-2/50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+      >
         <Upload className="w-8 h-8 text-brand mb-2" aria-hidden="true" />
         <div className="text-xs font-semibold text-fg">
-          Drag and drop your marks file here
+          Drag and drop your marks CSV here, or <span className="text-brand underline">browse</span>
         </div>
         <div className="text-xs text-fg-muted mt-1">
-          Supports .CSV, .XLSX (Max 5MB)
+          Supports .CSV (StudentID, Attendance, Quiz, Midterm, Lab, Final)
         </div>
-      </div>
+      </button>
     </Modal>
   );
 }

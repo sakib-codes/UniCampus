@@ -16,19 +16,27 @@ import {
   type AssignmentSubmission,
   type CourseAssignment,
 } from "@/lib/services/assignmentService";
-import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 
 export default function StudentAssignmentsPage() {
-  const { currentUser } = useAdminAuth();
-  const studentId = currentUser?.student_id || CANONICAL_STUDENT.studentId;
-  const studentName = currentUser?.full_name || CANONICAL_STUDENT.name;
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const student = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, adminService.getDepartments()),
+    [currentUser, isDemoMode]
+  );
+  const studentId = student.studentId;
+  const studentName = student.name;
 
   const [assignments, setAssignments] = useState<CourseAssignment[]>([]);
   const [submissions, setSubmissions] = useState<AssignmentSubmission[]>([]);
   const [filter, setFilter] = useState<"all" | "pending" | "submitted" | "graded">("all");
   const [activeAssignment, setActiveAssignment] = useState<CourseAssignment | null>(null);
   const [fileName, setFileName] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
   const [submissionLink, setSubmissionLink] = useState("");
   const [notes, setNotes] = useState("");
   const [toast, setToast] = useState<{ open: boolean; message: string }>({
@@ -37,6 +45,7 @@ export default function StudentAssignmentsPage() {
   });
 
   useEffect(() => {
+    void assignmentService.hydrateFromSupabase();
     const sync = () => {
       queueMicrotask(() => {
         setAssignments(assignmentService.getAssignments());
@@ -74,27 +83,48 @@ export default function StudentAssignmentsPage() {
     const existing = mySubmissionsMap.get(asg.id);
     setActiveAssignment(asg);
     setFileName(existing?.fileName || "");
+    setSelectedFile(null);
     setSubmissionLink(existing?.submissionLink || "");
     setNotes(existing?.notes || "");
   };
 
-  const handleSubmitWork = (e: React.FormEvent) => {
+  const handleSubmitWork = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeAssignment || !fileName.trim()) return;
-    assignmentService.submitWork({
-      assignmentId: activeAssignment.id,
-      studentId,
-      studentName,
-      fileName: fileName.trim(),
-      submissionLink: submissionLink.trim() || undefined,
-      notes: notes.trim() || undefined,
-    });
-    setSubmissions(assignmentService.getSubmissions());
-    setActiveAssignment(null);
-    setToast({
-      open: true,
-      message: `Submitted "${fileName.trim()}" for ${activeAssignment.courseCode}.`,
-    });
+
+    setIsUploading(true);
+    try {
+      let resolvedLink = submissionLink.trim() || undefined;
+      if (selectedFile && supabaseSyncBridge.isLive()) {
+        const uploadedUrl = await supabaseSyncBridge.uploadAssignmentSubmissionFile(
+          selectedFile,
+          activeAssignment.id,
+          studentId
+        );
+        if (uploadedUrl && !resolvedLink) {
+          resolvedLink = uploadedUrl;
+        }
+      }
+
+      assignmentService.submitWork({
+        assignmentId: activeAssignment.id,
+        studentProfileId: currentUser?.id,
+        studentId,
+        studentName,
+        fileName: fileName.trim(),
+        submissionLink: resolvedLink,
+        notes: notes.trim() || undefined,
+      });
+      setSubmissions(assignmentService.getSubmissions());
+      setActiveAssignment(null);
+      setSelectedFile(null);
+      setToast({
+        open: true,
+        message: `Submitted "${fileName.trim()}" for ${activeAssignment.courseCode}.`,
+      });
+    } finally {
+      setIsUploading(false);
+    }
   };
 
   return (
@@ -263,7 +293,10 @@ export default function StudentAssignmentsPage() {
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) setFileName(f.name);
+                  if (f) {
+                    setFileName(f.name);
+                    setSelectedFile(f);
+                  }
                 }}
               />
             </label>
@@ -301,8 +334,8 @@ export default function StudentAssignmentsPage() {
             <Button type="button" variant="secondary" size="md" onClick={() => setActiveAssignment(null)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="md" disabled={!fileName.trim()}>
-              Submit Assignment
+            <Button type="submit" variant="primary" size="md" disabled={!fileName.trim() || isUploading}>
+              {isUploading ? "Uploading..." : "Submit Assignment"}
             </Button>
           </div>
         </form>

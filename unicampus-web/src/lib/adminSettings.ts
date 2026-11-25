@@ -1,3 +1,6 @@
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import type { InstitutionPresetKey } from "@/types/admin";
+
 export const ADMIN_SETTINGS_STORAGE_KEY = "unicampus_admin_settings_v1";
 export const ADMIN_SETTINGS_UPDATED_EVENT = "unicampus:admin-settings-updated";
 
@@ -23,6 +26,75 @@ export const WEEKDAY_FULL_NAMES: Record<WeekdayShort, string> = {
   Sat: "Saturday",
 };
 
+export interface AcademicIdFormat {
+  id: string;
+  name: string;
+  role: "student" | "teacher";
+  /** Supported tokens: {YY}, {YYYY}, {DEPT}, {SEQ3}, {SEQ4}, {SEQ5} */
+  pattern: string;
+  startSeq: number;
+  isBuiltIn?: boolean;
+}
+
+export const DEFAULT_ACADEMIC_ID_FORMATS: AcademicIdFormat[] = [
+  {
+    id: "std-yy-dept-seq4",
+    name: "Standard Institutional",
+    role: "student",
+    pattern: "{YY}-{DEPT}-{SEQ4}",
+    startSeq: 1001,
+    isBuiltIn: true,
+  },
+  {
+    id: "std-yyyy-dept-seq3",
+    name: "Full Year Compact",
+    role: "student",
+    pattern: "{YYYY}-{DEPT}-{SEQ3}",
+    startSeq: 1,
+    isBuiltIn: true,
+  },
+  {
+    id: "std-dept-yy-seq4",
+    name: "Department First",
+    role: "student",
+    pattern: "{DEPT}-{YY}-{SEQ4}",
+    startSeq: 1001,
+    isBuiltIn: true,
+  },
+  {
+    id: "std-numeric-bd",
+    name: "Numeric Batch-Dept-Roll",
+    role: "student",
+    pattern: "{YY}1-15-{SEQ4}",
+    startSeq: 4401,
+    isBuiltIn: true,
+  },
+  {
+    id: "tch-fac-dept-seq4",
+    name: "Standard Faculty Code",
+    role: "teacher",
+    pattern: "FAC-{DEPT}-{SEQ4}",
+    startSeq: 1040,
+    isBuiltIn: true,
+  },
+  {
+    id: "tch-t-dept-seq3",
+    name: "Compact Teacher Code",
+    role: "teacher",
+    pattern: "T-{DEPT}-{SEQ3}",
+    startSeq: 1,
+    isBuiltIn: true,
+  },
+  {
+    id: "tch-dept-fac-seq3",
+    name: "Department Faculty",
+    role: "teacher",
+    pattern: "{DEPT}-FAC-{SEQ3}",
+    startSeq: 101,
+    isBuiltIn: true,
+  },
+];
+
 export interface AdminSettingsData {
   highDensityTable: boolean;
   pushNotifications: boolean;
@@ -30,6 +102,14 @@ export interface AdminSettingsData {
   maintenanceMode: boolean;
   maintenanceReason: string;
   weeklyHolidays: WeekdayShort[];
+  academicIdFormats: AcademicIdFormat[];
+  activeStudentIdFormatId: string;
+  activeTeacherIdFormatId: string;
+  institutionName: string;
+  institutionShortName: string;
+  institutionTagline: string;
+  institutionLogoUrl: string | null;
+  institutionPreset: InstitutionPresetKey;
 }
 
 export const DEFAULT_ADMIN_SETTINGS: AdminSettingsData = {
@@ -39,6 +119,14 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettingsData = {
   maintenanceMode: false,
   maintenanceReason: "Scheduled term-end grade synchronization & maintenance",
   weeklyHolidays: ["Fri", "Sat"],
+  academicIdFormats: DEFAULT_ACADEMIC_ID_FORMATS,
+  activeStudentIdFormatId: "std-yy-dept-seq4",
+  activeTeacherIdFormatId: "tch-fac-dept-seq4",
+  institutionName: "UniCampus",
+  institutionShortName: "UC",
+  institutionTagline: "Unified Campus ERP",
+  institutionLogoUrl: null,
+  institutionPreset: "university",
 };
 
 export function clampSessionTimeout(value: number): number {
@@ -57,6 +145,41 @@ function normalizeWeeklyHolidays(raw: unknown): WeekdayShort[] {
     : Array.from(new Set(valid));
 }
 
+function normalizeAcademicIdFormats(raw: unknown): AcademicIdFormat[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_ACADEMIC_ID_FORMATS;
+  }
+  const valid = raw.filter(
+    (item): item is AcademicIdFormat =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as AcademicIdFormat).id === "string" &&
+      typeof (item as AcademicIdFormat).name === "string" &&
+      ((item as AcademicIdFormat).role === "student" ||
+        (item as AcademicIdFormat).role === "teacher") &&
+      typeof (item as AcademicIdFormat).pattern === "string" &&
+      (item as AcademicIdFormat).pattern.trim().length > 0
+  );
+  const hasStudent = valid.some((f) => f.role === "student");
+  const hasTeacher = valid.some((f) => f.role === "teacher");
+  const result = [...valid];
+  if (!hasStudent) result.push(DEFAULT_ACADEMIC_ID_FORMATS[0]);
+  if (!hasTeacher) result.push(DEFAULT_ACADEMIC_ID_FORMATS[4]);
+  return result;
+}
+
+function normalizeActiveFormatId(
+  formats: AcademicIdFormat[],
+  role: "student" | "teacher",
+  candidate?: string
+): string {
+  const roleFormats = formats.filter((f) => f.role === role);
+  if (candidate && roleFormats.some((f) => f.id === candidate)) {
+    return candidate;
+  }
+  return roleFormats[0]?.id || (role === "student" ? "std-yy-dept-seq4" : "tch-fac-dept-seq4");
+}
+
 export function readAdminSettings(): AdminSettingsData {
   if (typeof window === "undefined") {
     return DEFAULT_ADMIN_SETTINGS;
@@ -65,6 +188,7 @@ export function readAdminSettings(): AdminSettingsData {
     const raw = window.localStorage.getItem(ADMIN_SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_ADMIN_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<AdminSettingsData>;
+    const formats = normalizeAcademicIdFormats(parsed.academicIdFormats);
     return {
       ...DEFAULT_ADMIN_SETTINGS,
       ...parsed,
@@ -74,6 +198,17 @@ export function readAdminSettings(): AdminSettingsData {
           : DEFAULT_ADMIN_SETTINGS.sessionTimeoutMinutes
       ),
       weeklyHolidays: normalizeWeeklyHolidays(parsed.weeklyHolidays),
+      academicIdFormats: formats,
+      activeStudentIdFormatId: normalizeActiveFormatId(
+        formats,
+        "student",
+        parsed.activeStudentIdFormatId
+      ),
+      activeTeacherIdFormatId: normalizeActiveFormatId(
+        formats,
+        "teacher",
+        parsed.activeTeacherIdFormatId
+      ),
     };
   } catch {
     return DEFAULT_ADMIN_SETTINGS;
@@ -100,4 +235,107 @@ export function applyAdminDensity(highDensityTable: boolean): void {
 export function syncAdminDensityFromStorage(): void {
   const settings = readAdminSettings();
   applyAdminDensity(settings.highDensityTable);
+}
+
+export function saveAdminSettings(
+  settings: AdminSettingsData,
+  actorName?: string
+): AdminSettingsData {
+  const formats = normalizeAcademicIdFormats(settings.academicIdFormats);
+  const normalized: AdminSettingsData = {
+    ...DEFAULT_ADMIN_SETTINGS,
+    ...settings,
+    sessionTimeoutMinutes: clampSessionTimeout(settings.sessionTimeoutMinutes),
+    weeklyHolidays: normalizeWeeklyHolidays(settings.weeklyHolidays),
+    academicIdFormats: formats,
+    activeStudentIdFormatId: normalizeActiveFormatId(
+      formats,
+      "student",
+      settings.activeStudentIdFormatId
+    ),
+    activeTeacherIdFormatId: normalizeActiveFormatId(
+      formats,
+      "teacher",
+      settings.activeTeacherIdFormatId
+    ),
+  };
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        ADMIN_SETTINGS_STORAGE_KEY,
+        JSON.stringify(normalized)
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+    applyAdminDensity(normalized.highDensityTable);
+    window.dispatchEvent(new Event(ADMIN_SETTINGS_UPDATED_EVENT));
+  }
+  if (supabaseSyncBridge.isLive()) {
+    void supabaseSyncBridge.upsertSystemSettings(normalized, actorName);
+  }
+  return normalized;
+}
+
+export async function hydrateAdminSettingsFromSupabase(): Promise<AdminSettingsData> {
+  const local = readAdminSettings();
+  if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) {
+    return local;
+  }
+  const remote = await supabaseSyncBridge.fetchSystemSettings(() => null);
+  if (!remote) return local;
+  const formats = normalizeAcademicIdFormats(
+    (remote as Partial<AdminSettingsData>).academicIdFormats ?? local.academicIdFormats
+  );
+  const merged: AdminSettingsData = {
+    ...DEFAULT_ADMIN_SETTINGS,
+    ...local,
+    ...remote,
+    institutionName:
+      remote.institutionName?.trim() ||
+      local.institutionName ||
+      DEFAULT_ADMIN_SETTINGS.institutionName,
+    institutionShortName:
+      remote.institutionShortName?.trim() ||
+      local.institutionShortName ||
+      DEFAULT_ADMIN_SETTINGS.institutionShortName,
+    institutionTagline:
+      remote.institutionTagline?.trim() ||
+      local.institutionTagline ||
+      DEFAULT_ADMIN_SETTINGS.institutionTagline,
+    institutionLogoUrl:
+      remote.institutionLogoUrl !== undefined
+        ? remote.institutionLogoUrl
+        : local.institutionLogoUrl,
+    institutionPreset:
+      (remote.institutionPreset as InstitutionPresetKey | undefined) ||
+      local.institutionPreset ||
+      DEFAULT_ADMIN_SETTINGS.institutionPreset,
+    sessionTimeoutMinutes: clampSessionTimeout(remote.sessionTimeoutMinutes),
+    weeklyHolidays: normalizeWeeklyHolidays(remote.weeklyHolidays),
+    academicIdFormats: formats,
+    activeStudentIdFormatId: normalizeActiveFormatId(
+      formats,
+      "student",
+      (remote as Partial<AdminSettingsData>).activeStudentIdFormatId ??
+        local.activeStudentIdFormatId
+    ),
+    activeTeacherIdFormatId: normalizeActiveFormatId(
+      formats,
+      "teacher",
+      (remote as Partial<AdminSettingsData>).activeTeacherIdFormatId ??
+        local.activeTeacherIdFormatId
+    ),
+  };
+  try {
+    window.localStorage.setItem(
+      ADMIN_SETTINGS_STORAGE_KEY,
+      JSON.stringify(merged)
+    );
+  } catch {
+    // ignore storage errors
+  }
+  applyAdminDensity(merged.highDensityTable);
+  window.dispatchEvent(new Event(ADMIN_SETTINGS_UPDATED_EVENT));
+  return merged;
 }

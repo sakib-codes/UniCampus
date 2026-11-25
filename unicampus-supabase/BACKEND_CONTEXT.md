@@ -2,7 +2,7 @@
 
 > **Database:** PostgreSQL on Supabase  
 > **Directives:** [`AGENTS.md`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/AGENTS.md) • **Master Router:** [`../AGENTS.md`](file:///home/sakib360/sakib-codes/UniCampus/AGENTS.md)  
-> **Migration Sources:** [`migrations/20261017_admin_portal_schema.sql`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/migrations/20261017_admin_portal_schema.sql), [`migrations/20261122_production_erp_scale.sql`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/migrations/20261122_production_erp_scale.sql)
+> **Migration Sources:** [`migrations/20261017_admin_portal_schema.sql`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/migrations/20261017_admin_portal_schema.sql), [`migrations/20261122_production_erp_scale.sql`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/migrations/20261122_production_erp_scale.sql), [`migrations/20261125_modular_programs_and_credit_modes.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261125_modular_programs_and_credit_modes.sql)
 
 ---
 
@@ -146,3 +146,7 @@ CREATE INDEX idx_wages_month_status ON public.teacher_wages (month, status);
   - Added `academic_id_counters` + `public.generate_academic_id()` atomic RPC for collision-free Academic ID generation under concurrent spikes.
   - Added `advising_submissions`, `assignments`, `assignment_submissions`, `gradebook_policies`, `audit_logs`, and `idempotency_keys`.
   - Configured Supabase Storage buckets: `avatars` (public, 5MB), `academic-documents` (private, 10MB), `assignment-submissions` (private, 25MB).
+- **Modular Programs & Credit ERP (`20261125_modular_programs_and_credit_modes.sql`)**:
+  - Added `public.academic_programs` with 5 built-in Bangladesh tiers (`primary`, `secondary_ssc`, `hsc` disabled by default; `undergraduate`, `postgraduate` enabled by default), public `SELECT` RLS (`anon, authenticated`), admin-only `INSERT/UPDATE/DELETE` RLS via `(SELECT public.is_verified_admin())`, and Realtime publication.
+  - Extended `departments` (`program_id`, `credit_mode`, `min_credits`, `max_credits`, `billing_model`, `monthly_tuition_fee`, `per_credit_rate`, `base_term_fee` + `idx_departments_program_id`), `subjects` (`credit_mode`, `is_optional_subject` + `idx_subjects_dept_sem_credit_mode`), `profiles` (`program_id`, `academic_group`, `section_name`, `shift_name`, `undergrad_dossier` + `idx_profiles_program_id`), `student_grades` (`grading_scale`, `cq_marks`, `mcq_marks`, `practical_marks`, `class_test_marks`), `payments` (`billing_period`, `enrolled_credits`, `per_credit_rate`), and `system_settings` (white-label branding + academic ID formats).
+  - Relaxed rigid `'1st..12th Semester'` CHECK constraints on `semesters`, `class_routines`, `payments`, and `advising_submissions` to non-empty trimmed text checks and expanded `semesters.order_index` to `1..20`.

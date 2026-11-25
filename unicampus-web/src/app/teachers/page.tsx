@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { 
@@ -21,8 +21,15 @@ import { Avatar } from "@/components/ui";
 import StatCard from "@/components/common/StatCard";
 import SectionPanel from "@/components/common/SectionPanel";
 import SegmentedTabs from "@/components/common/SegmentedTabs";
-import { FACULTY_MEMBERS, FacultyStatus } from "@/lib/facultyData";
+import {
+  buildLiveFacultyDirectory,
+  FACULTY_MEMBERS,
+  FacultyStatus,
+} from "@/lib/facultyData";
 import { CAMPUS_METRICS, CANONICAL_CSE_HOD } from "@/lib/canonicalCampus";
+import { adminService } from "@/lib/services/adminService";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import type { Department, Profile, Subject } from "@/types/admin";
 
 function getFacultyInitials(fullName: string): string {
   const cleaned = fullName
@@ -53,8 +60,51 @@ const filterCategories = [
 ];
 
 export default function TeachersPage() {
+  const { isDemoMode } = useAdminAuth();
   const [activeCategory, setActiveCategory] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [liveProfiles, setLiveProfiles] = useState<Profile[]>([]);
+  const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
+  const [liveSubjects, setLiveSubjects] = useState<Subject[]>([]);
+
+  useEffect(() => {
+    const sync = () => {
+      setLiveProfiles(adminService.getProfiles());
+      setLiveDepartments(adminService.getDepartments());
+      setLiveSubjects(adminService.getSubjects());
+    };
+    queueMicrotask(sync);
+    void adminService.hydrateFromSupabase().then((hydrated) => {
+      if (hydrated) sync();
+    });
+    window.addEventListener("unicampus:profiles-updated", sync);
+    window.addEventListener("unicampus:departments-updated", sync);
+    return () => {
+      window.removeEventListener("unicampus:profiles-updated", sync);
+      window.removeEventListener("unicampus:departments-updated", sync);
+    };
+  }, []);
+
+  const allFaculty = useMemo(
+    () =>
+      isDemoMode
+        ? FACULTY_MEMBERS
+        : buildLiveFacultyDirectory(liveProfiles, liveDepartments, liveSubjects),
+    [isDemoMode, liveDepartments, liveProfiles, liveSubjects]
+  );
+
+  const dynamicFilterCategories = useMemo(() => {
+    if (isDemoMode || liveDepartments.length === 0) return filterCategories;
+    return [
+      { id: "all", label: "All Faculty" },
+      { id: "leadership", label: "Department Heads" },
+      ...liveDepartments.map((d) => ({
+        id: d.code.toUpperCase(),
+        label: `${d.name} (${d.code})`,
+      })),
+      { id: "available", label: "Available Now" },
+    ];
+  }, [isDemoMode, liveDepartments]);
 
   const getStatusBadge = (status: FacultyStatus) => {
     switch (status) {
@@ -90,7 +140,7 @@ export default function TeachersPage() {
   const filteredFaculty = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
 
-    return FACULTY_MEMBERS.filter((member) => {
+    return allFaculty.filter((member) => {
       const matchesSearch =
         q === "" ||
         member.name.toLowerCase().includes(q) ||
@@ -105,17 +155,12 @@ export default function TeachersPage() {
       if (!matchesSearch) return false;
 
       if (activeCategory === "all") return true;
-      if (activeCategory === "leadership") return member.category === "leadership";
-      if (activeCategory === "CSE") return member.departmentCode === "CSE" || member.departmentCode === "AI";
-      if (activeCategory === "EEE") return member.departmentCode === "EEE";
-      if (activeCategory === "BBA") return member.departmentCode === "BBA";
-      if (activeCategory === "PHARM") return member.departmentCode === "PHARM";
-      if (activeCategory === "ENG") return member.departmentCode === "ENG";
+      if (activeCategory === "leadership") return member.category === "leadership" || Boolean(member.isLeadership);
       if (activeCategory === "available") return member.status === "In Office" || member.status === "Online Consultation";
-
-      return true;
+      if (activeCategory === "CSE") return member.departmentCode === "CSE" || member.departmentCode === "AI";
+      return member.departmentCode.toUpperCase() === activeCategory.toUpperCase();
     });
-  }, [searchQuery, activeCategory]);
+  }, [allFaculty, searchQuery, activeCategory]);
 
   // Separate executive leadership from general faculty for featured layout
   const executiveLeaders = useMemo(() => {
@@ -123,18 +168,22 @@ export default function TeachersPage() {
   }, [filteredFaculty]);
 
   const academicFaculty = useMemo(() => {
-    return filteredFaculty.filter((f) => !f.isLeadership);
-  }, [filteredFaculty]);
+    return isDemoMode
+      ? filteredFaculty.filter((f) => !f.isLeadership)
+      : filteredFaculty;
+  }, [filteredFaculty, isDemoMode]);
 
   // Quick statistics
   const stats = useMemo(() => {
     return {
-      total: FACULTY_MEMBERS.length,
-      leadership: FACULTY_MEMBERS.filter((f) => f.isLeadership).length,
-      inOffice: FACULTY_MEMBERS.filter((f) => f.status === "In Office" || f.status === "Online Consultation").length,
-      departments: CAMPUS_METRICS.departmentsCount,
+      total: allFaculty.length,
+      leadership: allFaculty.filter((f) => f.isLeadership).length,
+      inOffice: allFaculty.filter((f) => f.status === "In Office" || f.status === "Online Consultation").length,
+      departments: isDemoMode
+        ? CAMPUS_METRICS.departmentsCount
+        : liveDepartments.length,
     };
-  }, []);
+  }, [allFaculty, isDemoMode, liveDepartments.length]);
 
   return (
     <div className="w-full space-y-8 pb-20">
@@ -211,7 +260,7 @@ export default function TeachersPage() {
 
       {/* Filter Tabs using SegmentedTabs */}
       <SegmentedTabs
-        tabs={filterCategories}
+        tabs={dynamicFilterCategories}
         activeId={activeCategory}
         onChange={setActiveCategory}
       />

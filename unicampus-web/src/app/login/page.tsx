@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { 
+  AlertCircle,
   Eye, 
   EyeOff, 
   ArrowRight,
@@ -12,12 +13,25 @@ import {
   Check
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  hydrateAdminSettingsFromSupabase,
+  readAdminSettings,
+} from "@/lib/adminSettings";
+import {
+  DEFAULT_INSTITUTION_BRANDING,
+  getInstitutionBranding,
+  type InstitutionBranding,
+} from "@/lib/programTerminology";
 import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
+import { notifySystem } from "@/lib/systemNotifications";
+import { getSupabaseClient } from "@/lib/supabase/client";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { CampusLottie } from "@/components/common/CampusLottie";
 import { Button } from "@/components/ui/Button";
+import { Collapse } from "@/components/ui/Collapse";
 import { Modal } from "@/components/ui/Modal";
 
 type PortalType = "student" | "faculty" | "admin";
@@ -40,11 +54,42 @@ const DEMO_CREDENTIALS: Record<PortalType, { id: string; password: string; label
   },
 };
 
+function formatAuthError(raw: string): { message: string; isCredentialError: boolean } {
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("invalid login credentials") ||
+    lower.includes("invalid credentials") ||
+    lower.includes("wrong password") ||
+    lower.includes("user not found")
+  ) {
+    return {
+      message: "Incorrect email or password. Double-check your credentials or reset your password.",
+      isCredentialError: true,
+    };
+  }
+  if (lower.includes("email not confirmed")) {
+    return {
+      message: "Please verify your email address from the confirmation link before signing in.",
+      isCredentialError: false,
+    };
+  }
+  if (lower.includes("too many requests") || lower.includes("rate limit")) {
+    return {
+      message: "Too many sign-in attempts. Please wait a moment before trying again.",
+      isCredentialError: false,
+    };
+  }
+  return { message: raw, isCredentialError: false };
+}
+
 export default function LoginPage() {
   const router = useRouter();
+  const prefersReducedMotion = useReducedMotion();
+  const passwordInputRef = useRef<HTMLInputElement>(null);
   const { loginAsStudent, loginAsFaculty, loginAsAdmin, loginAsDeptAdmin, loginWithSupabaseProfile } = useAdminAuth();
 
   const isLiveMode = supabaseSyncBridge.isLive();
+  const [branding, setBranding] = useState<InstitutionBranding>(DEFAULT_INSTITUTION_BRANDING);
   const [activePortal, setActivePortal] = useState<PortalType>("student");
   const [emailOrId, setEmailOrId] = useState("");
   const [password, setPassword] = useState("");
@@ -52,9 +97,25 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [isCredentialError, setIsCredentialError] = useState(false);
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [copiedEmail, setCopiedEmail] = useState(false);
+
+  // Hydrate white-label institution branding (works pre-auth)
+  useEffect(() => {
+    const syncBranding = () => {
+      setBranding(getInstitutionBranding(readAdminSettings()));
+    };
+    queueMicrotask(syncBranding);
+    void hydrateAdminSettingsFromSupabase().then((settings) => {
+      setBranding(getInstitutionBranding(settings));
+    });
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncBranding);
+    return () => {
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncBranding);
+    };
+  }, []);
 
   // Surface status messages returned from /auth/callback (Google OAuth)
   useEffect(() => {
@@ -97,58 +158,27 @@ export default function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+    setIsCredentialError(false);
     setIsLoading(true);
 
     const trimmedId = emailOrId.trim();
     const isDemoCredential =
+      !isLiveMode &&
       password === "SuperScholar2026!" &&
       (trimmedId === DEMO_CREDENTIALS.student.id ||
         trimmedId === DEMO_CREDENTIALS.faculty.id ||
         trimmedId === "admin@unicampus.edu" ||
         /^(cse|eee|bba)\.admin@unicampus\.edu$/i.test(trimmedId));
 
-    // Check registered applicant approval status (Admin / Department Admin gate)
-    if (!isDemoCredential) {
-      const localMatch = adminService.getProfileByEmail(trimmedId);
-      if (localMatch) {
-        const localStatus =
-          localMatch.account_status || (localMatch.is_approved ? "active" : "pending");
-        if (localStatus === "rejected") {
-          setIsLoading(false);
-          setAuthError(
-            `Application rejected: "${localMatch.rejection_reason || "Please review admin feedback"}". Open Register → Check Status to correct and re-apply.`
-          );
-          return;
-        }
-        if (localStatus === "pending" || !localMatch.is_approved) {
-          setIsLoading(false);
-          setAuthError(
-            "Your registration and admission payment proof are pending verification by your Department Admin or Central Admin."
-          );
-          return;
-        }
-        if (localStatus === "suspended") {
-          setIsLoading(false);
-          setAuthError("This account is currently suspended. Contact the Registrar office.");
-          return;
-        }
-
-        // Approved by Admin / Department Admin -> Enter respective portal!
-        loginWithSupabaseProfile(localMatch);
+    // In Live Mode, ALWAYS authenticate credentials against Supabase Auth first
+    if (isLiveMode) {
+      if (!trimmedId.includes("@")) {
         setIsLoading(false);
-        if (localMatch.role === "admin") {
-          router.push("/admin/dashboard");
-        } else if (localMatch.role === "teacher") {
-          router.push("/teacher/dashboard");
-        } else {
-          router.push("/dashboard");
-        }
+        setAuthError("Please enter your institutional email address to sign in.");
+        setIsCredentialError(true);
         return;
       }
-    }
 
-    // Attempt live Supabase Auth for real institutional email accounts
-    if (!isDemoCredential && trimmedId.includes("@") && supabaseSyncBridge.isLive()) {
       const result = await supabaseSyncBridge.signInWithPassword(trimmedId, password);
       if (result.profile) {
         const status =
@@ -176,6 +206,34 @@ export default function LoginPage() {
 
         loginWithSupabaseProfile(result.profile);
         setIsLoading(false);
+
+        // If an Admin issued a temporary password, force the user to choose a new permanent password
+        const supaClient = getSupabaseClient();
+        if (supaClient) {
+          const { data: authUser } = await supaClient.auth.getUser();
+          if (authUser.user?.user_metadata?.must_change_password) {
+            notifySystem({
+              title: "Temporary Password Used",
+              message: "Please create a new permanent password to secure your account.",
+              tone: "warning",
+              durationMs: 5500,
+            });
+            router.push("/forgot-password?recovery=1&temp=1");
+            return;
+          }
+        }
+
+        const portalLabel =
+          result.profile.role === "admin"
+            ? "Admin Console"
+            : result.profile.role === "teacher"
+            ? "Faculty Portal"
+            : "Student Portal";
+        notifySystem({
+          title: `Signed in to ${portalLabel}`,
+          message: `Welcome back, ${result.profile.full_name || trimmedId}.`,
+          tone: "success",
+        });
         if (result.profile.role === "admin") {
           router.push("/admin/dashboard");
         } else if (result.profile.role === "teacher") {
@@ -186,9 +244,65 @@ export default function LoginPage() {
         return;
       }
 
-      if (result.error) {
+      setIsLoading(false);
+      const formatted = formatAuthError(result.error || "Invalid login credentials");
+      setAuthError(formatted.message);
+      setIsCredentialError(formatted.isCredentialError);
+      if (formatted.isCredentialError) {
+        requestAnimationFrame(() => {
+          passwordInputRef.current?.focus();
+          passwordInputRef.current?.select();
+        });
+      }
+      return;
+    }
+
+    // Offline/Demo Mode: check locally registered applicant status
+    if (!isDemoCredential) {
+      const localMatch = adminService.getProfileByEmail(trimmedId);
+      if (localMatch) {
+        const localStatus =
+          localMatch.account_status || (localMatch.is_approved ? "active" : "pending");
+        if (localStatus === "rejected") {
+          setIsLoading(false);
+          setAuthError(
+            `Application rejected: "${localMatch.rejection_reason || "Please review admin feedback"}". Open Register → Check Status to correct and re-apply.`
+          );
+          return;
+        }
+        if (localStatus === "pending" || !localMatch.is_approved) {
+          setIsLoading(false);
+          setAuthError(
+            "Your registration and admission payment proof are pending verification by your Department Admin or Central Admin."
+          );
+          return;
+        }
+        if (localStatus === "suspended") {
+          setIsLoading(false);
+          setAuthError("This account is currently suspended. Contact the Registrar office.");
+          return;
+        }
+
+        loginWithSupabaseProfile(localMatch);
         setIsLoading(false);
-        setAuthError(result.error);
+        const localPortalLabel =
+          localMatch.role === "admin"
+            ? "Admin Console"
+            : localMatch.role === "teacher"
+            ? "Faculty Portal"
+            : "Student Portal";
+        notifySystem({
+          title: `Signed in to ${localPortalLabel}`,
+          message: `Welcome back, ${localMatch.full_name || trimmedId}.`,
+          tone: "success",
+        });
+        if (localMatch.role === "admin") {
+          router.push("/admin/dashboard");
+        } else if (localMatch.role === "teacher") {
+          router.push("/teacher/dashboard");
+        } else {
+          router.push("/dashboard");
+        }
         return;
       }
     }
@@ -198,16 +312,36 @@ export default function LoginPage() {
       setIsLoading(false);
       if (activePortal === "student") {
         loginAsStudent();
+        notifySystem({
+          title: "Signed in to Student Portal",
+          message: `Welcome back, ${CANONICAL_STUDENT.name}.`,
+          tone: "success",
+        });
         router.push("/dashboard");
       } else if (activePortal === "faculty") {
         loginAsFaculty();
+        notifySystem({
+          title: "Signed in to Faculty Portal",
+          message: `Welcome back, ${CANONICAL_FACULTY.name}.`,
+          tone: "success",
+        });
         router.push("/teacher/dashboard");
       } else {
         const deptMatch = trimmedId.match(/^(cse|eee|bba)\.admin@/i);
         if (deptMatch) {
           loginAsDeptAdmin(`dept-${deptMatch[1].toLowerCase()}`);
+          notifySystem({
+            title: "Signed in to Department Admin Console",
+            message: `Scoped to ${deptMatch[1].toUpperCase()} Department.`,
+            tone: "success",
+          });
         } else {
           loginAsAdmin();
+          notifySystem({
+            title: "Signed in to Admin Console",
+            message: "Central Administration session is active.",
+            tone: "success",
+          });
         }
         router.push("/admin/dashboard");
       }
@@ -255,30 +389,39 @@ export default function LoginPage() {
   return (
     <div className="min-h-dvh flex flex-col justify-between bg-canvas text-fg px-4 py-5 sm:py-7">
       {/* Top Header */}
-      <header className="max-w-[440px] w-full mx-auto flex items-center justify-between">
-        <Link href="/" className="inline-flex items-center gap-2.5 group">
+      <header className="max-w-[440px] w-full mx-auto flex items-center justify-between gap-3">
+        <Link href="/" className="inline-flex items-center gap-2.5 min-h-[44px] min-w-0 group">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src="/images/unicampus_logo.png"
-            alt="UniCampus"
-            className="w-8 h-8 rounded-xl object-contain"
+            src={branding.logoUrl || "/images/unicampus_logo.png"}
+            alt={branding.name}
+            className="w-8 h-8 rounded-xl object-contain shrink-0"
           />
-          <span className="font-semibold text-base text-fg tracking-tight">UniCampus</span>
+          <span className="font-semibold text-base text-fg tracking-tight truncate">
+            {branding.name}
+          </span>
         </Link>
-        <ThemeToggle />
+        <div className="h-11 w-11 rounded-xl bg-surface border border-line flex items-center justify-center shrink-0">
+          <ThemeToggle />
+        </div>
       </header>
 
       {/* Centered Sign-In Card */}
       <main className="w-full max-w-[440px] mx-auto my-auto py-5">
-        <div className="p-6 sm:p-8 rounded-2xl bg-surface border border-line shadow-sm space-y-5">
+        <div className="p-6 sm:p-8 rounded-[20px] bg-surface border border-line shadow-sm space-y-5">
           <div className="space-y-1 text-center">
             <CampusLottie
               name={activePortal === "faculty" ? "teacher" : activePortal === "admin" ? "routine" : "rocket"}
               className="w-16 h-16 mx-auto"
             />
             <h1 className="text-xl sm:text-2xl font-semibold text-fg tracking-tight">
-              Sign in to your portal
+              Sign in to {branding.name}
             </h1>
+            {branding.tagline && (
+              <p className="text-[13px] text-fg-muted">
+                {branding.tagline}
+              </p>
+            )}
           </div>
 
           {/* Demo Quick-Fill Switcher (offline sandbox only — hidden in live Supabase mode) */}
@@ -298,14 +441,18 @@ export default function LoginPage() {
                     key={item.id}
                     type="button"
                     onClick={() => handlePortalSwitch(item.id)}
-                    className={`relative h-8 rounded-lg text-xs font-semibold transition-colors cursor-pointer focus:outline-none z-10 ${
+                    className={`relative min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer focus:outline-none z-10 ${
                       isActive ? "text-fg" : "text-fg-muted hover:text-fg"
                     }`}
                   >
                     {isActive && (
                       <motion.div
                         layoutId="login-portal-tab"
-                        transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.7 }}
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0 }
+                            : { type: "spring", stiffness: 460, damping: 30, mass: 0.7 }
+                        }
                         className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
                       />
                     )}
@@ -326,11 +473,24 @@ export default function LoginPage() {
               <input
                 id="login-identifier"
                 type={isLiveMode ? "email" : "text"}
+                autoComplete="email"
                 required
+                aria-invalid={isCredentialError || undefined}
+                aria-describedby={authError ? "login-error" : undefined}
                 value={emailOrId}
-                onChange={(e) => setEmailOrId(e.target.value)}
+                onChange={(e) => {
+                  setEmailOrId(e.target.value);
+                  if (authError) {
+                    setAuthError(null);
+                    setIsCredentialError(false);
+                  }
+                }}
                 placeholder={isLiveMode ? "you@unicampus.com" : "211-15-4424 or name@unicampus.edu"}
-                className="w-full h-11 px-3.5 rounded-xl bg-surface border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors"
+                className={`w-full h-11 px-3.5 rounded-xl bg-surface border text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:ring-2 transition-colors ${
+                  isCredentialError
+                    ? "border-danger focus:border-danger focus:ring-danger/15"
+                    : "border-line focus:border-brand focus:ring-brand/15"
+                }`}
               />
             </div>
 
@@ -346,13 +506,27 @@ export default function LoginPage() {
               </div>
               <div className="relative">
                 <input
+                  ref={passwordInputRef}
                   id="login-password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
                   required
+                  aria-invalid={isCredentialError || undefined}
+                  aria-describedby={authError ? "login-error" : undefined}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (authError) {
+                      setAuthError(null);
+                      setIsCredentialError(false);
+                    }
+                  }}
                   placeholder="Enter your password"
-                  className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-surface border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors font-sans"
+                  className={`w-full h-11 pl-3.5 pr-11 rounded-xl bg-surface border text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:ring-2 transition-colors font-sans ${
+                    isCredentialError
+                      ? "border-danger focus:border-danger focus:ring-danger/15"
+                      : "border-line focus:border-brand focus:ring-brand/15"
+                  }`}
                 />
                 <button
                   type="button"
@@ -364,6 +538,31 @@ export default function LoginPage() {
                 </button>
               </div>
             </div>
+
+            {/* Inline Auth Error Feedback — smooth height & opacity expansion directly beneath credential fields */}
+            <Collapse open={Boolean(authError)} suppressStackMargin spacingClassName="pt-3">
+              {authError && (
+                <div
+                  id="login-error"
+                  role="alert"
+                  aria-live="polite"
+                  className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger leading-relaxed flex items-start gap-2.5"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-medium">{authError}</p>
+                    {isCredentialError && (
+                      <Link
+                        href="/forgot-password"
+                        className="inline-block font-semibold text-danger underline underline-offset-2 hover:opacity-80"
+                      >
+                        Reset your password →
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+            </Collapse>
 
             {/* Remember Me */}
             <div className="flex items-center justify-between pt-0.5">
@@ -378,16 +577,6 @@ export default function LoginPage() {
                 <span>Remember this device for 30 days</span>
               </label>
             </div>
-
-            {/* Inline Auth Error Feedback */}
-            {authError && (
-              <div
-                role="alert"
-                className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger leading-relaxed"
-              >
-                {authError}
-              </div>
-            )}
 
             {/* Submit Button - Matched h-11 Primary CTA */}
             <Button
@@ -461,12 +650,19 @@ export default function LoginPage() {
           </div>
 
           <div className="pt-1 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-center text-xs text-fg-muted">
-            <span>New to UniCampus?</span>
+            <span>New to {branding.name}?</span>
             <Link
               href="/register"
               className="text-brand font-semibold hover:underline whitespace-nowrap"
             >
               Create account
+            </Link>
+            <span className="text-fg-subtle">•</span>
+            <Link
+              href="/guardian"
+              className="text-fg-muted hover:text-brand font-medium hover:underline whitespace-nowrap"
+            >
+              Parent / Guardian Portal
             </Link>
           </div>
         </div>

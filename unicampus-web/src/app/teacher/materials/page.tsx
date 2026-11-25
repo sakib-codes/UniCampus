@@ -20,6 +20,14 @@ import {
   CANONICAL_COURSES,
   CANONICAL_FACULTY,
 } from "@/lib/canonicalCampus";
+import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import {
+  MATERIALS_UPDATED_EVENT,
+  materialsService,
+} from "@/lib/services/materialsService";
+import type { SyncCourseMaterial } from "@/lib/supabase/syncBridge";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
   Modal,
   Toast,
@@ -42,6 +50,8 @@ interface CourseMaterial {
   fileSize: string;
   uploadedAt: string;
   downloads: number;
+  fileUrl?: string | null;
+  rawSync?: SyncCourseMaterial;
 }
 
 type ToastState =
@@ -146,7 +156,7 @@ const MaterialCard = memo(function MaterialCard({
   onDelete,
 }: {
   item: CourseMaterial;
-  onDownload: (fileName: string) => void;
+  onDownload: (item: CourseMaterial) => void;
   onDelete: (id: string) => void;
 }) {
   const meta = MATERIAL_TYPE_META[item.type];
@@ -193,7 +203,7 @@ const MaterialCard = memo(function MaterialCard({
       <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
-          onClick={() => onDownload(item.title)}
+          onClick={() => onDownload(item)}
           title="Download Document"
           aria-label={`Download ${item.title}`}
           className="min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-brand hover:bg-surface-2 rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
@@ -215,33 +225,105 @@ const MaterialCard = memo(function MaterialCard({
 });
 
 export default function TeacherMaterialsPage() {
-  const [materials, setMaterials] = useState<CourseMaterial[]>(INITIAL_MATERIALS);
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const faculty = useMemo(
+    () =>
+      resolveFacultyIdentity(
+        currentUser,
+        isDemoMode,
+        adminService.getDepartments(),
+        adminService.getSubjects()
+      ),
+    [currentUser, isDemoMode]
+  );
+
+  const [materials, setMaterials] = useState<CourseMaterial[]>(() =>
+    isDemoMode ? INITIAL_MATERIALS : []
+  );
   const [selectedCourse, setSelectedCourse] = useState("all");
   const [selectedType, setSelectedType] = useState<MaterialFilterType>("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [toastState, setToastState] = useState<ToastState>(null);
 
+  const syncMaterialsList = useCallback(() => {
+    const stored = materialsService.getAllMaterials().map((m) => ({
+      id: m.id,
+      courseCode: m.courseCode,
+      title: m.title,
+      type: m.type,
+      fileSize: m.fileSize,
+      uploadedAt: new Date(m.createdAt).toLocaleDateString("en-US", {
+        month: "short",
+        day: "2-digit",
+        year: "numeric",
+      }),
+      downloads: m.downloads,
+      fileUrl: m.fileUrl,
+      rawSync: m,
+    }));
+    if (isDemoMode) {
+      const existingIds = new Set(stored.map((s) => s.id));
+      setMaterials([
+        ...stored,
+        ...INITIAL_MATERIALS.filter((im) => !existingIds.has(im.id)),
+      ]);
+    } else {
+      setMaterials(stored);
+    }
+  }, [isDemoMode]);
+
+  useEffect(() => {
+    queueMicrotask(syncMaterialsList);
+    void adminService.hydrateFromSupabase();
+    void materialsService.hydrateFromSupabase().then((hydrated) => {
+      if (hydrated) syncMaterialsList();
+    });
+    window.addEventListener(MATERIALS_UPDATED_EVENT, syncMaterialsList);
+    window.addEventListener("storage", syncMaterialsList);
+    return () => {
+      window.removeEventListener(MATERIALS_UPDATED_EVENT, syncMaterialsList);
+      window.removeEventListener("storage", syncMaterialsList);
+    };
+  }, [syncMaterialsList]);
+
+  const assignedCourses = useMemo(() => {
+    if (isDemoMode) {
+      return CANONICAL_FACULTY.courses.map((code) => CANONICAL_COURSES[code]);
+    }
+    const subjects = adminService.getSubjects(faculty.departmentId || undefined);
+    const mine = subjects.filter(
+      (s) =>
+        (faculty.id && s.assigned_teacher_id === faculty.id) ||
+        faculty.courses.includes(s.code)
+    );
+    const pool = mine.length > 0 ? mine : subjects;
+    return pool.map((s) => ({
+      code: s.code,
+      title: s.title,
+      credit: s.credit,
+      type: s.type || ("Theory" as const),
+      semester: "1st Semester" as const,
+      instructor: faculty.name,
+    }));
+  }, [isDemoMode, faculty.departmentId, faculty.id, faculty.courses, faculty.name]);
+
   // Upload modal state
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadCourse, setUploadCourse] = useState<string>(
-    CANONICAL_FACULTY.courses[0]
+    assignedCourses[0]?.code || "CSE-3101"
   );
   const [uploadType, setUploadType] = useState<MaterialType>("Slides");
   const [uploadTitle, setUploadTitle] = useState("");
   const [selectedFile, setSelectedFile] = useState<{
     name: string;
     sizeLabel: string;
+    rawFile?: File;
   } | null>(null);
   const [uploadError, setUploadError] = useState("");
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
-
-  const assignedCourses = useMemo(
-    () => CANONICAL_FACULTY.courses.map((code) => CANONICAL_COURSES[code]),
-    []
-  );
 
   const clearToastTimer = useCallback(() => {
     if (toastTimerRef.current !== null) {
@@ -320,14 +402,19 @@ export default function TeacherMaterialsPage() {
     setSearchQuery("");
   }, []);
 
-  const handleDownload = useCallback((fileName: string) => {
-    const blob = new Blob([`UniCampus Faculty Material: ${fileName}`], {
+  const handleDownload = useCallback((item: CourseMaterial) => {
+    materialsService.recordDownload(item.id);
+    if (item.fileUrl) {
+      window.open(item.fileUrl, "_blank", "noopener,noreferrer");
+      return;
+    }
+    const blob = new Blob([`UniCampus Faculty Material: ${item.title}`], {
       type: "text/plain",
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = fileName;
+    a.download = item.title;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -340,6 +427,7 @@ export default function TeacherMaterialsPage() {
       if (idx === -1) return;
       const target = materials[idx];
       setMaterials((prev) => prev.filter((m) => m.id !== id));
+      materialsService.deleteMaterial(id);
       showTimedToast({ kind: "deleted", item: target, index: idx }, 6000);
     },
     [materials, showTimedToast]
@@ -348,6 +436,9 @@ export default function TeacherMaterialsPage() {
   const handleUndoDelete = useCallback(() => {
     if (toastState?.kind !== "deleted") return;
     const { item, index } = toastState;
+    if (item.rawSync) {
+      materialsService.restoreMaterial(item.rawSync, index);
+    }
     setMaterials((prev) => {
       if (prev.some((m) => m.id === item.id)) return prev;
       const next = [...prev];
@@ -360,7 +451,7 @@ export default function TeacherMaterialsPage() {
 
   const openUploadModal = useCallback(() => {
     setUploadCourse(
-      selectedCourse === "all" ? CANONICAL_FACULTY.courses[0] : selectedCourse
+      selectedCourse === "all" ? (assignedCourses[0]?.code || "CSE-3101") : selectedCourse
     );
     setUploadType(selectedType === "All" ? "Slides" : selectedType);
     setUploadTitle("");
@@ -368,20 +459,21 @@ export default function TeacherMaterialsPage() {
     setUploadError("");
     setIsDraggingFile(false);
     setUploadOpen(true);
-  }, [selectedCourse, selectedType]);
+  }, [selectedCourse, selectedType, assignedCourses]);
 
   const applyPickedFile = useCallback((file: File | undefined | null) => {
     if (!file) return;
     setSelectedFile({
       name: file.name,
       sizeLabel: formatFileSize(file.size),
+      rawFile: file,
     });
     setUploadTitle((prev) => (prev.trim() ? prev : file.name));
     setUploadError("");
   }, []);
 
   const handlePublishMaterial = useCallback(
-    (e: React.FormEvent<HTMLFormElement>) => {
+    async (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
       const resolvedTitle = uploadTitle.trim() || selectedFile?.name || "";
       if (!resolvedTitle) {
@@ -389,24 +481,39 @@ export default function TeacherMaterialsPage() {
         return;
       }
 
-      const newDoc: CourseMaterial = {
-        id: `mat-${Date.now()}`,
+      const courseObj = assignedCourses.find((c) => c.code === uploadCourse);
+      setUploadOpen(false);
+
+      await materialsService.publishMaterial({
         courseCode: uploadCourse,
+        courseTitle: courseObj?.title || uploadCourse,
         title: resolvedTitle,
         type: uploadType,
         fileSize: selectedFile?.sizeLabel ?? "2.4 MB",
-        uploadedAt: "Just now",
-        downloads: 0,
-      };
+        file: selectedFile?.rawFile,
+        departmentId: faculty.departmentId || null,
+        instructorId: currentUser?.id || null,
+        instructorName: faculty.name,
+      });
 
-      setMaterials((prev) => [newDoc, ...prev]);
-      setUploadOpen(false);
+      syncMaterialsList();
       showTimedToast(
         { kind: "uploaded", title: resolvedTitle, courseCode: uploadCourse },
         4000
       );
     },
-    [uploadTitle, selectedFile, uploadCourse, uploadType, showTimedToast]
+    [
+      assignedCourses,
+      currentUser?.id,
+      faculty.departmentId,
+      faculty.name,
+      selectedFile,
+      showTimedToast,
+      syncMaterialsList,
+      uploadCourse,
+      uploadTitle,
+      uploadType,
+    ]
   );
 
   return (

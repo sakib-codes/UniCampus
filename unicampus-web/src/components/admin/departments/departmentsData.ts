@@ -1,3 +1,12 @@
+import type {
+  BillingModel,
+  CreditMode,
+  DepartmentBillingModel,
+  DepartmentCreditMode,
+  ProgramTierCategory,
+  SubjectCreditMode,
+} from "@/types/admin";
+
 export interface DepartmentData {
   id: string;
   code: string;
@@ -16,6 +25,20 @@ export interface DepartmentData {
   totalStudents: number;
   totalFaculty: number;
   totalSemesters?: number;
+  programId?: string | null;
+  programName?: string;
+  programShortLabel?: string;
+  programTier?: ProgramTierCategory;
+  creditMode?: DepartmentCreditMode;
+  effectiveCreditMode?: CreditMode;
+  minCredits?: number | null;
+  maxCredits?: number | null;
+  billingModel?: DepartmentBillingModel;
+  effectiveBillingModel?: BillingModel;
+  monthlyTuitionFee?: number | null;
+  perCreditRate?: number | null;
+  baseTermFee?: number | null;
+  termLabels?: string[];
   activePrograms: string[];
   status: "Accredited • Active" | "Pending Review";
   facultyList: {
@@ -33,6 +56,8 @@ export interface DepartmentData {
     type: "Theory" | "Lab";
     semester: string;
     semesterId?: string;
+    creditMode?: SubjectCreditMode;
+    isOptionalSubject?: boolean;
     assignedTeacherId?: string | null;
     assignedTeacherName?: string | null;
   }[];

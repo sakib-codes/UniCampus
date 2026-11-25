@@ -7,6 +7,10 @@ export type Student = {
   semester: string;
   section: string;
   department: string;
+  departmentName?: string;
+  email?: string;
+  phone?: string;
+  programName?: string | null;
   skills: string[];
   isActive: boolean;
   activeStatusText: string;

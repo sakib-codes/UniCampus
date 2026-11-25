@@ -1,8 +1,14 @@
 "use client";
 
 import { memo } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { Printer, School, X } from "lucide-react";
+import { Printer, School } from "lucide-react";
+import { Button, Modal } from "@/components/ui";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
+import type { GradingScale } from "@/types/admin";
+import {
+  formatGpaForScale,
+  getGradeScaleLegend,
+} from "@/lib/gradingEngine";
 import {
   semesterMilestones,
   type CourseRecord,
@@ -14,6 +20,15 @@ interface TranscriptPreviewModalProps {
   transcriptSemester: string;
   transcriptCourses: CourseRecord[];
   activeTranscriptMilestone?: SemesterMilestone;
+  studentName?: string;
+  studentId?: string;
+  programName?: string;
+  departmentName?: string;
+  cgpa?: number;
+  gradingScale?: GradingScale;
+  studentIdLabel?: string;
+  termLabel?: string;
+  courseLabel?: string;
   onClose: () => void;
   onSelectSemester: (semesterId: string) => void;
   onPrint: () => void;
@@ -24,74 +39,98 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
   transcriptSemester,
   transcriptCourses,
   activeTranscriptMilestone,
+  studentName = "Sakib Ahmed",
+  studentId = "211-15-4424",
+  programName = "B.Sc. in CSE",
+  departmentName = "Computer Science & Engineering",
+  cgpa = 3.78,
+  gradingScale = "cgpa_4",
+  studentIdLabel = "Student ID",
+  termLabel = "Semester",
+  courseLabel = "Course",
   onClose,
   onSelectSemester,
   onPrint,
 }: TranscriptPreviewModalProps) {
-  return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="UniCampus Official Academic Grade Sheet"
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            className="w-full max-w-3xl bg-surface border border-line rounded-2xl p-6 shadow-2xl max-h-[90vh] overflow-y-auto custom-scrollbar"
-          >
-            <div className="flex items-center justify-between pb-4 border-b border-line">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand/20 flex items-center justify-center text-brand">
-                  <School className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-base text-fg">
-                    UniCampus Official Academic Grade Sheet
-                  </h3>
-                  <p className="text-xs text-fg-muted">
-                    Office of the Controller of Examinations • Issued for Sakib Ahmed
-                  </p>
-                </div>
-              </div>
+  const branding = useInstitutionBranding();
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onPrint}
-                  className="h-8 px-3 rounded-lg bg-brand text-on-brand text-xs font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print PDF</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close transcript preview"
-                  className="p-1.5 rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
+  const isGpa5 = gradingScale === "gpa_5";
+  const gradeLegend = getGradeScaleLegend(gradingScale);
+
+  return (
+    <Modal
+      open={isOpen}
+      onClose={onClose}
+      className="max-w-3xl"
+      icon={
+        branding.logoUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={branding.logoUrl}
+            alt={branding.name}
+            className="w-full h-full object-contain p-1"
+          />
+        ) : (
+          <School className="w-5 h-5" aria-hidden="true" />
+        )
+      }
+      title={`${branding.name} — Official Academic Grade Sheet`}
+      description={`${branding.tagline} • Issued for ${studentName}`}
+      footer={
+        <div className="w-full flex items-center justify-between text-xs font-sans gap-3 flex-wrap">
+          <div>
+            <span className="text-fg-muted">Status: </span>
+            <span className="text-success font-semibold">
+              Official Digital Copy Verified · {branding.shortName}
+            </span>
+          </div>
+          <div className="flex items-center gap-3">
+            <span className="text-fg-muted font-medium hidden sm:inline">
+              {isGpa5
+                ? `Controller of Examinations · ${branding.name}`
+                : `Dean, ${departmentName}`}
+            </span>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<Printer className="w-3.5 h-3.5" />}
+              onClick={onPrint}
+            >
+              Print PDF
+            </Button>
+          </div>
+        </div>
+      }
+    >
 
             <div className="my-4 p-4 rounded-2xl bg-surface-2 border border-line grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-sans">
               <div>
-                <span className="text-fg-muted block text-xs font-semibold">STUDENT NAME</span>
-                <span className="text-fg font-semibold text-sm">Sakib Ahmed</span>
+                <span className="text-fg-muted block text-xs font-semibold uppercase">
+                  Student Name
+                </span>
+                <span className="text-fg font-semibold text-sm">{studentName}</span>
               </div>
               <div>
-                <span className="text-fg-muted block text-xs font-semibold">STUDENT ID</span>
-                <span className="font-mono text-brand font-semibold text-sm">211-15-4424</span>
+                <span className="text-fg-muted block text-xs font-semibold uppercase">
+                  {studentIdLabel}
+                </span>
+                <span className="font-mono text-brand font-semibold text-sm">
+                  {studentId}
+                </span>
               </div>
               <div>
-                <span className="text-fg-muted block text-xs font-semibold">PROGRAM</span>
-                <span className="text-fg font-semibold text-sm">B.Sc. in CSE</span>
+                <span className="text-fg-muted block text-xs font-semibold uppercase">
+                  Program
+                </span>
+                <span className="text-fg font-semibold text-sm">{programName}</span>
               </div>
               <div>
-                <span className="text-fg-muted block text-xs font-semibold">CUMULATIVE CGPA</span>
-                <span className="text-success font-semibold text-sm tabular-nums">3.78 / 4.00</span>
+                <span className="text-fg-muted block text-xs font-semibold uppercase">
+                  {isGpa5 ? "Cumulative GPA" : "Cumulative CGPA"}
+                </span>
+                <span className="text-success font-semibold text-sm tabular-nums">
+                  {formatGpaForScale(cgpa, gradingScale)}
+                </span>
               </div>
             </div>
 
@@ -106,7 +145,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                       : "bg-surface-2 text-fg-muted hover:text-fg border border-line"
                   }`}
                 >
-                  All Semesters (Cumulative)
+                  All {termLabel}s (Cumulative)
                 </button>
                 {semesterMilestones.map((m) => (
                   <button
@@ -124,7 +163,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                 ))}
               </div>
 
-              {activeTranscriptMilestone && (
+              {activeTranscriptMilestone && !isGpa5 && (
                 <div className="flex items-center gap-2 font-sans text-xs tabular-nums">
                   <span className="px-2 py-0.5 rounded bg-brand-soft text-brand font-semibold border border-brand/20">
                     Term SGPA: {activeTranscriptMilestone.sgpa.toFixed(2)}
@@ -141,11 +180,13 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                 <thead>
                   <tr className="bg-surface-2 font-sans text-xs text-fg-muted border-b border-line">
                     <th className="py-2.5 px-3 font-semibold">Code</th>
-                    <th className="py-2.5 px-3 font-semibold">Course Title</th>
-                    <th className="py-2.5 px-3 text-right font-semibold">Cr</th>
+                    <th className="py-2.5 px-3 font-semibold">{courseLabel} Title</th>
+                    {!isGpa5 && (
+                      <th className="py-2.5 px-3 text-right font-semibold">Cr</th>
+                    )}
                     <th className="py-2.5 px-3 text-center font-semibold">Grade</th>
                     <th className="py-2.5 px-3 text-right font-semibold">Point</th>
-                    <th className="py-2.5 px-3 text-center font-semibold">Semester</th>
+                    <th className="py-2.5 px-3 text-center font-semibold">{termLabel}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line font-sans tabular-nums">
@@ -154,11 +195,15 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                       key={c.code + c.semester}
                       className="hover:bg-surface-2/70 transition-colors"
                     >
-                      <td className="py-2.5 px-3 font-mono font-semibold text-brand">{c.code}</td>
-                      <td className="py-2.5 px-3 font-medium text-fg">{c.name}</td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-fg">
-                        {c.credits.toFixed(1)}
+                      <td className="py-2.5 px-3 font-mono font-semibold text-brand">
+                        {c.code}
                       </td>
+                      <td className="py-2.5 px-3 font-medium text-fg">{c.name}</td>
+                      {!isGpa5 && (
+                        <td className="py-2.5 px-3 text-right font-semibold text-fg">
+                          {c.credits.toFixed(1)}
+                        </td>
+                      )}
                       <td className="py-2.5 px-3 text-center font-semibold">
                         {c.grade === "A+" ? (
                           <span className="text-success">{c.grade}</span>
@@ -172,7 +217,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                         {c.gradePoint.toFixed(2)}
                       </td>
                       <td className="py-2.5 px-3 text-center text-xs text-fg-muted">
-                        {c.semester.replace("sem-", "Sem ")}
+                        {c.semester.replace("sem-", `${termLabel} `)}
                       </td>
                     </tr>
                   ))}
@@ -180,18 +225,32 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
               </table>
             </div>
 
-            <div className="mt-5 pt-4 border-t border-line flex items-center justify-between text-xs font-sans">
-              <div>
-                <span className="text-fg-muted">Status: </span>
-                <span className="text-success font-semibold">Official Digital Copy Verified</span>
+            {/* Scale-Appropriate Grading Legend */}
+            <div className="mt-4 p-3.5 rounded-xl bg-surface-2 border border-line space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-fg">
+                  {isGpa5
+                    ? "Bangladesh National Board Grading Scale (GPA 5.00)"
+                    : "UGC Uniform Grading Scale (CGPA 4.00)"}
+                </span>
+                <span className="text-fg-muted tabular-nums">
+                  {isGpa5 ? "Pass ≥ 33%" : "Pass ≥ 40%"}
+                </span>
               </div>
-              <div className="text-fg-muted font-medium">
-                <span>Dean of Computer Sciences &amp; Engineering</span>
+              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 gap-1.5 text-[11px] tabular-nums">
+                {gradeLegend.map((band) => (
+                  <div
+                    key={band.letterGrade}
+                    className="px-2 py-1 rounded-lg bg-surface border border-line text-center"
+                  >
+                    <span className="font-semibold text-fg">{band.letterGrade}</span>
+                    <span className="text-fg-muted block">
+                      {band.minMarks}–{band.maxMarks}% · {band.gpa.toFixed(2)}
+                    </span>
+                  </div>
+                ))}
               </div>
             </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+    </Modal>
   );
 });

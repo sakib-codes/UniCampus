@@ -1,11 +1,16 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { MessageSquare } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { Toast } from "@/components/ui/Toast";
+import { adminService } from "@/lib/services/adminService";
+import {
+  messagesService,
+  MESSAGES_UPDATED_EVENT,
+} from "@/lib/services/messagesService";
 import {
   Conversation,
-  INITIAL_STUDENT_CONVERSATIONS,
-  INITIAL_TEACHER_CONVERSATIONS,
   MessageItem,
   MessengerTheme,
   playMessengerChime,
@@ -29,15 +34,13 @@ export type {
 } from "@/components/messages";
 
 export default function MessagesPage() {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   const isTeacher = currentUser?.role === "teacher";
 
-  const [conversations, setConversations] = useState<Conversation[]>(
-    isTeacher ? INITIAL_TEACHER_CONVERSATIONS : INITIAL_STUDENT_CONVERSATIONS
+  const [conversations, setConversations] = useState<Conversation[]>(() =>
+    messagesService.getConversations(currentUser, isDemoMode)
   );
-  const [activeConvId, setActiveConvId] = useState<string>(
-    isTeacher ? "t-conv-1" : "conv-1"
-  );
+  const [activeConvId, setActiveConvId] = useState<string>("");
   const [activeCategory, setActiveCategory] = useState<
     "all" | "faculty" | "peers" | "office"
   >("all");
@@ -51,6 +54,10 @@ export default function MessagesPage() {
   const [replyingToMessage, setReplyingToMessage] = useState<MessageItem | null>(null);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+    open: false,
+    message: "",
+  });
 
   // In-Chat Search
   const [isSearchInChatOpen, setIsSearchInChatOpen] = useState(false);
@@ -74,18 +81,44 @@ export default function MessagesPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
+  // Hydrate conversations from shared messagesService + Supabase Realtime
   useEffect(() => {
-    queueMicrotask(() => {
-      setConversations(
-        isTeacher ? INITIAL_TEACHER_CONVERSATIONS : INITIAL_STUDENT_CONVERSATIONS
-      );
-      setActiveConvId(isTeacher ? "t-conv-1" : "conv-1");
+    void adminService.hydrateFromSupabase().then(() => {
+      void messagesService.hydrateFromSupabase(currentUser).then((next) => {
+        setConversations(next);
+        setActiveConvId((prev) =>
+          prev && next.some((c) => c.id === prev) ? prev : next[0]?.id || ""
+        );
+      });
     });
-  }, [isTeacher]);
+
+    const syncLocal = () => {
+      const next = messagesService.getConversations(currentUser, isDemoMode);
+      setConversations(next);
+      setActiveConvId((prev) =>
+        prev && next.some((c) => c.id === prev) ? prev : next[0]?.id || ""
+      );
+    };
+
+    const handleToast = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail) setToast({ open: true, message: detail });
+    };
+
+    queueMicrotask(syncLocal);
+    window.addEventListener(MESSAGES_UPDATED_EVENT, syncLocal);
+    window.addEventListener("unicampus:profiles-updated", syncLocal);
+    window.addEventListener("unicampus:messenger-toast", handleToast);
+    return () => {
+      window.removeEventListener(MESSAGES_UPDATED_EVENT, syncLocal);
+      window.removeEventListener("unicampus:profiles-updated", syncLocal);
+      window.removeEventListener("unicampus:messenger-toast", handleToast);
+    };
+  }, [currentUser, isDemoMode]);
 
   const activeConv = useMemo(() => {
     return (
-      conversations.find((c) => c.id === activeConvId) || conversations[0]
+      conversations.find((c) => c.id === activeConvId) || conversations[0] || null
     );
   }, [conversations, activeConvId]);
 
@@ -113,17 +146,15 @@ export default function MessagesPage() {
 
       playMessengerChime("pop");
 
-      const newMsg: MessageItem = {
-        id: `msg-${Date.now()}`,
-        sender: "me",
+      const updated = messagesService.sendMessage({
+        currentUser,
+        isDemoMode,
+        peerId: activeConv.id,
         text,
-        time: new Date().toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-        status: "delivered",
         isThumbsUp,
-        thumbsUpEmoji: isThumbsUp ? text : undefined,
+        imageAttachment,
+        isVoiceNote,
+        voiceDuration,
         replyTo: replyingToMessage
           ? {
               id: replyingToMessage.id,
@@ -134,73 +165,56 @@ export default function MessagesPage() {
                   : activeConv.nickname || activeConv.name,
             }
           : undefined,
-        imageAttachment,
-        isVoiceNote,
-        voiceDuration,
-      };
+      });
 
-      setConversations((prev) =>
-        prev.map((conv) => {
-          if (conv.id !== activeConv.id) return conv;
-          return {
-            ...conv,
-            lastMessage: isThumbsUp
-              ? `Sent a reaction: ${text}`
-              : isVoiceNote
-              ? "🎤 Sent a voice message"
-              : imageAttachment
-              ? "📷 Sent a photo"
-              : newMsg.text,
-            lastTime: newMsg.time,
-            unreadCount: 0,
-            messages: [...conv.messages, newMsg],
-          };
-        })
-      );
-
+      setConversations(updated);
       setReplyingToMessage(null);
-      setIsTyping(true);
 
-      setTimeout(() => {
-        setIsTyping(false);
-        playMessengerChime("ding");
+      // Only simulate an instant auto-reply in Demo/Sandbox Mode
+      if (isDemoMode) {
+        setIsTyping(true);
+        setTimeout(() => {
+          setIsTyping(false);
+          playMessengerChime("ding");
 
-        const replyMsg: MessageItem = {
-          id: `reply-${Date.now()}`,
-          sender: "them",
-          text: isThumbsUp
-            ? "Received! Let me know if you need any further clarification."
-            : isVoiceNote
-            ? "I listened to your voice message regarding the query. The updated slides clarify the concept."
-            : imageAttachment
-            ? "The diagram looks clear and properly formatted. Proceed with your implementation."
-            : isTeacher
-            ? "Understood sir! I will attend the consultation on time."
-            : `Thank you for reaching out. I have received your message: "${text.slice(
-                0,
-                36
-              )}...". I will review it shortly.`,
-          time: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-          status: "seen",
-        };
+          const replyMsg: MessageItem = {
+            id: `reply-${Date.now()}`,
+            sender: "them",
+            text: isThumbsUp
+              ? "Received! Let me know if you need any further clarification."
+              : isVoiceNote
+              ? "I listened to your voice message regarding the query. The updated slides clarify the concept."
+              : imageAttachment
+              ? "The diagram looks clear and properly formatted. Proceed with your implementation."
+              : isTeacher
+              ? "Understood sir! I will attend the consultation on time."
+              : `Thank you for reaching out. I have received your message: "${text.slice(
+                  0,
+                  36
+                )}...". I will review it shortly.`,
+            time: new Date().toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+            status: "seen",
+          };
 
-        setConversations((prev) =>
-          prev.map((conv) => {
-            if (conv.id !== activeConv.id) return conv;
-            return {
+          const withReply = messagesService.updateConversationMeta(
+            currentUser,
+            isDemoMode,
+            activeConv.id,
+            (conv) => ({
               ...conv,
               lastMessage: replyMsg.text,
               lastTime: replyMsg.time,
               messages: [...conv.messages, replyMsg],
-            };
-          })
-        );
-      }, 1500);
+            })
+          );
+          setConversations(withReply);
+        }, 1200);
+      }
     },
-    [activeConv, isTeacher, replyingToMessage]
+    [activeConv, currentUser, isDemoMode, isTeacher, replyingToMessage]
   );
 
   const handleToggleReaction = useCallback(
@@ -208,127 +222,141 @@ export default function MessagesPage() {
       if (!activeConv) return;
       playMessengerChime("pop");
 
-      setConversations((prev) =>
-        prev.map((conv) => {
-          if (conv.id !== activeConv.id) return conv;
-          return {
-            ...conv,
-            messages: conv.messages.map((msg) => {
-              if (msg.id !== messageId) return msg;
-              const currentReactions = msg.reactions || [];
-              const existing = currentReactions.find((r) => r.emoji === emoji);
+      const updated = messagesService.updateConversationMeta(
+        currentUser,
+        isDemoMode,
+        activeConv.id,
+        (conv) => ({
+          ...conv,
+          messages: conv.messages.map((msg) => {
+            if (msg.id !== messageId) return msg;
+            const currentReactions = msg.reactions || [];
+            const existing = currentReactions.find((r) => r.emoji === emoji);
 
-              let updatedReactions: { emoji: string; count: number; reactedByMe?: boolean }[];
-              if (existing) {
-                if (existing.reactedByMe) {
-                  updatedReactions = currentReactions
-                    .map((r) =>
-                      r.emoji === emoji
-                        ? { ...r, count: r.count - 1, reactedByMe: false }
-                        : r
-                    )
-                    .filter((r) => r.count > 0);
-                } else {
-                  updatedReactions = currentReactions.map((r) =>
+            let updatedReactions: { emoji: string; count: number; reactedByMe?: boolean }[];
+            if (existing) {
+              if (existing.reactedByMe) {
+                updatedReactions = currentReactions
+                  .map((r) =>
                     r.emoji === emoji
-                      ? { ...r, count: r.count + 1, reactedByMe: true }
+                      ? { ...r, count: r.count - 1, reactedByMe: false }
                       : r
-                  );
-                }
+                  )
+                  .filter((r) => r.count > 0);
               } else {
-                updatedReactions = [
-                  ...currentReactions,
-                  { emoji, count: 1, reactedByMe: true },
-                ];
+                updatedReactions = currentReactions.map((r) =>
+                  r.emoji === emoji
+                    ? { ...r, count: r.count + 1, reactedByMe: true }
+                    : r
+                );
               }
+            } else {
+              updatedReactions = [
+                ...currentReactions,
+                { emoji, count: 1, reactedByMe: true },
+              ];
+            }
 
-              return {
-                ...msg,
-                reactions: updatedReactions,
-              };
-            }),
-          };
+            return {
+              ...msg,
+              reactions: updatedReactions,
+            };
+          }),
         })
       );
+      setConversations(updated);
       setActiveReactionMessageId(null);
     },
-    [activeConv]
+    [activeConv, currentUser, isDemoMode]
   );
 
   const handleTogglePinMessage = useCallback(
     (messageId: string) => {
       if (!activeConv) return;
-      setConversations((prev) =>
-        prev.map((conv) => {
-          if (conv.id !== activeConv.id) return conv;
-          const isPinned = conv.pinnedMessageId === messageId;
-          return {
-            ...conv,
-            pinnedMessageId: isPinned ? undefined : messageId,
-          };
+      const updated = messagesService.updateConversationMeta(
+        currentUser,
+        isDemoMode,
+        activeConv.id,
+        (conv) => ({
+          ...conv,
+          pinnedMessageId: conv.pinnedMessageId === messageId ? undefined : messageId,
         })
       );
+      setConversations(updated);
       setActiveReactionMessageId(null);
     },
-    [activeConv]
+    [activeConv, currentUser, isDemoMode]
   );
 
   const handleChangeTheme = useCallback(
     (theme: MessengerTheme) => {
       if (!activeConv) return;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === activeConv.id ? { ...c, themeColor: theme } : c
-        )
+      setConversations(
+        messagesService.setTheme(currentUser, isDemoMode, activeConv.id, theme)
       );
     },
-    [activeConv]
+    [activeConv, currentUser, isDemoMode]
   );
 
   const handleChangeQuickEmoji = useCallback(
     (emoji: string) => {
       if (!activeConv) return;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === activeConv.id ? { ...c, quickEmoji: emoji } : c
+      setConversations(
+        messagesService.updateConversationMeta(
+          currentUser,
+          isDemoMode,
+          activeConv.id,
+          (c) => ({ ...c, quickEmoji: emoji })
         )
       );
     },
-    [activeConv]
+    [activeConv, currentUser, isDemoMode]
   );
 
   const handleToggleMute = useCallback(
     (targetId?: string) => {
       const idToMute = targetId || activeConv?.id;
       if (!idToMute) return;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === idToMute ? { ...c, isMuted: !c.isMuted } : c
+      setConversations(
+        messagesService.updateConversationMeta(
+          currentUser,
+          isDemoMode,
+          idToMute,
+          (c) => ({ ...c, isMuted: !c.isMuted })
         )
       );
     },
-    [activeConv]
+    [activeConv, currentUser, isDemoMode]
   );
 
   const handleSaveNickname = useCallback(
     (name: string) => {
       if (!activeConv) return;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === activeConv.id ? { ...c, nickname: name } : c
+      setConversations(
+        messagesService.updateConversationMeta(
+          currentUser,
+          isDemoMode,
+          activeConv.id,
+          (c) => ({ ...c, nickname: name })
         )
       );
     },
-    [activeConv]
+    [activeConv, currentUser, isDemoMode]
   );
 
-  const handleSelectConversation = useCallback((id: string) => {
-    setActiveConvId(id);
-    setIsMobileConversationOpen(true);
-    setConversations((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, unreadCount: 0 } : c))
-    );
-  }, []);
+  const handleSelectConversation = useCallback(
+    (id: string) => {
+      setActiveConvId(id);
+      setIsMobileConversationOpen(true);
+      setConversations(
+        messagesService.updateConversationMeta(currentUser, isDemoMode, id, (c) => ({
+          ...c,
+          unreadCount: 0,
+        }))
+      );
+    },
+    [currentUser, isDemoMode]
+  );
 
   // Resizers
   const handleLeftResizeStart = (e: React.MouseEvent) => {
@@ -394,6 +422,22 @@ export default function MessagesPage() {
       return matchesSearch && matchesCategory;
     });
   }, [conversations, searchQuery, activeCategory]);
+
+  if (!activeConv) {
+    return (
+      <div className="h-full w-full flex items-center justify-center p-8 bg-surface">
+        <div className="max-w-sm text-center space-y-3">
+          <div className="w-12 h-12 rounded-2xl bg-brand-soft text-brand flex items-center justify-center mx-auto">
+            <MessageSquare className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-semibold text-fg">Campus Messenger Ready</h2>
+          <p className="text-xs text-fg-muted leading-relaxed">
+            No campus contacts are available yet. Once faculty or students join your workspace, they will appear here for real-time direct messaging.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -542,6 +586,12 @@ export default function MessagesPage() {
         activeCallType={activeCallType}
         activeConv={activeConv}
         onClose={() => setActiveCallType(null)}
+      />
+
+      <Toast
+        open={toast.open}
+        message={toast.message}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );

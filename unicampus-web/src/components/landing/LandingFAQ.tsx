@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Card } from "@/components/ui/Card";
+import { Collapse } from "@/components/ui/Collapse";
 
 export function LandingFAQ() {
   const [openIndex, setOpenIndex] = useState<number | null>(0);
@@ -61,11 +62,11 @@ export function LandingFAQ() {
                     }`}
                   />
                 </button>
-                {isOpen && (
-                  <div className="px-5 pb-5 pt-1 text-sm text-fg-muted leading-relaxed border-t border-line/60">
+                <Collapse open={isOpen}>
+                  <div className="px-5 pb-5 pt-3 text-sm text-fg-muted leading-relaxed border-t border-line/60">
                     {faq.a}
                   </div>
-                )}
+                </Collapse>
               </Card>
             );
           })}

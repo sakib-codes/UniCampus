@@ -24,6 +24,7 @@ import {
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { Modal } from "@/components/ui/Modal";
+import { Collapse } from "@/components/ui/Collapse";
 import { Button } from "@/components/ui/Button";
 
 interface AttendanceScannerModalProps {
@@ -37,12 +38,12 @@ export default function AttendanceScannerModal({
   onClose,
   onSuccess,
 }: AttendanceScannerModalProps) {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   
-  const studentName = currentUser?.full_name || CANONICAL_STUDENT.name;
+  const studentName = currentUser?.full_name || (isDemoMode ? CANONICAL_STUDENT.name : "Student");
   const studentId =
     (currentUser as unknown as { student_id?: string })?.student_id ||
-    CANONICAL_STUDENT.studentId;
+    (isDemoMode ? CANONICAL_STUDENT.studentId : "Pending ID");
 
   const [activeTab, setActiveTab] = useState<"camera" | "pin" | "sync">("camera");
   const [session, setSession] = useState<ActiveAttendanceSession>(getActiveSession());
@@ -357,12 +358,15 @@ export default function AttendanceScannerModal({
             })}
           </div>
 
-          {errorMessage && (
-            <div className="flex items-center gap-2 p-3 rounded-xl bg-danger-light border border-danger/20 text-danger text-xs">
+          <Collapse open={Boolean(errorMessage)} suppressStackMargin spacingClassName="pt-3">
+            <div
+              role="alert"
+              className="flex items-center gap-2 p-3 rounded-xl bg-danger-light border border-danger/20 text-danger text-xs"
+            >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMessage}</span>
             </div>
-          )}
+          </Collapse>
 
           {activeTab === "camera" && (
             <div className="space-y-3">

@@ -1,20 +1,36 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { Search, X, BookOpen } from "lucide-react";
-import { Toast } from "@/components/ui/Toast";
+import { Search, X, BookOpen, Lock } from "lucide-react";
+import { Badge, MotionSection, Toast } from "@/components/ui";
 import { AdvisingHeader } from "@/components/advising/AdvisingHeader";
 import { CourseOfferingCard } from "@/components/advising/CourseOfferingCard";
 import { SelectedCoursesBasket } from "@/components/advising/SelectedCoursesBasket";
 import { AdvisingConfirmModal } from "@/components/advising/AdvisingConfirmModal";
 import { AdvisingSlipModal } from "@/components/advising/AdvisingSlipModal";
-import { 
-  ADVISING_OFFERINGS, 
-  detectScheduleClashes, 
-  type SelectedRegistrationItem 
+import { FixedCurriculumView } from "@/components/advising/FixedCurriculumView";
+import {
+  ADVISING_OFFERINGS,
+  buildLiveAdvisingOfferings,
+  detectScheduleClashes,
+  type AdvisingCourse,
+  type SelectedRegistrationItem,
 } from "@/components/advising/advisingData";
 import { advisingService } from "@/lib/services/advisingService";
-import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import {
+  BUILT_IN_ACADEMIC_PROGRAMS,
+  resolveEffectiveAdvisingState,
+} from "@/lib/academicPrograms";
+import {
+  isSchoolOrCollegeTier,
+  resolveProgramTerminology,
+} from "@/lib/programTerminology";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 
 const STORAGE_KEY = "unicampus:course-advising";
 
@@ -26,7 +42,134 @@ const INITIAL_SELECTED: SelectedRegistrationItem[] = [
 ];
 
 export default function AdvisingPage() {
-  const [selectedItems, setSelectedItems] = useState<SelectedRegistrationItem[]>(INITIAL_SELECTED);
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const [catalogTick, setCatalogTick] = useState(0);
+
+  useEffect(() => {
+    void adminService.hydrateFromSupabase().then((hydrated) => {
+      if (hydrated) setCatalogTick((t) => t + 1);
+    });
+    const bump = () => setCatalogTick((t) => t + 1);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("unicampus:routines-updated", bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    return () => {
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("unicampus:routines-updated", bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    };
+  }, []);
+
+  const catalogData = useMemo(() => {
+    void catalogTick;
+    const departments = adminService.getDepartments();
+    const programs = adminService.getPrograms();
+    const subjects = adminService.getSubjects();
+    const routines = adminService.getRoutines();
+    const semesters = adminService.getSemesters();
+    const student = resolveStudentIdentity(
+      currentUser,
+      isDemoMode,
+      departments,
+      programs,
+      subjects
+    );
+
+    const department =
+      departments.find(
+        (d) =>
+          d.id === student.departmentId ||
+          d.code.toLowerCase() === student.departmentCode.toLowerCase()
+      ) ?? null;
+
+    const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+    const program =
+      programPool.find(
+        (p) => p.id === student.programId || p.slug === student.programSlug
+      ) ?? programPool[0] ?? null;
+
+    // Resolve effective advising state (in Demo Mode, align with ADVISING_OFFERINGS
+    // credit modes so Hybrid/Open works unless program/department is explicitly Closed)
+    const demoTermSubjects = ADVISING_OFFERINGS.map((c) => ({
+      code: c.code,
+      credit_mode: c.creditMode,
+    }));
+    const isExplicitlyClosedInDemo =
+      isDemoMode &&
+      ((department?.credit_mode && department.credit_mode === "closed") ||
+        (!department?.credit_mode || department.credit_mode === "inherit") &&
+          program?.default_credit_mode === "closed");
+
+    const effectiveAdvisingState = isDemoMode
+      ? isExplicitlyClosedInDemo
+        ? resolveEffectiveAdvisingState(program, department, [])
+        : resolveEffectiveAdvisingState(program, department, demoTermSubjects)
+      : student.effectiveAdvisingState;
+
+    const perCreditRate =
+      department?.per_credit_rate ?? program?.per_credit_rate ?? 0;
+    const baseTermFee =
+      department?.base_term_fee ?? program?.base_term_fee ?? 0;
+
+    const terminology = resolveProgramTerminology(program);
+    const isSchoolOrCollege = isSchoolOrCollegeTier(student.programTier);
+
+    let offerings: AdvisingCourse[];
+    if (isDemoMode) {
+      const lockedSet = new Set(effectiveAdvisingState.lockedCourseCodes);
+      offerings = ADVISING_OFFERINGS.map((course) => ({
+        ...course,
+        creditMode:
+          effectiveAdvisingState.effectiveMode === "open"
+            ? "open"
+            : course.creditMode,
+        isLocked:
+          effectiveAdvisingState.effectiveMode === "open"
+            ? false
+            : effectiveAdvisingState.effectiveMode === "closed"
+            ? true
+            : lockedSet.has(course.code),
+      }));
+    } else {
+      offerings = buildLiveAdvisingOfferings({
+        subjects,
+        routines,
+        departments,
+        semesters,
+        departmentId: student.departmentId,
+        departmentCode: student.departmentCode,
+        semesterName: student.semester,
+        effectiveMode: effectiveAdvisingState.effectiveMode,
+        lockedCourseCodes: effectiveAdvisingState.lockedCourseCodes,
+      });
+    }
+
+    return {
+      student,
+      program,
+      department,
+      effectiveAdvisingState,
+      perCreditRate,
+      baseTermFee,
+      terminology,
+      isSchoolOrCollege,
+      activeOfferings: offerings,
+    };
+  }, [catalogTick, currentUser, isDemoMode]);
+
+  const {
+    student,
+    effectiveAdvisingState,
+    perCreditRate,
+    baseTermFee,
+    terminology,
+    isSchoolOrCollege,
+    activeOfferings,
+  } = catalogData;
+
+  const [selectedItems, setSelectedItems] = useState<SelectedRegistrationItem[]>(() =>
+    isDemoMode ? INITIAL_SELECTED : []
+  );
   const [status, setStatus] = useState<"draft" | "submitted" | "approved">("draft");
   const [advisorNote, setAdvisorNote] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -41,8 +184,9 @@ export default function AdvisingPage() {
 
   // Hydrate stored registration plan and listen to advisor approval/revision updates
   useEffect(() => {
+    void advisingService.hydrateFromSupabase();
     const hydrate = () => {
-      const synced = advisingService.getStudentSubmission(CANONICAL_STUDENT.studentId);
+      const synced = advisingService.getStudentSubmission(student.studentId);
       if (synced) {
         queueMicrotask(() => {
           setSelectedItems(synced.items);
@@ -51,6 +195,7 @@ export default function AdvisingPage() {
         });
         return;
       }
+      if (!isDemoMode) return;
       try {
         const stored = localStorage.getItem(STORAGE_KEY);
         if (stored) {
@@ -67,27 +212,62 @@ export default function AdvisingPage() {
     hydrate();
     window.addEventListener("unicampus:advising-updated", hydrate);
     return () => window.removeEventListener("unicampus:advising-updated", hydrate);
-  }, []);
+  }, [student.studentId, isDemoMode]);
+
+  // In Hybrid mode, ensure all locked (closed) courses are always auto-populated in the basket
+  const effectiveSelectedItems = useMemo(() => {
+    if (effectiveAdvisingState.effectiveMode !== "hybrid") {
+      return selectedItems;
+    }
+    const existingCodes = new Set(selectedItems.map((i) => i.courseCode));
+    const missingLocked: SelectedRegistrationItem[] = activeOfferings
+      .filter((c) => c.isLocked && !existingCodes.has(c.code))
+      .map((c) => ({
+        courseCode: c.code,
+        sectionId: c.sections[0]?.id || `${c.code.toLowerCase()}-sec-a`,
+        addedAt: new Date().toISOString(),
+      }));
+    if (missingLocked.length === 0) return selectedItems;
+    return [...missingLocked, ...selectedItems];
+  }, [effectiveAdvisingState.effectiveMode, activeOfferings, selectedItems]);
+
+  // Fixed curriculum slip items (used when advisingEnabled === false)
+  const fixedSlipItems = useMemo<SelectedRegistrationItem[]>(() => {
+    return activeOfferings.map((c) => ({
+      courseCode: c.code,
+      sectionId: c.sections[0]?.id || `${c.code.toLowerCase()}-sec-a`,
+      addedAt: new Date().toISOString(),
+    }));
+  }, [activeOfferings]);
 
   // Sync back to storage & shared advisor queue on changes
-  const saveState = (items: SelectedRegistrationItem[], newStatus: "draft" | "submitted" | "approved") => {
-    advisingService.upsertStudentPlan(items, newStatus);
+  const saveState = (
+    items: SelectedRegistrationItem[],
+    newStatus: "draft" | "submitted" | "approved"
+  ) => {
+    advisingService.upsertStudentPlan(items, newStatus, {
+      studentProfileId: student.id,
+      studentId: student.studentId,
+      studentName: student.name,
+      departmentId: student.departmentId,
+      departmentCode: student.departmentCode,
+      semesterName: student.semester,
+      cgpa: student.cgpa ?? 0,
+    });
   };
 
   // Clash calculation
   const clashes = useMemo(() => {
-    return detectScheduleClashes(selectedItems, ADVISING_OFFERINGS);
-  }, [selectedItems]);
+    return detectScheduleClashes(effectiveSelectedItems, activeOfferings);
+  }, [activeOfferings, effectiveSelectedItems]);
 
   // Course filtering
   const filteredCourses = useMemo(() => {
-    return ADVISING_OFFERINGS.filter((course) => {
-      // Category filter
+    return activeOfferings.filter((course) => {
       if (categoryFilter !== "all" && course.category !== categoryFilter) {
         return false;
       }
 
-      // Search query
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
       const codeMatch = course.code.toLowerCase().includes(q);
@@ -98,21 +278,34 @@ export default function AdvisingPage() {
 
       return codeMatch || titleMatch || instructorMatch;
     });
-  }, [searchQuery, categoryFilter]);
+  }, [activeOfferings, searchQuery, categoryFilter]);
+
+  const isCourseLocked = (courseCode: string): boolean => {
+    const course = activeOfferings.find((c) => c.code === courseCode);
+    return Boolean(course?.isLocked);
+  };
 
   // Handlers
   const handleToggleAdd = (courseCode: string, defaultSectionId: string) => {
     if (status !== "draft") return;
+    if (isCourseLocked(courseCode)) {
+      setToast({
+        open: true,
+        message: `${courseCode} is a locked fixed-curriculum course and cannot be dropped.`,
+      });
+      return;
+    }
 
-    setSelectedItems((prev) => {
-      const exists = prev.some((item) => item.courseCode === courseCode);
+    setSelectedItems(() => {
+      const base = effectiveSelectedItems;
+      const exists = base.some((item) => item.courseCode === courseCode);
       let updated: SelectedRegistrationItem[];
       if (exists) {
-        updated = prev.filter((item) => item.courseCode !== courseCode);
+        updated = base.filter((item) => item.courseCode !== courseCode);
         setToast({ open: true, message: `Removed ${courseCode} from registration basket.` });
       } else {
         updated = [
-          ...prev,
+          ...base,
           { courseCode, sectionId: defaultSectionId, addedAt: new Date().toISOString() },
         ];
         setToast({ open: true, message: `Added ${courseCode} to registration basket.` });
@@ -125,16 +318,17 @@ export default function AdvisingPage() {
   const handleSelectSection = (courseCode: string, sectionId: string) => {
     if (status !== "draft") return;
 
-    setSelectedItems((prev) => {
-      const exists = prev.some((item) => item.courseCode === courseCode);
+    setSelectedItems(() => {
+      const base = effectiveSelectedItems;
+      const exists = base.some((item) => item.courseCode === courseCode);
       let updated: SelectedRegistrationItem[];
       if (exists) {
-        updated = prev.map((item) =>
+        updated = base.map((item) =>
           item.courseCode === courseCode ? { ...item, sectionId } : item
         );
       } else {
         updated = [
-          ...prev,
+          ...base,
           { courseCode, sectionId, addedAt: new Date().toISOString() },
         ];
       }
@@ -145,8 +339,17 @@ export default function AdvisingPage() {
 
   const handleRemoveItem = (courseCode: string) => {
     if (status !== "draft") return;
-    setSelectedItems((prev) => {
-      const updated = prev.filter((item) => item.courseCode !== courseCode);
+    if (isCourseLocked(courseCode)) {
+      setToast({
+        open: true,
+        message: `${courseCode} is locked by your fixed curriculum and cannot be removed.`,
+      });
+      return;
+    }
+    setSelectedItems(() => {
+      const updated = effectiveSelectedItems.filter(
+        (item) => item.courseCode !== courseCode
+      );
       saveState(updated, status);
       return updated;
     });
@@ -155,33 +358,119 @@ export default function AdvisingPage() {
 
   const handleSubmitPlan = () => {
     setStatus("submitted");
-    saveState(selectedItems, "submitted");
+    setSelectedItems(effectiveSelectedItems);
+    saveState(effectiveSelectedItems, "submitted");
     setToast({
       open: true,
-      message: "Registration plan submitted to Advisor Dr. Asif Rahman for authorization.",
+      message: `Registration plan submitted to ${student.advisorName} for authorization.`,
     });
   };
 
   const handleWithdrawPlan = () => {
     setStatus("draft");
-    saveState(selectedItems, "draft");
+    saveState(effectiveSelectedItems, "draft");
     setToast({
       open: true,
       message: "Registration plan unlocked. You can now modify courses and sections.",
     });
   };
 
-  const categories = [
-    { id: "all", label: "All Eligible", count: ADVISING_OFFERINGS.length },
-    { id: "Core Requirement", label: "Core Requirements", count: 3 },
-    { id: "Major Elective", label: "Major Electives", count: 3 },
-    { id: "Open Elective", label: "Open Electives", count: 1 },
-  ];
+  const categories = useMemo(
+    () => [
+      { id: "all", label: "All Eligible", count: activeOfferings.length },
+      {
+        id: "Core Requirement",
+        label: "Core Requirements",
+        count: activeOfferings.filter((c) => c.category === "Core Requirement").length,
+      },
+      {
+        id: "Major Elective",
+        label: "Major Electives",
+        count: activeOfferings.filter((c) => c.category === "Major Elective").length,
+      },
+      {
+        id: "Open Elective",
+        label: "Open Electives",
+        count: activeOfferings.filter((c) => c.category === "Open Elective").length,
+      },
+    ],
+    [activeOfferings]
+  );
+
+  // Closed Credit Mode → Read-only Fixed Curriculum Studio
+  if (!effectiveAdvisingState.advisingEnabled) {
+    return (
+      <>
+        <FixedCurriculumView
+          courses={activeOfferings}
+          studentName={student.name}
+          studentId={student.studentId}
+          departmentName={student.departmentName}
+          departmentCode={student.departmentCode}
+          semesterName={student.semester}
+          programName={student.programName}
+          sectionName={student.sectionName}
+          isSchoolOrCollege={isSchoolOrCollege}
+          terminology={terminology}
+          advisorName={student.advisorName}
+          onOpenSlip={() => setSlipOpen(true)}
+        />
+
+        <AdvisingSlipModal
+          open={slipOpen}
+          onClose={() => setSlipOpen(false)}
+          selectedItems={fixedSlipItems}
+          offerings={activeOfferings}
+          status="approved"
+          studentName={student.name}
+          studentId={student.studentId}
+          departmentCode={student.departmentCode}
+          batch={student.batch}
+          advisorName={student.advisorName}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="w-full space-y-6 pb-16">
       {/* 1. Advising Page Header */}
-      <AdvisingHeader status={status} />
+      <MotionSection>
+        <AdvisingHeader
+          status={status}
+          semesterName={student.semester}
+          advisorName={student.advisorName}
+          advisorOffice={student.advisorOffice}
+        />
+      </MotionSection>
+
+      {/* Hybrid Credit Info Strip */}
+      {effectiveAdvisingState.effectiveMode === "hybrid" && (
+        <MotionSection delay={0.04}>
+          <div className="p-3.5 rounded-2xl bg-brand-soft/60 border border-brand/25 text-xs flex items-start gap-3">
+            <Lock className="w-4 h-4 text-brand shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <strong className="text-fg">Hybrid Credit Mode Active</strong>
+                <Badge variant="brand">
+                  {effectiveAdvisingState.lockedCourseCodes.length} Locked Core
+                </Badge>
+                <Badge variant="success">
+                  {effectiveAdvisingState.advisableCourseCodes.length} Open Electives
+                </Badge>
+              </div>
+              <p className="text-fg-muted">
+                Fixed core courses are pre-loaded and locked in your registration basket.
+                Choose your open-credit electives within your{" "}
+                <strong className="text-fg tabular-nums">
+                  {effectiveAdvisingState.minCredits}–{effectiveAdvisingState.maxCredits} Cr
+                </strong>{" "}
+                bounds.
+              </p>
+            </div>
+          </div>
+        </MotionSection>
+      )}
 
       {advisorNote && (
         <div
@@ -205,7 +494,7 @@ export default function AdvisingPage() {
         {/* Left Column: Offerings Catalog */}
         <div className="lg:col-span-8 space-y-4">
           {/* Filter & Search Bar */}
-          <section className="p-4 rounded-2xl bg-surface border border-line flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+          <section className="p-4 rounded-[20px] bg-surface border border-line flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
             {/* Search Input */}
             <div className="relative flex-1 min-w-0">
               <Search
@@ -266,14 +555,14 @@ export default function AdvisingPage() {
           {/* Offerings List */}
           <div className="space-y-4">
             {filteredCourses.length === 0 ? (
-              <div className="p-12 text-center rounded-2xl bg-surface border border-line text-fg-muted space-y-2">
+              <div className="p-12 text-center rounded-[20px] bg-surface border border-line text-fg-muted space-y-2">
                 <BookOpen className="w-8 h-8 text-fg-subtle mx-auto mb-2" />
                 <h4 className="font-semibold text-sm text-fg">No matching courses found</h4>
                 <p className="text-xs">Try adjusting your search keywords or active category filter.</p>
               </div>
             ) : (
               filteredCourses.map((course) => {
-                const selectedItem = selectedItems.find(
+                const selectedItem = effectiveSelectedItems.find(
                   (i) => i.courseCode === course.code
                 );
                 const isSelected = Boolean(selectedItem);
@@ -297,10 +586,17 @@ export default function AdvisingPage() {
         {/* Right Column: Selected Courses Basket Rail */}
         <div className="lg:col-span-4">
           <SelectedCoursesBasket
-            selectedItems={selectedItems}
-            offerings={ADVISING_OFFERINGS}
+            selectedItems={effectiveSelectedItems}
+            offerings={activeOfferings}
             clashes={clashes}
             status={status}
+            minCredits={effectiveAdvisingState.minCredits}
+            maxCredits={effectiveAdvisingState.maxCredits}
+            honorMaxCredits={effectiveAdvisingState.honorMaxCredits}
+            effectiveMode={effectiveAdvisingState.effectiveMode}
+            billingModel={student.billingModel}
+            perCreditRate={perCreditRate}
+            baseTermFee={baseTermFee}
             onRemoveItem={handleRemoveItem}
             onSubmit={() => setConfirmOpen(true)}
             onWithdraw={handleWithdrawPlan}
@@ -314,17 +610,22 @@ export default function AdvisingPage() {
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         onConfirm={handleSubmitPlan}
-        selectedItems={selectedItems}
-        offerings={ADVISING_OFFERINGS}
+        selectedItems={effectiveSelectedItems}
+        offerings={activeOfferings}
       />
 
       {/* Official Printable Advising Slip Modal */}
       <AdvisingSlipModal
         open={slipOpen}
         onClose={() => setSlipOpen(false)}
-        selectedItems={selectedItems}
-        offerings={ADVISING_OFFERINGS}
+        selectedItems={effectiveSelectedItems}
+        offerings={activeOfferings}
         status={status}
+        studentName={student.name}
+        studentId={student.studentId}
+        departmentCode={student.departmentCode}
+        batch={student.batch}
+        advisorName={student.advisorName}
       />
 
       {/* Toast Notification */}

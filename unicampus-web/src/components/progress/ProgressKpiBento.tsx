@@ -1,23 +1,68 @@
 "use client";
 
 import { memo } from "react";
-import { BookOpen, Layers, ShieldCheck, TrendingUp } from "lucide-react";
+import { Award, BookOpen, Layers, ShieldCheck, TrendingUp } from "lucide-react";
+import type { GradingScale } from "@/types/admin";
+import { getMaxGpaForScale } from "@/lib/gradingEngine";
 
-export const ProgressKpiBento = memo(function ProgressKpiBento() {
-  const totalCredits = 144;
-  const completedCredits = 96;
-  const degreeCompletionPct = Math.round((completedCredits / totalCredits) * 100);
-  const degreeCompletionWidth = `${(Math.round((completedCredits / totalCredits) * 1000) / 10).toFixed(1)}%`;
+export interface ProgressKpiBentoProps {
+  cgpa?: number;
+  completedCredits?: number;
+  totalCredits?: number;
+  gradingScale?: GradingScale;
+  subjectsEvaluated?: number;
+  totalSubjects?: number;
+  averagePercentage?: number;
+  boardExamName?: string | null;
+  termLabel?: string;
+}
+
+export const ProgressKpiBento = memo(function ProgressKpiBento({
+  cgpa = 3.78,
+  completedCredits = 96,
+  totalCredits = 144,
+  gradingScale = "cgpa_4",
+  subjectsEvaluated = 8,
+  totalSubjects = 8,
+  averagePercentage = 86,
+  boardExamName = null,
+  termLabel = "Current Term",
+}: ProgressKpiBentoProps = {}) {
+  const isGpa5 = gradingScale === "gpa_5";
+  const maxGpa = getMaxGpaForScale(gradingScale);
+  const safeTotal = Math.max(1, totalCredits);
+  const degreeCompletionPct = Math.round((completedCredits / safeTotal) * 100);
+  const degreeCompletionWidth = `${(Math.round((completedCredits / safeTotal) * 1000) / 10).toFixed(1)}%`;
+  const cgpaOffset = (
+    301.59 *
+    (1 - Math.min(maxGpa, Math.max(0, cgpa)) / maxGpa)
+  ).toFixed(2);
+  const safeTotalSubjects = Math.max(1, totalSubjects);
+  const subjectEvalPct = Math.min(
+    100,
+    Math.round((subjectsEvaluated / safeTotalSubjects) * 100)
+  );
+
+  const honorLabel = isGpa5
+    ? cgpa >= 5.0
+      ? "Golden A+"
+      : cgpa >= 4.0
+        ? "Merit List"
+        : "Good Standing"
+    : "Dean's List";
 
   return (
     <div className="w-full">
       <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* CARD 1: OVERALL CGPA (Radial Arc Gauge) */}
+        {/* CARD 1: OVERALL GPA / CGPA (Radial Arc Gauge) */}
         <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
           <div className="relative z-10 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-fg tracking-tight">
-                Overall CGPA
+                {isGpa5 ? "Overall GPA" : "Overall CGPA"}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-surface-2 border border-line text-[11px] font-medium text-fg-muted tabular-nums">
+                {isGpa5 ? "BD 5.00" : "UGC 4.00"}
               </span>
             </div>
 
@@ -41,204 +86,295 @@ export const ProgressKpiBento = memo(function ProgressKpiBento() {
                     stroke="var(--brand)"
                     strokeWidth="9"
                     strokeDasharray="301.59"
-                    strokeDashoffset="16.59"
+                    strokeDashoffset={cgpaOffset}
                     strokeLinecap="round"
                     className="transition-[stroke-dashoffset] duration-1000"
                   />
                 </svg>
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                  <span className="font-sans text-2xl font-bold text-fg tracking-tight tabular-nums">
-                    3.78
+                  <span className="font-sans text-2xl font-semibold text-fg tracking-tight tabular-nums">
+                    {cgpa.toFixed(2)}
                   </span>
                   <span className="font-sans text-xs text-fg-muted tabular-nums">
-                    / 4.00
+                    / {maxGpa.toFixed(2)}
                   </span>
                 </div>
               </div>
 
               <div className="mt-2 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-success-light border border-success/25 text-success font-sans text-xs font-semibold">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Dean&apos;s List</span>
+                <span>{honorLabel}</span>
               </div>
             </div>
 
             <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
-              <span className="text-fg-muted">Cohort Standing</span>
+              <span className="text-fg-muted">
+                {isGpa5 ? "Grading Standard" : "Cohort Standing"}
+              </span>
               <span className="text-brand font-semibold tabular-nums">
-                Rank #6 (Top 4.2%)
+                {isGpa5 ? "Pass ≥ 33% (D)" : "Rank #6 (Top 4.2%)"}
               </span>
             </div>
           </div>
         </div>
 
-        {/* CARD 2: DEGREE COMPLETION */}
-        <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
-          <div className="relative z-10 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-fg tracking-tight">
-                Degree Completion
-              </span>
-              <Layers className="w-4 h-4 text-fg-muted" />
-            </div>
-
-            <div className="py-2">
-              <div className="flex items-baseline gap-2">
-                <span className="text-3xl font-bold text-fg leading-none tabular-nums">
-                  {degreeCompletionPct}%
+        {/* CARD 2: SUBJECTS EVALUATED (GPA 5.00) OR DEGREE COMPLETION (CGPA 4.00) */}
+        {isGpa5 ? (
+          <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
+            <div className="relative z-10 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-fg tracking-tight">
+                  Subjects Evaluated
                 </span>
-                <span className="font-sans text-xs text-success font-semibold bg-success-light px-2 py-0.5 rounded border border-success/20">
-                  On Track
-                </span>
-              </div>
-              <div className="font-sans text-xs text-fg-muted mt-2 tabular-nums">
-                <span className="text-fg font-semibold">
-                  {completedCredits} of {totalCredits} credits
-                </span>{" "}
-                fulfilled
+                <BookOpen className="w-4 h-4 text-fg-muted" />
               </div>
 
-              <div className="w-full bg-surface-2 h-2.5 rounded-full mt-3 flex overflow-hidden p-0.5 border border-line">
-                <div
-                  className="bg-brand h-full rounded-l-full"
-                  style={{ width: degreeCompletionWidth }}
-                  title="Completed 96 Credits"
-                />
-                <div
-                  className="bg-success h-full"
-                  style={{ width: "10.4%" }}
-                  title="Active 15 Credits"
-                />
-                <div
-                  className="bg-line h-full rounded-r-full"
-                  style={{ width: "22.9%" }}
-                  title="Remaining 33 Credits"
-                />
+              <div className="py-2">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-3xl font-semibold text-fg leading-none tabular-nums">
+                    {averagePercentage.toFixed(1)}%
+                  </span>
+                  <span className="font-sans text-xs text-success font-semibold bg-success-light px-2 py-0.5 rounded border border-success/20">
+                    Avg Score
+                  </span>
+                </div>
+                <div className="font-sans text-xs text-fg-muted mt-2 tabular-nums">
+                  <span className="text-fg font-semibold">
+                    {subjectsEvaluated} of {totalSubjects} subjects
+                  </span>{" "}
+                  evaluated
+                </div>
+
+                <div className="w-full bg-surface-2 h-2.5 rounded-full mt-3 overflow-hidden p-0.5 border border-line">
+                  <div
+                    className="bg-brand h-full rounded-full"
+                    style={{ width: `${subjectEvalPct}%` }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between mt-2.5 text-xs font-sans text-fg-muted tabular-nums">
+                  <span>Assessment: CT + MCQ + CQ + Prac</span>
+                  <span className="font-semibold text-fg">{subjectEvalPct}%</span>
+                </div>
               </div>
 
-              <div className="flex items-center gap-3 mt-2.5 text-xs font-sans text-fg-muted tabular-nums">
-                <span className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-brand" /> Done (96)
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-success" /> Active (15)
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-fg-subtle" /> Left (33)
-                </span>
+              <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
+                <span className="text-fg-muted">Active Term</span>
+                <span className="text-fg font-semibold">{termLabel}</span>
               </div>
-            </div>
-
-            <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
-              <span className="text-fg-muted">Target Graduation</span>
-              <span className="text-fg font-semibold tabular-nums">
-                33 credits left · 4th Year (8th Sem)
-              </span>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
+            <div className="relative z-10 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-fg tracking-tight">
+                  Degree Completion
+                </span>
+                <Layers className="w-4 h-4 text-fg-muted" />
+              </div>
 
-        {/* CARD 3: CREDIT DISTRIBUTION */}
-        <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
-          <div className="relative z-10 flex flex-col justify-between h-full">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-fg tracking-tight">
-                Credit Distribution
-              </span>
-              <BookOpen className="w-4 h-4 text-fg-muted" />
-            </div>
-
-            <div className="space-y-2.5 py-1">
-              <div>
-                <div className="flex justify-between items-center text-xs mb-1">
-                  <span className="text-fg font-medium">Major Core</span>
-                  <span className="font-sans text-xs text-brand font-semibold tabular-nums">
-                    60 / 90{" "}
-                    <span className="text-fg-muted font-normal">
-                      ({Math.round((60 / 90) * 100)}%)
-                    </span>
+              <div className="py-2">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-3xl font-semibold text-fg leading-none tabular-nums">
+                    {degreeCompletionPct}%
+                  </span>
+                  <span className="font-sans text-xs text-success font-semibold bg-success-light px-2 py-0.5 rounded border border-success/20">
+                    On Track
                   </span>
                 </div>
-                <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
-                  <div className="bg-brand h-full rounded-full" style={{ width: "66.7%" }} />
+                <div className="font-sans text-xs text-fg-muted mt-2 tabular-nums">
+                  <span className="text-fg font-semibold">
+                    {completedCredits} of {totalCredits} credits
+                  </span>{" "}
+                  fulfilled
+                </div>
+
+                <div className="w-full bg-surface-2 h-2.5 rounded-full mt-3 flex overflow-hidden p-0.5 border border-line">
+                  <div
+                    className="bg-brand h-full rounded-l-full"
+                    style={{ width: degreeCompletionWidth }}
+                    title={`Completed ${completedCredits} Credits`}
+                  />
+                  <div
+                    className="bg-success h-full"
+                    style={{ width: "10.4%" }}
+                    title="Active 15 Credits"
+                  />
+                  <div
+                    className="bg-line h-full rounded-r-full"
+                    style={{ width: "22.9%" }}
+                    title="Remaining Credits"
+                  />
+                </div>
+
+                <div className="flex items-center gap-3 mt-2.5 text-xs font-sans text-fg-muted tabular-nums">
+                  <span className="flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-brand" /> Done ({completedCredits})
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-success" /> Active (15)
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-fg-subtle" /> Left (
+                    {Math.max(0, totalCredits - completedCredits - 15)})
+                  </span>
                 </div>
               </div>
 
-              <div>
-                <div className="flex justify-between items-center text-xs mb-1">
-                  <span className="text-fg font-medium">General Electives</span>
-                  <span className="font-sans text-xs text-info font-semibold tabular-nums">
-                    20 / 30{" "}
-                    <span className="text-fg-muted font-normal">
-                      ({Math.round((20 / 30) * 100)}%)
-                    </span>
-                  </span>
-                </div>
-                <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
-                  <div className="bg-info h-full rounded-full" style={{ width: "66.7%" }} />
-                </div>
+              <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
+                <span className="text-fg-muted">Target Graduation</span>
+                <span className="text-fg font-semibold tabular-nums">
+                  {Math.max(0, totalCredits - completedCredits)} credits left
+                </span>
               </div>
-
-              <div>
-                <div className="flex justify-between items-center text-xs mb-1">
-                  <span className="text-fg font-medium">Math &amp; Science</span>
-                  <span className="font-sans text-xs text-success font-semibold tabular-nums">
-                    16 / 24{" "}
-                    <span className="text-fg-muted font-normal">
-                      ({Math.round((16 / 24) * 100)}%)
-                    </span>
-                  </span>
-                </div>
-                <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
-                  <div className="bg-success h-full rounded-full" style={{ width: "66.7%" }} />
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
-              <span className="text-fg-muted">Audit Requirement</span>
-              <span className="text-success font-semibold tabular-nums">
-                100% Core Prereqs Met
-              </span>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* CARD 4: CURRENT SEMESTER SGPA FORECAST */}
+        {/* CARD 3: BOARD EXAM / PROMOTION READINESS (GPA 5.00) OR CREDIT DISTRIBUTION (CGPA 4.00) */}
+        {isGpa5 ? (
+          <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
+            <div className="relative z-10 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-fg tracking-tight">
+                  {boardExamName ? `${boardExamName} Readiness` : "Promotion Readiness"}
+                </span>
+                <Award className="w-4 h-4 text-brand" />
+              </div>
+
+              <div className="space-y-2.5 py-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-fg font-medium">Target Milestone</span>
+                  <span className="px-2 py-0.5 rounded-md bg-brand-soft text-brand border border-brand/25 font-semibold">
+                    {boardExamName || "Annual Promotion"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-fg-muted">Minimum Pass Marks</span>
+                  <span className="font-semibold text-fg tabular-nums">33 / 100 (D)</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-fg-muted">A+ Threshold</span>
+                  <span className="font-semibold text-success tabular-nums">80+ (5.00 GPA)</span>
+                </div>
+              </div>
+
+              <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
+                <span className="text-fg-muted">Status</span>
+                <span className="text-success font-semibold">
+                  {cgpa >= 1.0 ? "Eligible for Promotion" : "Improvement Needed"}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
+            <div className="relative z-10 flex flex-col justify-between h-full">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-fg tracking-tight">
+                  Credit Distribution
+                </span>
+                <BookOpen className="w-4 h-4 text-fg-muted" />
+              </div>
+
+              <div className="space-y-2.5 py-1">
+                <div>
+                  <div className="flex justify-between items-center text-xs mb-1">
+                    <span className="text-fg font-medium">Major Core</span>
+                    <span className="font-sans text-xs text-brand font-semibold tabular-nums">
+                      60 / 90{" "}
+                      <span className="text-fg-muted font-normal">
+                        ({Math.round((60 / 90) * 100)}%)
+                      </span>
+                    </span>
+                  </div>
+                  <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
+                    <div className="bg-brand h-full rounded-full" style={{ width: "66.7%" }} />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between items-center text-xs mb-1">
+                    <span className="text-fg font-medium">General Electives</span>
+                    <span className="font-sans text-xs text-info font-semibold tabular-nums">
+                      20 / 30{" "}
+                      <span className="text-fg-muted font-normal">
+                        ({Math.round((20 / 30) * 100)}%)
+                      </span>
+                    </span>
+                  </div>
+                  <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
+                    <div className="bg-info h-full rounded-full" style={{ width: "66.7%" }} />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between items-center text-xs mb-1">
+                    <span className="text-fg font-medium">Math &amp; Science</span>
+                    <span className="font-sans text-xs text-success font-semibold tabular-nums">
+                      16 / 24{" "}
+                      <span className="text-fg-muted font-normal">
+                        ({Math.round((16 / 24) * 100)}%)
+                      </span>
+                    </span>
+                  </div>
+                  <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
+                    <div className="bg-success h-full rounded-full" style={{ width: "66.7%" }} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
+                <span className="text-fg-muted">Audit Requirement</span>
+                <span className="text-success font-semibold tabular-nums">
+                  100% Core Prereqs Met
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* CARD 4: CURRENT TERM GPA / SGPA FORECAST */}
         <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl p-5 transition-colors duration-150 flex flex-col justify-between">
           <div className="relative z-10 flex flex-col justify-between h-full">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-fg tracking-tight">
-                SGPA Forecast
+                {isGpa5 ? "Term GPA Projection" : "SGPA Forecast"}
               </span>
               <span className="font-sans text-xs bg-brand-soft text-brand border border-brand/20 px-2 py-0.5 rounded font-semibold tabular-nums">
-                Est. Term 6
+                {isGpa5 ? termLabel : "Est. Term 6"}
               </span>
             </div>
 
             <div className="py-2">
               <div className="flex items-baseline gap-2">
-                <span className="font-sans text-3xl font-bold text-fg leading-none tabular-nums">
-                  3.85
+                <span className="font-sans text-3xl font-semibold text-fg leading-none tabular-nums">
+                  {isGpa5 ? Math.min(5.0, cgpa || 4.85).toFixed(2) : "3.85"}
                 </span>
-                <span className="font-sans text-xs text-fg-muted">
-                  est.
+                <span className="font-sans text-xs text-fg-muted tabular-nums">
+                  / {maxGpa.toFixed(2)} est.
                 </span>
               </div>
 
               <div className="mt-2.5 flex items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-success-light border border-success/25 text-success font-sans text-xs font-semibold tabular-nums">
                   <TrendingUp className="w-3 h-3" />
-                  +0.07 vs 5th Semester
+                  {isGpa5 ? "Consistent A/A+ Trend" : "+0.07 vs 5th Semester"}
                 </span>
               </div>
 
               <p className="text-xs text-fg-muted mt-2 font-sans tabular-nums">
-                5 active courses · 15.0 credits
+                {isGpa5
+                  ? `${totalSubjects} active subjects · Board Standard`
+                  : "5 active courses · 15.0 credits"}
               </p>
             </div>
 
             <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
-              <span className="text-fg-muted">Midterm Benchmark</span>
+              <span className="text-fg-muted">
+                {isGpa5 ? "Exam Benchmark" : "Midterm Benchmark"}
+              </span>
               <span className="text-brand font-semibold">
                 All A/A+ range
               </span>

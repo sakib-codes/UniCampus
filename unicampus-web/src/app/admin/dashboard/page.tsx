@@ -18,7 +18,7 @@ import {
   Building2,
   Plus,
 } from "lucide-react";
-import { Badge, Button, PageHeader, Toast } from "@/components/ui";
+import { Badge, Button, Collapse, MotionItem, MotionSection, MotionStagger, PageHeader, Toast } from "@/components/ui";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
@@ -173,7 +173,39 @@ export default function AdminDashboardPage() {
                 variant="secondary"
                 size="sm"
                 leftIcon={<Download className="w-3.5 h-3.5" />}
-                onClick={() => setToastMessage("Exported live campus summary report.")}
+                onClick={() => {
+                  const rows: string[][] = [
+                    ["Department Code", "Department Name", "Enrolled Students", "Share (%)"],
+                    ...departmentDistribution.map((d) => [
+                      d.code,
+                      d.name,
+                      String(d.count),
+                      `${d.pct}%`,
+                    ]),
+                    ["", "", "", ""],
+                    ["Summary Metric", "Value", "", ""],
+                    ["Total Enrolled Students", String(metrics.students), "", ""],
+                    ["Active Faculty Members", String(metrics.faculty), "", ""],
+                    ["Pending Approvals", String(metrics.pending), "", ""],
+                    ["Collected Revenue (BDT)", String(metrics.paidInflow), "", ""],
+                    ["Pending Dues (BDT)", String(metrics.pendingDues), "", ""],
+                  ];
+                  const csv = rows
+                    .map((r) =>
+                      r.map((c: string) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")
+                    )
+                    .join("\r\n");
+                  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+                  const url = URL.createObjectURL(blob);
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = `unicampus-executive-summary-${new Date().toISOString().slice(0, 10)}.csv`;
+                  document.body.appendChild(link);
+                  link.click();
+                  document.body.removeChild(link);
+                  URL.revokeObjectURL(url);
+                  setToastMessage("Downloaded live campus executive summary CSV.");
+                }}
               >
                 Export Report
               </Button>
@@ -183,8 +215,9 @@ export default function AdminDashboardPage() {
       />
 
       {/* Live 4-Column KPI Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3">
+      <MotionStagger className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MotionItem>
+        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3 h-full">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-fg-muted">Total Enrolled Students</span>
             <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand flex items-center justify-center">
@@ -204,8 +237,10 @@ export default function AdminDashboardPage() {
               : "Live from Supabase"}
           </div>
         </div>
+        </MotionItem>
 
-        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3">
+        <MotionItem>
+        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3 h-full">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-fg-muted">Active Faculty Members</span>
             <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand flex items-center justify-center">
@@ -223,8 +258,10 @@ export default function AdminDashboardPage() {
             Across {departments.length} academic {departments.length === 1 ? "department" : "departments"}
           </div>
         </div>
+        </MotionItem>
 
-        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3">
+        <MotionItem>
+        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3 h-full">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-fg-muted">Active Portal Accounts</span>
             <div className="w-9 h-9 rounded-xl bg-success-light text-success flex items-center justify-center">
@@ -243,8 +280,10 @@ export default function AdminDashboardPage() {
             {metrics.totalUsers === 1 ? "account" : "accounts"}
           </div>
         </div>
+        </MotionItem>
 
-        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3">
+        <MotionItem>
+        <div className="p-5 rounded-2xl bg-surface border border-line space-y-3 h-full">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-fg-muted">Tuition &amp; Fee Collections</span>
             <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand flex items-center justify-center">
@@ -264,10 +303,11 @@ export default function AdminDashboardPage() {
             <span>৳{metrics.totalWages.toLocaleString()} payroll</span>
           </div>
         </div>
-      </div>
+        </MotionItem>
+      </MotionStagger>
 
       {/* Pending Approvals Callout (Only shown when real pending applications exist) */}
-      {metrics.pending > 0 && (
+      <Collapse open={metrics.pending > 0} suppressStackMargin spacingClassName="pt-6">
         <div className="p-4 rounded-2xl bg-warning-light/60 border border-warning/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Badge variant="warning">{metrics.pending} Pending</Badge>
@@ -283,9 +323,10 @@ export default function AdminDashboardPage() {
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
-      )}
+      </Collapse>
 
       {/* Main 2-Column Content Grid */}
+      <MotionSection delay={0.1}>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Department Enrollment Distribution */}
         <div className="lg:col-span-7 p-6 rounded-2xl bg-surface border border-line flex flex-col justify-between gap-5">
@@ -426,6 +467,7 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       </div>
+      </MotionSection>
     </div>
   );
 }

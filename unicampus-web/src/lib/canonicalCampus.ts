@@ -26,7 +26,29 @@ export const ALL_ORDINAL_SEMESTERS = [
   "12th Semester",
 ] as const;
 
+export const ALL_SCHOOL_CLASS_TERMS = [
+  "Play",
+  "Nursery",
+  "KG",
+  "Class 1",
+  "Class 2",
+  "Class 3",
+  "Class 4",
+  "Class 5",
+  "Class 6",
+  "Class 7",
+  "Class 8",
+  "Class 9",
+  "Class 10",
+] as const;
+
+export const ALL_HSC_TERMS = ["HSC 1st Year", "HSC 2nd Year"] as const;
+
 export type CanonicalOrdinalSemester = (typeof ALL_ORDINAL_SEMESTERS)[number];
+
+export function isOrdinalSemester(term: string): term is CanonicalOrdinalSemester {
+  return ALL_ORDINAL_SEMESTERS.includes(term as CanonicalOrdinalSemester);
+}
 
 export function clampProgramSemesters(count?: number | null): number {
   if (typeof count !== "number" || !Number.isFinite(count)) {
@@ -44,13 +66,34 @@ export function getSemestersForCount(count?: number | null): CanonicalOrdinalSem
   return ALL_ORDINAL_SEMESTERS.slice(0, clampProgramSemesters(count));
 }
 
-export function getSemesterIndex(semester: string): number {
-  const exactIdx = ALL_ORDINAL_SEMESTERS.indexOf(semester as CanonicalOrdinalSemester);
+export function getSemesterIndex(
+  semester: string,
+  termLabels?: readonly string[]
+): number {
+  const trimmed = semester.trim();
+  if (termLabels && termLabels.length > 0) {
+    const labelIdx = termLabels.findIndex(
+      (label) => label.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (labelIdx >= 0) return Math.min(20, labelIdx + 1);
+  }
+  const exactIdx = ALL_ORDINAL_SEMESTERS.indexOf(trimmed as CanonicalOrdinalSemester);
   if (exactIdx >= 0) return exactIdx + 1;
-  const numMatch = semester.match(/(\d+)/);
+
+  const schoolIdx = ALL_SCHOOL_CLASS_TERMS.findIndex(
+    (label) => label.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (schoolIdx >= 0) return schoolIdx + 1;
+
+  const hscIdx = ALL_HSC_TERMS.findIndex(
+    (label) => label.toLowerCase() === trimmed.toLowerCase()
+  );
+  if (hscIdx >= 0) return hscIdx + 1;
+
+  const numMatch = trimmed.match(/(\d+)/);
   if (numMatch) {
     const parsed = parseInt(numMatch[1], 10);
-    if (parsed >= 1 && parsed <= MAX_PROGRAM_SEMESTERS) return parsed;
+    if (parsed >= 1 && parsed <= 20) return parsed;
   }
   return 1;
 }
@@ -99,13 +142,23 @@ export const ACADEMIC_YEARS = [
 ] as const;
 
 export function getAcademicYearForSemester(semester: string): string {
-  const idx = getSemesterIndex(semester);
+  const trimmed = semester.trim();
+  if (!isOrdinalSemester(trimmed)) {
+    if (trimmed.toLowerCase().includes("hsc 1st")) return "Class 11";
+    if (trimmed.toLowerCase().includes("hsc 2nd")) return "Class 12";
+    return trimmed;
+  }
+  const idx = getSemesterIndex(trimmed);
   const yearNum = Math.ceil(idx / 2);
   return YEAR_LABELS[yearNum - 1] ?? `${yearNum}th Year`;
 }
 
 export function formatYearSemester(semester: string): string {
-  return `${getAcademicYearForSemester(semester)} • ${semester}`;
+  const trimmed = semester.trim();
+  if (!isOrdinalSemester(trimmed)) {
+    return trimmed;
+  }
+  return `${getAcademicYearForSemester(trimmed)} • ${trimmed}`;
 }
 
 export const CANONICAL_STUDENT = {

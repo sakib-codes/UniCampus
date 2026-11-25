@@ -10,10 +10,13 @@ import { StudentRoleGate } from "@/components/layout/StudentRoleGate";
 import { PortalShell } from "@/components/shell/PortalShell";
 import { PageTransition } from "@/components/common/PageTransition";
 import type { PortalRole } from "@/lib/navigation";
+import { Eye, LogOut } from "lucide-react";
+import { Collapse } from "@/components/ui/Collapse";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { executeThemeTransition } from "@/lib/themeTransition";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
+  hydrateAdminSettingsFromSupabase,
   readAdminSettings,
 } from "@/lib/adminSettings";
 
@@ -43,7 +46,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const { setTheme, resolvedTheme } = useTheme();
-  const { currentUser, isAdmin: userIsAdmin } = useAdminAuth();
+  const {
+    currentUser,
+    isAdmin: userIsAdmin,
+    isPreviewing,
+    previewProfile,
+    exitPreview,
+  } = useAdminAuth();
 
   const [isCommandOpen, setIsCommandOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
@@ -58,6 +67,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const handleSettingsUpdate = () => {
       setAdminSettings(readAdminSettings());
     };
+    void hydrateAdminSettingsFromSupabase();
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, handleSettingsUpdate);
     window.addEventListener("storage", handleSettingsUpdate);
     return () => {
@@ -71,7 +81,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     pathname === "/" ||
     pathname === "/login" ||
     pathname === "/register" ||
-    pathname === "/forgot-password";
+    pathname === "/forgot-password" ||
+    pathname === "/guardian";
   const isAdmin = pathname === "/admin" || pathname.startsWith("/admin/");
   const isTeacherPath = pathname === "/teacher" || pathname.startsWith("/teacher/");
   const isTeacherUser = currentUser?.role === "teacher";
@@ -268,6 +279,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <>
+      <Collapse open={isPreviewing && Boolean(previewProfile) && !isSplash}>
+        {previewProfile && (
+          <div className="bg-brand text-on-brand px-4 py-2 text-xs font-medium flex items-center justify-between gap-3 sticky top-0 z-50 border-b border-white/15">
+            <div className="flex items-center gap-2 min-w-0">
+              <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                <strong>Role Preview:</strong> Viewing portal as{" "}
+                <strong className="font-semibold">{previewProfile.full_name}</strong>{" "}
+                <span className="opacity-85">
+                  ({previewProfile.role === "teacher" ? "Faculty" : previewProfile.role === "admin" ? "Admin" : "Student"}
+                  {previewProfile.student_id || previewProfile.teacher_code
+                    ? ` · ${previewProfile.student_id || previewProfile.teacher_code}`
+                    : ""})
+                </span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                exitPreview();
+                router.push("/admin/users");
+              }}
+              className="min-h-[32px] px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-on-brand text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Exit Preview</span>
+            </button>
+          </div>
+        )}
+      </Collapse>
       {adminSettings.maintenanceMode && role !== "admin" && !isSplash && (
         <div className="bg-danger text-on-brand px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 shadow-md z-50 sticky top-0">
           <div className="flex items-center gap-2 min-w-0">

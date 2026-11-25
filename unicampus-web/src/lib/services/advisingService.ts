@@ -1,8 +1,11 @@
 import {
   ADVISING_OFFERINGS,
+  type AdvisingCourse,
   type SelectedRegistrationItem,
 } from "@/components/advising/advisingData";
 import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import { adminService } from "@/lib/services/adminService";
+import { generateClientUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 
 export type AdvisingStatus = "draft" | "submitted" | "approved" | "revision_requested";
 
@@ -85,15 +88,20 @@ const INITIAL_SUBMISSIONS: AdvisingSubmissionRecord[] = [
   },
 ];
 
+function getDefaultSubmissions(): AdvisingSubmissionRecord[] {
+  return supabaseSyncBridge.isLive() ? [] : INITIAL_SUBMISSIONS;
+}
+
 function readSubmissions(): AdvisingSubmissionRecord[] {
-  if (typeof window === "undefined") return INITIAL_SUBMISSIONS;
+  const fallback = getDefaultSubmissions();
+  if (typeof window === "undefined") return fallback;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return INITIAL_SUBMISSIONS;
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : INITIAL_SUBMISSIONS;
+    return Array.isArray(parsed) ? parsed : fallback;
   } catch {
-    return INITIAL_SUBMISSIONS;
+    return fallback;
   }
 }
 
@@ -107,44 +115,98 @@ function writeSubmissions(records: AdvisingSubmissionRecord[]): void {
   }
 }
 
-export function calculateSubmissionCredits(items: SelectedRegistrationItem[]): number {
+export function calculateSubmissionCredits(
+  items: SelectedRegistrationItem[],
+  offerings: AdvisingCourse[] = ADVISING_OFFERINGS
+): number {
+  const subjects = adminService.getSubjects();
   return items.reduce((sum, item) => {
-    const course = ADVISING_OFFERINGS.find((c) => c.code === item.courseCode);
-    return sum + (course?.credits || 0);
+    const course =
+      offerings.find((c) => c.code === item.courseCode) ||
+      ADVISING_OFFERINGS.find((c) => c.code === item.courseCode);
+    if (course) return sum + course.credits;
+    const liveSub = subjects.find(
+      (s) => s.code.toUpperCase() === item.courseCode.toUpperCase()
+    );
+    return sum + (liveSub?.credit || 3);
   }, 0);
 }
 
 class AdvisingService {
+  private hydratePromise: Promise<AdvisingSubmissionRecord[]> | null = null;
+
+  async hydrateFromSupabase(force: boolean = false): Promise<AdvisingSubmissionRecord[]> {
+    if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) {
+      return readSubmissions();
+    }
+    if (this.hydratePromise && !force) return this.hydratePromise;
+
+    this.hydratePromise = (async () => {
+      try {
+        if (force) supabaseSyncBridge.invalidate("advising:");
+        const live = await supabaseSyncBridge.fetchAdvisingSubmissions(() => []);
+        writeSubmissions(live);
+        return live;
+      } catch {
+        return readSubmissions();
+      } finally {
+        this.hydratePromise = null;
+      }
+    })();
+
+    return this.hydratePromise;
+  }
+
   getSubmissions(): AdvisingSubmissionRecord[] {
     return readSubmissions();
   }
 
-  getStudentSubmission(studentId: string = CANONICAL_STUDENT.studentId): AdvisingSubmissionRecord | null {
+  getStudentSubmission(
+    studentId: string = supabaseSyncBridge.isLive() ? "" : CANONICAL_STUDENT.studentId
+  ): AdvisingSubmissionRecord | null {
+    if (!studentId) return null;
     return readSubmissions().find((s) => s.studentId === studentId) ?? null;
   }
 
   upsertStudentPlan(
     items: SelectedRegistrationItem[],
     status: AdvisingStatus,
-    studentMeta?: { studentId?: string; studentName?: string; cgpa?: number }
+    studentMeta?: {
+      studentProfileId?: string;
+      studentId?: string;
+      studentName?: string;
+      departmentId?: string;
+      departmentCode?: string;
+      semesterName?: string;
+      cgpa?: number;
+    }
   ): AdvisingSubmissionRecord {
-    const studentId = studentMeta?.studentId || CANONICAL_STUDENT.studentId;
-    const studentName = studentMeta?.studentName || CANONICAL_STUDENT.name;
-    const cgpa = studentMeta?.cgpa ?? CANONICAL_STUDENT.cgpa;
+    const isLive = supabaseSyncBridge.isLive();
+    const studentId =
+      studentMeta?.studentId || (isLive ? "Student" : CANONICAL_STUDENT.studentId);
+    const studentName =
+      studentMeta?.studentName || (isLive ? "Student" : CANONICAL_STUDENT.name);
+    const departmentCode =
+      studentMeta?.departmentCode || (isLive ? "GEN" : CANONICAL_STUDENT.departmentCode);
+    const semesterName = studentMeta?.semesterName || "1st Semester";
+    const cgpa = studentMeta?.cgpa ?? (isLive ? 0 : CANONICAL_STUDENT.cgpa);
     const all = readSubmissions();
     const existing = all.find((r) => r.studentId === studentId);
 
     const record: AdvisingSubmissionRecord = {
-      id: existing?.id || `adv-${studentId}`,
+      id: existing?.id || (isLive ? generateClientUuid() : `adv-${studentId}`),
       studentId,
       studentName,
-      departmentCode: CANONICAL_STUDENT.departmentCode,
-      semesterName: "7th Semester",
+      departmentCode,
+      semesterName,
       cgpa,
       maxCredits: cgpa >= 3.75 ? 24.0 : 21.0,
       items,
       status,
-      submittedAt: status === "submitted" ? new Date().toISOString() : existing?.submittedAt || new Date().toISOString(),
+      submittedAt:
+        status === "submitted"
+          ? new Date().toISOString()
+          : existing?.submittedAt || new Date().toISOString(),
       reviewedAt: status === "submitted" || status === "draft" ? null : existing?.reviewedAt,
       reviewedBy: status === "submitted" || status === "draft" ? null : existing?.reviewedBy,
       advisorNote: status === "submitted" ? null : existing?.advisorNote,
@@ -155,7 +217,6 @@ class AdvisingService {
       : [record, ...all];
     writeSubmissions(next);
 
-    // Keep legacy key in sync
     if (typeof window !== "undefined") {
       try {
         localStorage.setItem(LEGACY_STUDENT_KEY, JSON.stringify({ items, status }));
@@ -163,15 +224,23 @@ class AdvisingService {
         // ignore
       }
     }
+
+    void supabaseSyncBridge.upsertAdvisingSubmission(
+      record,
+      studentMeta?.studentProfileId,
+      studentMeta?.departmentId
+    );
     return record;
   }
 
   approveSubmission(
     submissionId: string,
     advisorName: string = CANONICAL_FACULTY.name,
-    note?: string
+    note?: string,
+    advisorId?: string | null
   ): AdvisingSubmissionRecord[] {
     const all = readSubmissions();
+    const finalNote = note?.trim() || "Approved by Faculty Advisor. Courses enrolled.";
     const updated = all.map((r) =>
       r.id === submissionId
         ? {
@@ -179,20 +248,29 @@ class AdvisingService {
             status: "approved" as const,
             reviewedAt: new Date().toISOString(),
             reviewedBy: advisorName,
-            advisorNote: note?.trim() || "Approved by Faculty Advisor. Courses enrolled.",
+            advisorNote: finalNote,
           }
         : r
     );
     writeSubmissions(updated);
+    void supabaseSyncBridge.updateAdvisingDecision(
+      submissionId,
+      "approved",
+      advisorName,
+      finalNote,
+      advisorId
+    );
     return updated;
   }
 
   requestRevision(
     submissionId: string,
     note: string,
-    advisorName: string = CANONICAL_FACULTY.name
+    advisorName: string = CANONICAL_FACULTY.name,
+    advisorId?: string | null
   ): AdvisingSubmissionRecord[] {
     const all = readSubmissions();
+    const finalNote = note.trim() || "Please adjust your course selection and resubmit.";
     const updated = all.map((r) =>
       r.id === submissionId
         ? {
@@ -200,11 +278,18 @@ class AdvisingService {
             status: "revision_requested" as const,
             reviewedAt: new Date().toISOString(),
             reviewedBy: advisorName,
-            advisorNote: note.trim() || "Please adjust your course selection and resubmit.",
+            advisorNote: finalNote,
           }
         : r
     );
     writeSubmissions(updated);
+    void supabaseSyncBridge.updateAdvisingDecision(
+      submissionId,
+      "revision_requested",
+      advisorName,
+      finalNote,
+      advisorId
+    );
     return updated;
   }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { 
   User, 
@@ -40,58 +40,100 @@ import { Modal } from "@/components/ui/Modal";
 import { Toast } from "@/components/ui/Toast";
 import { AcademicIdCard } from "@/components/common/AcademicIdCard";
 import { ExamAdmitCardModal } from "@/components/common/ExamAdmitCardModal";
-import { 
-  ACTIVE_TERM, 
-  CANONICAL_FACULTY, 
-  CANONICAL_STUDENT 
-} from "@/lib/canonicalCampus";
+import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { 
   StudentEditProfileModal, 
   type StudentProfileData 
 } from "@/components/profile/StudentEditProfileModal";
 
-const STORAGE_KEY = "unicampus:student-profile";
+const STORAGE_KEY_PREFIX = "unicampus:student-profile";
 
 const DEFAULT_PROFILE_DATA: StudentProfileData = {
-  fullName: CANONICAL_STUDENT.name,
+  fullName: "",
   avatarUrl: null,
-  bio: "Junior Computer Science & Engineering undergraduate focusing on distributed systems and competitive programming. Active member of UniCampus Robotics Club and ACM-ICPC problem solver.",
-  phone: CANONICAL_STUDENT.phone,
-  emergencyPhone: CANONICAL_STUDENT.emergencyPhone,
-  presentAddress: "Bashundhara R/A, Block C, Dhaka",
+  bio: "",
+  phone: "",
+  emergencyPhone: "",
+  presentAddress: "",
   bloodGroup: "B+",
-  githubUrl: "https://github.com/sakib360",
-  linkedinUrl: "https://linkedin.com/in/sakib-ahmed",
-  websiteUrl: "https://sakib.dev",
-  skills: [
-    "Data Structures",
-    "Algorithms",
-    "TypeScript",
-    "Next.js",
-    "Distributed Systems",
-    "Docker"
-  ],
+  githubUrl: "",
+  linkedinUrl: "",
+  websiteUrl: "",
+  skills: [],
 };
 
 export default function ProfilePage() {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   const isTeacher = currentUser?.role === "teacher";
   const isAdmin = currentUser?.role === "admin";
+  const departments = useMemo(() => adminService.getDepartments(), []);
+  const studentIdentity = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
+    [currentUser, isDemoMode, departments]
+  );
+  const facultyIdentity = useMemo(
+    () => resolveFacultyIdentity(currentUser, isDemoMode, departments),
+    [currentUser, isDemoMode, departments]
+  );
 
-  const [profileData, setProfileData] = useState<StudentProfileData>(DEFAULT_PROFILE_DATA);
+  const [profileData, setProfileData] = useState<StudentProfileData>(() =>
+    isDemoMode
+      ? {
+          fullName: studentIdentity.name,
+          avatarUrl: null,
+          bio: "Junior Computer Science & Engineering undergraduate focusing on distributed systems and competitive programming. Active member of UniCampus Robotics Club and ACM-ICPC problem solver.",
+          phone: studentIdentity.phone,
+          emergencyPhone: studentIdentity.emergencyPhone,
+          presentAddress: "Bashundhara R/A, Block C, Dhaka",
+          bloodGroup: "B+",
+          githubUrl: "https://github.com/sakib360",
+          linkedinUrl: "https://linkedin.com/in/sakib-ahmed",
+          websiteUrl: "https://sakib.dev",
+          skills: [
+            "Data Structures",
+            "Algorithms",
+            "TypeScript",
+            "Next.js",
+            "Distributed Systems",
+            "Docker",
+          ],
+        }
+      : DEFAULT_PROFILE_DATA
+  );
   const [editOpen, setEditOpen] = useState(false);
   const [idCardOpen, setIdCardOpen] = useState(false);
   const [admitCardOpen, setAdmitCardOpen] = useState(false);
+
+  // Support deep-links such as /profile?open=id-card
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const openParam = new URLSearchParams(window.location.search).get("open");
+    if (openParam === "id-card") {
+      queueMicrotask(() => setIdCardOpen(true));
+    } else if (openParam === "admit-card") {
+      queueMicrotask(() => setAdmitCardOpen(true));
+    }
+  }, []);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ open: boolean; message: string }>({
     open: false,
     message: "",
   });
 
+  const storageKey = useMemo(
+    () => `${STORAGE_KEY_PREFIX}:${currentUser?.id || "default"}`,
+    [currentUser?.id]
+  );
+
   // Hydrate custom student profile from localStorage on client mount
   useEffect(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
+      const stored =
+        localStorage.getItem(storageKey) ||
+        (isDemoMode ? localStorage.getItem(STORAGE_KEY_PREFIX) : null);
       if (stored) {
         const parsed = JSON.parse(stored);
         queueMicrotask(() => {
@@ -101,7 +143,7 @@ export default function ProfilePage() {
     } catch {
       // Fallback to default canonical data
     }
-  }, []);
+  }, [storageKey, isDemoMode]);
 
   const handleCopy = (key: string, value: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -113,46 +155,87 @@ export default function ProfilePage() {
     }, 1800);
   };
 
-  const handleSaveProfile = (updated: StudentProfileData) => {
-    setProfileData(updated);
+  const handleSaveProfile = async (
+    updated: StudentProfileData,
+    avatarFile?: File | null
+  ) => {
+    let finalAvatarUrl = updated.avatarUrl;
+    if (avatarFile && currentUser?.id && supabaseSyncBridge.isLive()) {
+      const uploadedUrl = await supabaseSyncBridge.uploadAvatarFile(
+        avatarFile,
+        currentUser.id
+      );
+      if (uploadedUrl) {
+        finalAvatarUrl = uploadedUrl;
+      }
+    }
+
+    const finalProfile: StudentProfileData = {
+      ...updated,
+      avatarUrl: finalAvatarUrl,
+    };
+
+    setProfileData(finalProfile);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+      localStorage.setItem(storageKey, JSON.stringify(finalProfile));
       window.dispatchEvent(
-        new CustomEvent("unicampus:profile-updated", { detail: updated })
+        new CustomEvent("unicampus:profile-updated", { detail: finalProfile })
       );
     } catch {
       // Storage unavailable fallback
     }
+
+    if (currentUser?.id && supabaseSyncBridge.isLive()) {
+      await supabaseSyncBridge.updateExtendedProfile(currentUser.id, {
+        phone: finalProfile.phone || null,
+        emergency_phone: finalProfile.emergencyPhone || null,
+        avatar_url:
+          finalProfile.avatarUrl && !finalProfile.avatarUrl.startsWith("data:")
+            ? finalProfile.avatarUrl
+            : null,
+        bio: finalProfile.bio || null,
+        present_address: finalProfile.presentAddress || null,
+        blood_group: finalProfile.bloodGroup || null,
+        social_links: {
+          githubUrl: finalProfile.githubUrl,
+          linkedinUrl: finalProfile.linkedinUrl,
+          websiteUrl: finalProfile.websiteUrl,
+          skills: finalProfile.skills,
+        },
+      });
+    }
+
     setToast({
       open: true,
-      message: "Student profile updated successfully.",
+      message: supabaseSyncBridge.isLive()
+        ? "Student profile synced to Supabase successfully."
+        : "Student profile updated successfully.",
     });
   };
 
-  const displayName =
-    currentUser?.full_name ||
-    (isTeacher
-      ? CANONICAL_FACULTY.name
-      : profileData.fullName || CANONICAL_STUDENT.name);
-  const studentId = currentUser?.student_id || CANONICAL_STUDENT.studentId;
-  const facultyCode = currentUser?.teacher_code || CANONICAL_FACULTY.facultyCode;
-  const email =
-    currentUser?.email ||
-    (isTeacher ? CANONICAL_FACULTY.email : CANONICAL_STUDENT.email);
-  const departmentName =
-    currentUser?.department_name ||
-    (isTeacher ? CANONICAL_FACULTY.departmentName : CANONICAL_STUDENT.departmentName);
+  const displayName = isTeacher
+    ? facultyIdentity.name
+    : studentIdentity.name;
+  const studentId = studentIdentity.studentId;
+  const facultyCode = facultyIdentity.facultyCode;
+  const email = isTeacher ? facultyIdentity.email : studentIdentity.email;
+  const departmentName = isTeacher
+    ? facultyIdentity.departmentName
+    : studentIdentity.departmentName;
+  const departmentCode = isTeacher
+    ? facultyIdentity.departmentCode
+    : studentIdentity.departmentCode;
   const programName =
-    currentUser?.program_name || `B.Sc. in ${departmentName}`;
-  const academicYearLabel =
-    currentUser?.academic_year || CANONICAL_STUDENT.batch;
-  const semesterLabel =
-    currentUser?.semester_name || CANONICAL_STUDENT.semester;
-  const phone =
-    currentUser?.phone ||
-    (isTeacher ? CANONICAL_FACULTY.phone : profileData.phone);
+    currentUser?.program_name ||
+    studentIdentity.programName ||
+    `B.Sc. in ${departmentName}`;
+  const academicYearLabel = studentIdentity.batch;
+  const semesterLabel = studentIdentity.semester;
+  const phone = isTeacher
+    ? facultyIdentity.phone
+    : profileData.phone || studentIdentity.phone;
   const emergencyPhone =
-    currentUser?.emergency_phone || profileData.emergencyPhone;
+    profileData.emergencyPhone || studentIdentity.emergencyPhone;
   const bloodGroup = currentUser?.blood_group || profileData.bloodGroup;
   const gender = currentUser?.gender || "Male";
   const nationality = currentUser?.nationality || "Bangladeshi";
@@ -212,7 +295,7 @@ export default function ProfilePage() {
 
               <p className="text-xs md:text-sm text-fg-muted font-medium">
                 {isTeacher
-                  ? `${currentUser?.teacher_qualifications?.designation || CANONICAL_FACULTY.designation} · ${departmentName}`
+                  ? `${facultyIdentity.designation} · ${departmentName}`
                   : isAdmin
                   ? `${departmentName} Administration`
                   : programName}
@@ -225,7 +308,7 @@ export default function ProfilePage() {
                       Code: <span className="font-mono">{facultyCode}</span>
                     </span>
                     <span>·</span>
-                    <span>{CANONICAL_FACULTY.office}</span>
+                    <span>{facultyIdentity.office}</span>
                     <span>·</span>
                     <span>{ACTIVE_TERM}</span>
                   </>
@@ -443,24 +526,26 @@ export default function ProfilePage() {
               <>
                 <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                   <span className="text-fg-muted font-medium">Office</span>
-                  <span className="font-semibold text-fg">{CANONICAL_FACULTY.office}</span>
+                  <span className="font-semibold text-fg">{facultyIdentity.office}</span>
                 </div>
                 <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                   <span className="text-fg-muted font-medium">Office Hours</span>
-                  <span className="font-semibold text-fg tabular-nums">{CANONICAL_FACULTY.officeHours}</span>
+                  <span className="font-semibold text-fg tabular-nums">{facultyIdentity.officeHours}</span>
                 </div>
               </>
             ) : (
               <>
-                <div className="flex justify-between items-center gap-3 flex-wrap py-3">
-                  <span className="text-fg-muted font-medium">CGPA &amp; Class Rank</span>
-                  <span className="font-semibold text-fg font-sans tabular-nums">
-                    CGPA {CANONICAL_STUDENT.cgpa.toFixed(2)} · Rank #{CANONICAL_STUDENT.rank}
-                  </span>
-                </div>
+                {studentIdentity.cgpa !== null && (
+                  <div className="flex justify-between items-center gap-3 flex-wrap py-3">
+                    <span className="text-fg-muted font-medium">CGPA &amp; Class Rank</span>
+                    <span className="font-semibold text-fg font-sans tabular-nums">
+                      CGPA {studentIdentity.cgpa.toFixed(2)} · Rank #{studentIdentity.rank}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                   <span className="text-fg-muted font-medium">Faculty Advisor</span>
-                  <span className="font-semibold text-fg">{CANONICAL_FACULTY.name}</span>
+                  <span className="font-semibold text-fg">{studentIdentity.advisorName}</span>
                 </div>
               </>
             )}
@@ -591,27 +676,36 @@ export default function ProfilePage() {
             <Award className="w-4 h-4 text-brand" />
             <h2 className="font-semibold text-base text-fg">Campus Affiliations</h2>
           </div>
-          <div className="space-y-3 pt-1">
-            <div className="p-3.5 rounded-xl bg-canvas border border-line flex items-center gap-3.5">
-              <div className="w-9 h-9 rounded-lg bg-success-light text-success flex items-center justify-center font-semibold shrink-0">
-                ★
+          {isDemoMode ? (
+            <div className="space-y-3 pt-1">
+              <div className="p-3.5 rounded-xl bg-canvas border border-line flex items-center gap-3.5">
+                <div className="w-9 h-9 rounded-lg bg-success-light text-success flex items-center justify-center font-semibold shrink-0">
+                  ★
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="font-semibold text-xs text-fg">UniCampus Robotics Club</h3>
+                  <p className="text-xs text-fg-muted">General Member · Joined 2nd Semester</p>
+                </div>
               </div>
-              <div className="flex-1 min-w-0">
-                <h3 className="font-semibold text-xs text-fg">UniCampus Robotics Club</h3>
-                <p className="text-xs text-fg-muted">General Member · Joined 2nd Semester</p>
-              </div>
-            </div>
 
-            <div className="p-3.5 rounded-xl bg-canvas border border-line flex items-center gap-3.5">
-              <div className="w-9 h-9 rounded-lg bg-brand/10 text-brand flex items-center justify-center font-bold shrink-0">
-                #
-              </div>
-              <div className="flex-1 min-w-0">
-                <h3 className="font-semibold text-xs text-fg">Competitive Programming Wing</h3>
-                <p className="text-xs text-fg-muted">Lead Coordinator · CSE Association</p>
+              <div className="p-3.5 rounded-xl bg-canvas border border-line flex items-center gap-3.5">
+                <div className="w-9 h-9 rounded-lg bg-brand/10 text-brand flex items-center justify-center font-bold shrink-0">
+                  #
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="font-semibold text-xs text-fg">Competitive Programming Wing</h3>
+                  <p className="text-xs text-fg-muted">Lead Coordinator · CSE Association</p>
+                </div>
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="py-6 text-center space-y-1">
+              <p className="text-xs font-medium text-fg">No campus affiliations yet</p>
+              <p className="text-xs text-fg-muted">
+                Club memberships and student society roles will appear here once assigned.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Previous Board Examinations (JSC / SSC / HSC) — populated from registration dossier */}
@@ -692,11 +786,11 @@ export default function ProfilePage() {
             academicId={isTeacher ? facultyCode : studentId}
             fullName={displayName}
             departmentName={departmentName}
-            departmentCode={CANONICAL_STUDENT.departmentCode}
+            departmentCode={departmentCode}
             photoUrl={!isTeacher && !isAdmin ? profileData.avatarUrl : null}
             section="Section A"
             semesterName={semesterLabel}
-            designation={isTeacher ? currentUser?.teacher_qualifications?.designation || CANONICAL_FACULTY.designation : undefined}
+            designation={isTeacher ? facultyIdentity.designation : undefined}
             bloodGroup={bloodGroup}
             phone={phone}
             emergencyPhone={emergencyPhone}
@@ -711,7 +805,8 @@ export default function ProfilePage() {
         studentName={displayName}
         studentId={studentId}
         departmentName={departmentName}
-        semesterName={currentUser?.semester_name || CANONICAL_STUDENT.semester}
+        semesterName={semesterLabel}
+        batch={academicYearLabel}
         photoUrl={profileData.avatarUrl}
         academicHold={Boolean(currentUser?.academic_hold)}
         financialHold={Boolean(currentUser?.financial_hold)}

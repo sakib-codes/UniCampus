@@ -1,6 +1,6 @@
-import type { Profile } from "@/types/admin";
+import type { Department, Profile } from "@/types/admin";
 
-export type DeptKey = "it" | "cse" | "eee" | "bba" | "pharm" | "eng";
+export type DeptKey = string;
 export type RoleTab = "all" | "student" | "teacher" | "admin";
 
 export interface UserRecord {
@@ -31,7 +31,7 @@ export interface UserRecord {
 }
 
 export const DEPT_META: Record<
-  DeptKey,
+  string,
   { id: string; shortLabel: string; fullName: string }
 > = {
   cse: {
@@ -66,13 +66,70 @@ export const DEPT_META: Record<
   },
 };
 
-export function resolveDeptKey(profile: Profile): DeptKey {
+export function resolveDeptKey(profile: Profile, departments?: Department[]): DeptKey {
+  if (departments && departments.length > 0) {
+    const matched = departments.find(
+      (d) =>
+        d.id === profile.department_id ||
+        (profile.department_name &&
+          d.name.toLowerCase() === profile.department_name.toLowerCase()) ||
+        (profile.department_id &&
+          d.code.toLowerCase() === profile.department_id.replace(/^dept-/i, "").toLowerCase())
+    );
+    if (matched) return matched.code.toLowerCase();
+  }
   if (profile.department_id === "dept-cse") return "cse";
   if (profile.department_id === "dept-eee") return "eee";
   if (profile.department_id === "dept-bba") return "bba";
   if (profile.department_id === "dept-pharm") return "pharm";
   if (profile.department_id === "dept-eng") return "eng";
+  const nameLower = (profile.department_name || "").toLowerCase();
+  if (nameLower.includes("computer")) return "cse";
+  if (nameLower.includes("electrical")) return "eee";
+  if (nameLower.includes("business")) return "bba";
+  if (nameLower.includes("pharm")) return "pharm";
+  if (nameLower.includes("english")) return "eng";
   return "it";
+}
+
+export function resolveDepartmentRecord(
+  deptKey: string,
+  departments: Department[]
+): { id: string; code: string; fullName: string } {
+  const keyLower = deptKey.toLowerCase();
+  if (keyLower === "it" || keyLower === "all") {
+    return {
+      id: "all",
+      code: "IT",
+      fullName: "Central University Administration",
+    };
+  }
+  const liveMatch = departments.find(
+    (d) =>
+      d.code.toLowerCase() === keyLower ||
+      d.id.toLowerCase() === keyLower ||
+      `dept-${d.code.toLowerCase()}` === keyLower
+  );
+  if (liveMatch) {
+    return {
+      id: liveMatch.id,
+      code: liveMatch.code,
+      fullName: liveMatch.name,
+    };
+  }
+  const fallback = DEPT_META[keyLower];
+  if (fallback) {
+    return {
+      id: fallback.id,
+      code: keyLower.toUpperCase(),
+      fullName: fallback.fullName,
+    };
+  }
+  return {
+    id: `dept-${keyLower}`,
+    code: keyLower.toUpperCase(),
+    fullName: deptKey.toUpperCase(),
+  };
 }
 
 export function getInitials(name: string): string {
@@ -103,8 +160,12 @@ function formatProfileDate(iso?: string | null): string {
   });
 }
 
-export function mapProfileToUserRecord(profile: Profile, index: number): UserRecord {
-  const deptKey = resolveDeptKey(profile);
+export function mapProfileToUserRecord(
+  profile: Profile,
+  index: number,
+  departments?: Department[]
+): UserRecord {
+  const deptKey = resolveDeptKey(profile, departments);
   const shortCode = profile.id.replace(/-/g, "").slice(0, 4).toUpperCase();
   const fallbackId =
     profile.role === "admin"
@@ -150,7 +211,10 @@ export function mapProfileToUserRecord(profile: Profile, index: number): UserRec
         ? "Teacher"
         : "Student",
     department:
-      profile.department_name || DEPT_META[deptKey].fullName,
+      profile.department_name ||
+      departments?.find((d) => d.code.toLowerCase() === deptKey || d.id === profile.department_id)?.name ||
+      DEPT_META[deptKey]?.fullName ||
+      "Academic Department",
     deptKey,
     departmentId: profile.department_id,
     semesterId: profile.semester_id,

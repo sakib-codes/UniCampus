@@ -11,6 +11,7 @@ import {
   Share2,
   ShieldCheck,
 } from "lucide-react";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import { buildCircularTextExport, type NoticeItem } from "./noticeData";
 
 interface NoticeCircularCanvasProps {
@@ -27,6 +28,7 @@ export const NoticeCircularCanvas = React.memo(function NoticeCircularCanvas({
   onBackToList,
 }: NoticeCircularCanvasProps) {
   const [copied, setCopied] = useState(false);
+  const branding = useInstitutionBranding();
 
   const handlePrint = () => {
     window.print();
@@ -145,8 +147,17 @@ export const NoticeCircularCanvas = React.memo(function NoticeCircularCanvas({
           {/* Institutional Header */}
           <div>
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand flex items-center justify-center shrink-0">
-                <GraduationCap className="w-5 h-5" />
+              <div className="w-9 h-9 rounded-xl bg-brand-soft text-brand flex items-center justify-center shrink-0 overflow-hidden border border-brand/20">
+                {branding.logoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={branding.logoUrl}
+                    alt={branding.name}
+                    className="w-full h-full object-contain p-1"
+                  />
+                ) : (
+                  <GraduationCap className="w-5 h-5" />
+                )}
               </div>
               <div className="flex items-center gap-2 flex-wrap text-xs">
                 <span className="font-semibold uppercase tracking-wider text-fg-muted">
@@ -154,7 +165,7 @@ export const NoticeCircularCanvas = React.memo(function NoticeCircularCanvas({
                 </span>
                 <span className="text-fg-subtle">•</span>
                 <span className="font-medium text-fg-subtle">
-                  UniCampus Official Circular
+                  {branding.name} Official Circular
                 </span>
               </div>
             </div>
@@ -267,10 +278,10 @@ export const NoticeCircularCanvas = React.memo(function NoticeCircularCanvas({
               </div>
               <div>
                 <p className="text-xs font-semibold text-success">
-                  Verified Official Circular
+                  Verified Official Circular · {branding.shortName}
                 </p>
                 <p className="text-xs text-fg-muted mt-0.5">
-                  {activeNotice.department}
+                  {branding.name} · {activeNotice.department}
                 </p>
                 <p className="text-xs font-mono text-fg-subtle mt-0.5">
                   Ref: {activeNotice.refNo}

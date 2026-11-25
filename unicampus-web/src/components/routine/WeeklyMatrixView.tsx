@@ -1,7 +1,8 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { LayoutGrid, Coffee } from "lucide-react";
+import type { ClassRoutine } from "@/types/admin";
 import {
   DAYS_LIST,
   WEEKLY_TIME_GRID_SLOTS,
@@ -10,7 +11,19 @@ import {
 
 export interface WeeklyMatrixViewProps {
   selectedDay?: string;
+  routines?: ClassRoutine[];
+  departmentLabel?: string;
+  semesterLabel?: string;
 }
+
+const DAY_INDEX_TO_KEY: Record<number, "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | undefined> = {
+  1: "mon",
+  2: "tue",
+  3: "wed",
+  4: "thu",
+  5: "fri",
+  6: "sat",
+};
 
 const MatrixSlotCell = memo(function MatrixSlotCell({ val }: { val: string }) {
   const isLab = val.includes("(Lab)");
@@ -94,7 +107,43 @@ const MatrixTableRow = memo(function MatrixTableRow({
 
 export const WeeklyMatrixView = memo(function WeeklyMatrixView({
   selectedDay,
+  routines,
+  departmentLabel = "CSE",
+  semesterLabel = "6th Semester",
 }: WeeklyMatrixViewProps) {
+  const rows = useMemo<WeeklyMatrixRow[]>(() => {
+    if (routines === undefined) {
+      return WEEKLY_TIME_GRID_SLOTS;
+    }
+    if (routines.length === 0) {
+      return [];
+    }
+
+    const byTime = new Map<string, WeeklyMatrixRow>();
+    for (const r of routines) {
+      const timeKey = `${r.start_time} – ${r.end_time}`;
+      const existing = byTime.get(timeKey) || {
+        time: timeKey,
+        mon: "-",
+        tue: "-",
+        wed: "-",
+        thu: "-",
+        fri: "-",
+        sat: "-",
+      };
+      const dayKey = DAY_INDEX_TO_KEY[r.day_of_week];
+      if (dayKey) {
+        const isLab =
+          r.room.toLowerCase().includes("lab") ||
+          r.subject_code.toLowerCase().includes("lab");
+        existing[dayKey] = `${r.subject_code}${isLab ? " (Lab)" : ""}`;
+      }
+      byTime.set(timeKey, existing);
+    }
+
+    return Array.from(byTime.values()).sort((a, b) => a.time.localeCompare(b.time));
+  }, [routines]);
+
   return (
     <div className="w-full">
       <div className="w-full bg-surface border border-line rounded-2xl p-4 sm:p-5 overflow-hidden">
@@ -105,10 +154,10 @@ export const WeeklyMatrixView = memo(function WeeklyMatrixView({
             </div>
             <div>
               <h2 className="font-sans font-semibold text-base text-fg">
-                3rd Year · 6th Semester Master Timetable Grid
+                {semesterLabel} Master Timetable Grid
               </h2>
               <p className="text-xs text-fg-muted">
-                Full weekly department layout • CSE Section A
+                Full weekly department layout • {departmentLabel}
               </p>
             </div>
           </div>
@@ -125,32 +174,38 @@ export const WeeklyMatrixView = memo(function WeeklyMatrixView({
         </div>
 
         {/* Timetable Matrix Table */}
-        <div className="w-full overflow-x-auto">
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr className="border-b border-line bg-surface-2">
-                <th className="py-3 px-3 font-sans text-xs font-semibold text-fg w-36 whitespace-nowrap">
-                  Time Slot
-                </th>
-                {DAYS_LIST.map((day) => (
-                  <th
-                    key={day}
-                    className={`py-3 px-3 font-sans text-xs font-semibold whitespace-nowrap ${
-                      day === selectedDay ? "text-brand bg-brand-soft/60" : "text-fg"
-                    }`}
-                  >
-                    {day}
+        {rows.length === 0 ? (
+          <div className="py-10 text-center text-xs text-fg-muted">
+            No weekly routine slots have been published for {departmentLabel} ({semesterLabel}) yet.
+          </div>
+        ) : (
+          <div className="w-full overflow-x-auto">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="border-b border-line bg-surface-2">
+                  <th className="py-3 px-3 font-sans text-xs font-semibold text-fg w-36 whitespace-nowrap">
+                    Time Slot
                   </th>
+                  {DAYS_LIST.map((day) => (
+                    <th
+                      key={day}
+                      className={`py-3 px-3 font-sans text-xs font-semibold whitespace-nowrap ${
+                        day === selectedDay ? "text-brand bg-brand-soft/60" : "text-fg"
+                      }`}
+                    >
+                      {day}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line text-xs">
+                {rows.map((row) => (
+                  <MatrixTableRow key={row.time} row={row} />
                 ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line text-xs">
-              {WEEKLY_TIME_GRID_SLOTS.map((row) => (
-                <MatrixTableRow key={row.time} row={row} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

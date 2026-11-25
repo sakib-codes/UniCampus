@@ -11,6 +11,8 @@ export interface SessionConfigBarProps {
   sessionTopic: string;
   isRotating: boolean;
   onToggleRotate: () => void;
+  courseOptions?: { code: string; title: string }[];
+  onSelectCourse?: (code: string) => void;
 }
 
 export const SessionConfigBar = memo(function SessionConfigBar({
@@ -21,13 +23,29 @@ export const SessionConfigBar = memo(function SessionConfigBar({
   sessionTopic,
   isRotating,
   onToggleRotate,
+  courseOptions = [],
+  onSelectCourse,
 }: SessionConfigBarProps) {
+  const canCycleCourse = courseOptions.length > 1 && Boolean(onSelectCourse);
+  const handleCycleCourse = () => {
+    if (!canCycleCourse || !onSelectCourse) return;
+    const idx = courseOptions.findIndex((c) => c.code === selectedCourse);
+    const next = courseOptions[(idx + 1) % courseOptions.length];
+    if (next) onSelectCourse(next.code);
+  };
+
   return (
     <section className="bg-surface rounded-2xl p-5 border border-line flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 shadow-xs">
       {/* Interactive Selector Dropdowns/Inputs */}
       <div className="flex items-center gap-3 flex-wrap flex-1 min-w-0">
         {/* Course Selector */}
-        <div className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-surface-2 border border-line shadow-xs">
+        <div
+          onClick={canCycleCourse ? handleCycleCourse : undefined}
+          title={canCycleCourse ? "Click to switch assigned course" : undefined}
+          className={`flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-surface-2 border border-line shadow-xs ${
+            canCycleCourse ? "cursor-pointer hover:border-brand/50 transition-colors" : ""
+          }`}
+        >
           <BookOpen className="w-4 h-4 text-fg-muted shrink-0" aria-hidden="true" />
           <div className="text-left">
             <span className="text-xs font-semibold text-fg-muted leading-none block">

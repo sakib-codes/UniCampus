@@ -18,7 +18,18 @@ export function SalarySlipModal({
   onClose,
   onShowToast,
 }: SalarySlipModalProps) {
-  if (!wage) return null;
+  if (!wage) {
+    return (
+      <Modal
+        open={false}
+        onClose={onClose}
+        size="lg"
+        title="Official Salary Slip"
+      >
+        {null}
+      </Modal>
+    );
+  }
 
   const isDisbursed = wage.status === "Disbursed";
   const formattedDisbursedAt = wage.disbursed_at

@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Profile, UserRoleType, AdminRoleLevel } from '@/types/admin';
 import { INITIAL_PROFILES } from '@/lib/mockData';
 import { adminService } from '@/lib/services/adminService';
+import { notifySystem } from '@/lib/systemNotifications';
 import { supabaseSyncBridge } from '@/lib/supabase/syncBridge';
 
 interface AdminAuthContextType {
@@ -34,12 +35,17 @@ interface AdminAuthContextType {
   loginAsAdmin: () => void;
   loginAsDeptAdmin: (deptId: string) => void;
   loginWithSupabaseProfile: (profile: Profile) => void;
+  isPreviewing: boolean;
+  previewProfile: Profile | null;
+  startPreviewAs: (profile: Profile) => void;
+  exitPreview: () => void;
   logout: () => void;
 }
 
 const AdminAuthContext = createContext<AdminAuthContextType | undefined>(undefined);
 
 const AUTH_STORAGE_KEY = 'unicampus_auth_current_user';
+const PREVIEW_STORAGE_KEY = 'unicampus_role_preview_profile';
 const SCOPE_STORAGE_KEY = 'unicampus_admin_scope_dept';
 const AUTH_SCHEMA_VERSION_KEY = 'unicampus_auth_schema_version';
 const AUTH_SCHEMA_VERSION = 'v3-live';
@@ -92,9 +98,11 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   const [activeScopeDeptId, setActiveScopeDeptIdState] = useState<string>('all');
   
   // Start clean with no fake dummy user when live Supabase is connected
-  const [currentUser, setCurrentUser] = useState<Profile | null>(() =>
+  const [baseUser, setCurrentUser] = useState<Profile | null>(() =>
     supabaseSyncBridge.isLive() ? null : findStudentProfile()
   );
+  const [previewProfile, setPreviewProfile] = useState<Profile | null>(null);
+  const currentUser = previewProfile ?? baseUser;
 
   const isDemoMode = !supabaseSyncBridge.isLive();
 
@@ -110,6 +118,14 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
       if (storedScope) {
         setActiveScopeDeptIdState(storedScope);
       }
+      try {
+        const storedPreview = sessionStorage.getItem(PREVIEW_STORAGE_KEY);
+        if (storedPreview) {
+          setPreviewProfile(JSON.parse(storedPreview) as Profile);
+        }
+      } catch {
+        // ignore sessionStorage parse errors
+      }
 
       // Live Supabase mode: NEVER trust raw localStorage role JSON before verifying session
       if (supabaseSyncBridge.isLive()) {
@@ -122,6 +138,8 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
               setHasExplicitSession(true);
               localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(liveProfile));
               syncSessionCookies(liveProfile);
+              void adminService.hydrateFromSupabase();
+              adminService.subscribeRealtime();
             } else {
               localStorage.removeItem(AUTH_STORAGE_KEY);
               syncSessionCookies(null);
@@ -293,11 +311,61 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     } else if (profile.role === 'admin') {
       setActiveScopeDeptId('all');
     }
+    void adminService.hydrateFromSupabase(true);
+    adminService.subscribeRealtime();
+  };
+
+  const startPreviewAs = (profile: Profile) => {
+    setPreviewProfile(profile);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(profile));
+      } catch {
+        // ignore
+      }
+    }
+    notifySystem({
+      title: 'Role Preview Active',
+      message: `Viewing portal as ${profile.full_name} (${profile.role}). Click Exit Preview anytime to return to Admin.`,
+      tone: 'neutral',
+      durationMs: 4200,
+    });
+  };
+
+  const exitPreview = () => {
+    setPreviewProfile(null);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.removeItem(PREVIEW_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    notifySystem({
+      title: 'Returned to Admin Console',
+      message: 'Role preview ended. Your administrator session is active.',
+      tone: 'success',
+      durationMs: 3200,
+    });
   };
 
   const logout = () => {
+    setPreviewProfile(null);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.removeItem(PREVIEW_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
     saveUser(null);
     void supabaseSyncBridge.signOut();
+    notifySystem({
+      title: 'Signed out',
+      message: 'Your portal session has been closed securely.',
+      tone: 'neutral',
+      durationMs: 3200,
+    });
   };
 
   const isAdmin = currentUser?.role === 'admin';
@@ -355,6 +423,10 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
         loginAsAdmin,
         loginAsDeptAdmin,
         loginWithSupabaseProfile,
+        isPreviewing: Boolean(previewProfile),
+        previewProfile,
+        startPreviewAs,
+        exitPreview,
         logout,
       }}
     >

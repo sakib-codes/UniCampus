@@ -17,6 +17,11 @@ interface AdvisingSlipModalProps {
   selectedItems: SelectedRegistrationItem[];
   offerings: AdvisingCourse[];
   status: "draft" | "submitted" | "approved";
+  studentName?: string;
+  studentId?: string;
+  departmentCode?: string;
+  batch?: string;
+  advisorName?: string;
 }
 
 export function AdvisingSlipModal({
@@ -25,6 +30,11 @@ export function AdvisingSlipModal({
   selectedItems,
   offerings,
   status,
+  studentName = CANONICAL_STUDENT.name,
+  studentId = CANONICAL_STUDENT.studentId,
+  departmentCode = CANONICAL_STUDENT.departmentCode,
+  batch = CANONICAL_STUDENT.batch,
+  advisorName = CANONICAL_FACULTY.name,
 }: AdvisingSlipModalProps) {
   const items = selectedItems.map((item) => {
     const course = offerings.find((c) => c.code === item.courseCode);
@@ -97,19 +107,19 @@ export function AdvisingSlipModal({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-canvas border border-line text-xs">
             <div>
               <span className="text-fg-muted block text-[11px]">Scholar Name</span>
-              <strong className="text-fg">{CANONICAL_STUDENT.name}</strong>
+              <strong className="text-fg">{studentName}</strong>
             </div>
             <div>
               <span className="text-fg-muted block text-[11px]">Student ID</span>
-              <strong className="font-mono text-fg">{CANONICAL_STUDENT.studentId}</strong>
+              <strong className="font-mono text-fg">{studentId}</strong>
             </div>
             <div>
               <span className="text-fg-muted block text-[11px]">Department / Batch</span>
-              <strong className="text-fg">CSE • {CANONICAL_STUDENT.batch}</strong>
+              <strong className="text-fg">{departmentCode} • {batch}</strong>
             </div>
             <div>
               <span className="text-fg-muted block text-[11px]">Faculty Advisor</span>
-              <strong className="text-fg">{CANONICAL_FACULTY.name}</strong>
+              <strong className="text-fg">{advisorName}</strong>
             </div>
           </div>
 
@@ -160,12 +170,12 @@ export function AdvisingSlipModal({
           {/* Signatures Row */}
           <div className="pt-8 flex items-end justify-between text-xs text-fg-muted">
             <div className="text-center w-48 border-t border-line pt-2">
-              <p className="font-semibold text-fg">{CANONICAL_STUDENT.name}</p>
+              <p className="font-semibold text-fg">{studentName}</p>
               <p className="text-[11px]">Student Signature</p>
             </div>
 
             <div className="text-center w-48 border-t border-line pt-2">
-              <p className="font-semibold text-fg">{CANONICAL_FACULTY.name}</p>
+              <p className="font-semibold text-fg">{advisorName}</p>
               <p className="text-[11px]">Faculty Advisor Approval</p>
             </div>
           </div>

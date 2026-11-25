@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Award,
@@ -23,7 +23,10 @@ import {
   MapPin,
   Phone,
 } from "lucide-react";
-import { ACTIVE_TERM, CANONICAL_FACULTY } from "@/lib/canonicalCampus";
+import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
@@ -124,46 +127,113 @@ const INITIAL_OFFICE_SLOTS = [
 ];
 
 export default function TeacherProfilePage() {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   const isRegisteredTeacher = currentUser?.role === "teacher";
   const qual = currentUser?.teacher_qualifications;
+  const departments = useMemo(() => adminService.getDepartments(), []);
+  const faculty = useMemo(
+    () =>
+      resolveFacultyIdentity(
+        currentUser,
+        isDemoMode,
+        departments,
+        adminService.getSubjects()
+      ),
+    [currentUser, isDemoMode, departments]
+  );
 
-  const facultyName = isRegisteredTeacher && currentUser?.full_name
-    ? currentUser.full_name
-    : CANONICAL_FACULTY.name;
-  const facultyEmail = isRegisteredTeacher && currentUser?.email
-    ? currentUser.email
-    : CANONICAL_FACULTY.email;
-  const facultyCode = isRegisteredTeacher && currentUser?.teacher_code
-    ? currentUser.teacher_code
-    : CANONICAL_FACULTY.facultyCode;
-  const facultyDepartment = isRegisteredTeacher && currentUser?.department_name
-    ? currentUser.department_name
-    : CANONICAL_FACULTY.departmentName;
-  const facultyDesignation = qual?.designation || CANONICAL_FACULTY.designation;
+  const facultyName = faculty.name;
+  const facultyEmail = faculty.email;
+  const facultyCode = faculty.facultyCode;
+  const facultyDepartment = faculty.departmentName;
+  const facultyDesignation = faculty.designation;
 
   const [availability, setAvailability] = useState<AvailabilityStatus>("In Office");
-  const [bio, setBio] = useState(
-    "Associate Professor in the Department of Computer Science & Engineering specializing in combinatorial optimization, network flow algorithms, and fault-tolerant distributed systems. Lead coordinator for the Undergraduate Algorithms & Competitive Programming Lab."
+  const [bio, setBio] = useState(() =>
+    isDemoMode
+      ? "Associate Professor in the Department of Computer Science & Engineering specializing in combinatorial optimization, network flow algorithms, and fault-tolerant distributed systems. Lead coordinator for the Undergraduate Algorithms & Competitive Programming Lab."
+      : qual?.specialization
+      ? `Faculty member in ${facultyDepartment} specializing in ${qual.specialization}.`
+      : `Faculty member in ${facultyDepartment}.`
   );
   const [researchInterests, setResearchInterests] = useState<string[]>(() =>
     qual?.specialization
       ? qual.specialization.split(",").map((s) => s.trim()).filter(Boolean)
-      : [
+      : isDemoMode
+      ? [
           "Algorithm Design",
           "Network Flow",
           "Distributed Systems",
           "Graph Theory",
           "Cloud Consensus",
         ]
+      : []
   );
-  const [phone, setPhone] = useState<string>(
-    (isRegisteredTeacher && currentUser?.phone) || CANONICAL_FACULTY.phone
+  const [phone, setPhone] = useState<string>(faculty.phone);
+  const [officeRoom, setOfficeRoom] = useState<string>(faculty.office);
+  const [officeHoursText, setOfficeHoursText] = useState<string>(faculty.officeHours);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  const teacherStorageKey = useMemo(
+    () => `unicampus:teacher-profile:${currentUser?.id || "default"}`,
+    [currentUser?.id]
   );
-  const [officeRoom, setOfficeRoom] = useState<string>(CANONICAL_FACULTY.office);
-  const [officeHoursText, setOfficeHoursText] = useState<string>(
-    CANONICAL_FACULTY.officeHours
-  );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(teacherStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          availability?: AvailabilityStatus;
+          bio?: string;
+          researchInterests?: string[];
+          phone?: string;
+          officeRoom?: string;
+          officeHoursText?: string;
+          avatarUrl?: string | null;
+        };
+        queueMicrotask(() => {
+          if (parsed.availability) setAvailability(parsed.availability);
+          if (parsed.bio) setBio(parsed.bio);
+          if (Array.isArray(parsed.researchInterests)) setResearchInterests(parsed.researchInterests);
+          if (parsed.phone) setPhone(parsed.phone);
+          if (parsed.officeRoom) setOfficeRoom(parsed.officeRoom);
+          if (parsed.officeHoursText) setOfficeHoursText(parsed.officeHoursText);
+          if (parsed.avatarUrl !== undefined) setAvatarUrl(parsed.avatarUrl);
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [teacherStorageKey]);
+
+  const persistTeacherState = (next: {
+    availability: AvailabilityStatus;
+    bio: string;
+    researchInterests: string[];
+    phone: string;
+    officeRoom: string;
+    officeHoursText: string;
+    avatarUrl: string | null;
+  }) => {
+    try {
+      localStorage.setItem(teacherStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    if (currentUser?.id && supabaseSyncBridge.isLive()) {
+      void supabaseSyncBridge.updateExtendedProfile(currentUser.id, {
+        phone: next.phone || null,
+        bio: next.bio || null,
+        availability_status: next.availability,
+        office_room: next.officeRoom || null,
+        office_hours: next.officeHoursText || null,
+        avatar_url:
+          next.avatarUrl && !next.avatarUrl.startsWith("data:") ? next.avatarUrl : null,
+      });
+    }
+  };
 
   // Copy feedback state
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -208,24 +278,80 @@ export default function TeacherProfilePage() {
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    setBio(draftBio.trim() || bio);
+    const nextBio = draftBio.trim() || bio;
     const parsedInterests = draftInterests
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    if (parsedInterests.length > 0) {
-      setResearchInterests(parsedInterests);
-    }
-    setPhone(draftPhone.trim() || phone);
-    setOfficeRoom(draftOffice.trim() || officeRoom);
-    setOfficeHoursText(draftHours.trim() || officeHoursText);
+    const nextInterests = parsedInterests.length > 0 ? parsedInterests : researchInterests;
+    const nextPhone = draftPhone.trim() || phone;
+    const nextOffice = draftOffice.trim() || officeRoom;
+    const nextHours = draftHours.trim() || officeHoursText;
+
+    setBio(nextBio);
+    setResearchInterests(nextInterests);
+    setPhone(nextPhone);
+    setOfficeRoom(nextOffice);
+    setOfficeHoursText(nextHours);
     setEditOpen(false);
-    setToast({ open: true, message: "Faculty profile updated successfully." });
+    persistTeacherState({
+      availability,
+      bio: nextBio,
+      researchInterests: nextInterests,
+      phone: nextPhone,
+      officeRoom: nextOffice,
+      officeHoursText: nextHours,
+      avatarUrl,
+    });
+    setToast({
+      open: true,
+      message: supabaseSyncBridge.isLive()
+        ? "Faculty profile synced to Supabase."
+        : "Faculty profile updated successfully.",
+    });
   };
 
   const handleAvailabilityChange = (nextStatus: AvailabilityStatus) => {
     setAvailability(nextStatus);
+    persistTeacherState({
+      availability: nextStatus,
+      bio,
+      researchInterests,
+      phone,
+      officeRoom,
+      officeHoursText,
+      avatarUrl,
+    });
     setToast({ open: true, message: `Live status updated to "${nextStatus}".` });
+  };
+
+  const handleAvatarUpload = async (file: File) => {
+    if (!file.type.startsWith("image/") || file.size > 5 * 1024 * 1024) {
+      setToast({ open: true, message: "Please select an image under 5 MB." });
+      return;
+    }
+    let nextUrl: string | null = null;
+    if (currentUser?.id && supabaseSyncBridge.isLive()) {
+      nextUrl = await supabaseSyncBridge.uploadAvatarFile(file, currentUser.id);
+    }
+    if (!nextUrl) {
+      nextUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.readAsDataURL(file);
+      });
+    }
+    setAvatarUrl(nextUrl);
+    persistTeacherState({
+      availability,
+      bio,
+      researchInterests,
+      phone,
+      officeRoom,
+      officeHoursText,
+      avatarUrl: nextUrl,
+    });
+    setToast({ open: true, message: "Faculty profile photo updated." });
   };
 
   const inputClass =
@@ -270,20 +396,26 @@ export default function TeacherProfilePage() {
           <div className="flex flex-col items-center text-center">
             <div className="relative">
               <Avatar
+                src={avatarUrl}
                 name={facultyName}
                 alt={facultyName}
                 size="2xl"
                 className="bg-brand-soft text-brand border-brand/20"
               />
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/png, image/jpeg, image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleAvatarUpload(file);
+                }}
+              />
               <button
                 type="button"
                 aria-label="Change profile photo"
-                onClick={() =>
-                  setToast({
-                    open: true,
-                    message: "Photo upload dialog is managed via Institutional ID Portal.",
-                  })
-                }
+                onClick={() => avatarInputRef.current?.click()}
                 className="absolute bottom-0 right-0 w-9 h-9 rounded-full bg-surface border border-line text-fg-muted hover:text-fg hover:bg-surface-2 flex items-center justify-center shadow-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <Camera className="w-4 h-4" />
@@ -868,7 +1000,7 @@ export default function TeacherProfilePage() {
             academicId={facultyCode}
             fullName={facultyName}
             departmentName={facultyDepartment}
-            departmentCode={CANONICAL_FACULTY.departmentCode}
+            departmentCode={faculty.departmentCode}
             designation={facultyDesignation}
             bloodGroup={currentUser?.blood_group || "A+"}
             phone={phone}

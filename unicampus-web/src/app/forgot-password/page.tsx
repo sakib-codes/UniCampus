@@ -1,47 +1,162 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   Mail,
   ShieldCheck,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { Button, buttonVariants } from "@/components/ui/Button";
+import { Collapse } from "@/components/ui/Collapse";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 
 export default function ForgotPasswordPage() {
+  const isLive = supabaseSyncBridge.isLive();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [email, setEmail] = useState("");
   const [otp, setOtp] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [infoMsg, setInfoMsg] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleRequestCode = (e: React.FormEvent) => {
+  const [isTempForced, setIsTempForced] = useState(false);
+
+  // Detect Supabase PASSWORD_RECOVERY redirect session or forced temporary-password login
+  useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const { data: sub } = client.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") {
+        if (session?.user?.email) setEmail(session.user.email);
+        setStep(3);
+      }
+    });
+
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const hash = window.location.hash || "";
+      const isTemp = params.get("temp") === "1";
+      if (params.get("recovery") === "1" || isTemp || hash.includes("type=recovery")) {
+        void client.auth.getSession().then(({ data }) => {
+          if (data.session?.user?.email) {
+            setEmail(data.session.user.email);
+            if (isTemp) setIsTempForced(true);
+            setStep(3);
+          }
+        });
+      }
+    }
+
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
+  const handleRequestCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
-    if (!email.trim() || !email.includes("@")) {
+    setInfoMsg("");
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!trimmedEmail || !trimmedEmail.includes("@")) {
       setErrorMsg("Please enter a valid institutional email address.");
       return;
     }
-    setStep(2);
+
+    if (!isLive) {
+      setStep(2);
+      return;
+    }
+
+    const client = getSupabaseClient();
+    if (!client) {
+      setErrorMsg("Authentication service is currently unavailable.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const redirectTo =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/forgot-password?recovery=1`
+          : undefined;
+      const { error } = await client.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo,
+      });
+      if (error) {
+        setErrorMsg(error.message || "Unable to send recovery email. Please try again.");
+        return;
+      }
+      setInfoMsg(
+        "Check your inbox for the password reset link, or enter the 6-digit recovery token below."
+      );
+      setStep(2);
+    } catch {
+      setErrorMsg("Network error while requesting password recovery.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleVerifyOtp = (e: React.FormEvent) => {
+  const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
-    if (otp.trim().length < 6) {
+    const code = otp.trim();
+    if (code.length < 6) {
       setErrorMsg("Please enter the 6-digit verification code sent to your email.");
       return;
     }
-    setStep(3);
+
+    if (!isLive) {
+      if (code !== "482910") {
+        setErrorMsg("Invalid sandbox code. Use 482910 in local preview mode.");
+        return;
+      }
+      setStep(3);
+      return;
+    }
+
+    const client = getSupabaseClient();
+    if (!client) {
+      setErrorMsg("Authentication service is currently unavailable.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const { error } = await client.auth.verifyOtp({
+        email: email.trim().toLowerCase(),
+        token: code,
+        type: "recovery",
+      });
+      if (error) {
+        setErrorMsg(
+          error.message || "Invalid or expired recovery code. You can also click the email link directly."
+        );
+        return;
+      }
+      setStep(3);
+    } catch {
+      setErrorMsg("Failed to verify recovery code.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleResetPassword = (e: React.FormEvent) => {
+  const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
     if (newPassword.length < 6) {
@@ -52,7 +167,37 @@ export default function ForgotPasswordPage() {
       setErrorMsg("Passwords do not match.");
       return;
     }
-    setStep(4);
+
+    if (!isLive) {
+      setStep(4);
+      return;
+    }
+
+    const client = getSupabaseClient();
+    if (!client) {
+      setErrorMsg("Authentication service is currently unavailable.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const { error } = await client.auth.updateUser({
+        password: newPassword,
+        data: { must_change_password: false },
+      });
+      if (error) {
+        setErrorMsg(
+          error.message || "Recovery session expired. Please request a new reset email."
+        );
+        return;
+      }
+      await client.auth.signOut({ scope: "others" }).catch(() => {});
+      setStep(4);
+    } catch {
+      setErrorMsg("Failed to update password. Please try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -81,7 +226,7 @@ export default function ForgotPasswordPage() {
                   Password Reset Complete
                 </h1>
                 <p className="text-xs sm:text-sm text-fg-muted leading-relaxed">
-                  Your password for <strong className="text-fg">{email}</strong> has been updated. You can now sign in with your new credentials.
+                  Your password for <strong className="text-fg">{email || "your account"}</strong> has been updated. You can now sign in with your new credentials.
                 </p>
               </div>
               <Link
@@ -102,14 +247,18 @@ export default function ForgotPasswordPage() {
                   {step === 1
                     ? "Reset your password"
                     : step === 2
-                    ? "Verify recovery code"
+                    ? "Verify recovery email"
                     : "Choose a new password"}
                 </h1>
                 <p className="text-xs sm:text-sm text-fg-muted leading-relaxed">
                   {step === 1
-                    ? "Enter your registered UniCampus email address to receive a 6-digit recovery code."
+                    ? "Enter your registered UniCampus email address to receive a password recovery link and code."
                     : step === 2
-                    ? `We sent a 6-digit recovery code to ${email}. (Sandbox demo code: 482910)`
+                    ? isLive
+                      ? `We dispatched a recovery email to ${email}. Click the link in your inbox or enter the 6-digit token below.`
+                      : `Preview mode: enter sandbox code 482910 to continue recovery for ${email}.`
+                    : isTempForced
+                    ? "You signed in with an administrator-issued temporary password. Choose your own permanent password to continue."
                     : "Create a strong new password for your institutional portal account."}
                 </p>
               </div>
@@ -126,11 +275,23 @@ export default function ForgotPasswordPage() {
                 ))}
               </div>
 
-              {errorMsg && (
-                <div className="p-3 rounded-xl bg-danger-light border border-danger/25 text-danger text-xs font-semibold">
-                  {errorMsg}
+              <Collapse open={Boolean(infoMsg)} suppressStackMargin spacingClassName="pt-3">
+                <div className="p-3 rounded-xl bg-brand-soft/60 border border-brand/25 text-fg text-xs font-medium flex items-start gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-brand shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{infoMsg}</span>
                 </div>
-              )}
+              </Collapse>
+
+              <Collapse open={Boolean(errorMsg)} suppressStackMargin spacingClassName="pt-3">
+                <div
+                  role="alert"
+                  aria-live="polite"
+                  className="p-3 rounded-xl bg-danger-light border border-danger/25 text-danger text-xs font-medium flex items-start gap-2.5"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{errorMsg}</span>
+                </div>
+              </Collapse>
 
               {step === 1 && (
                 <form onSubmit={handleRequestCode} className="space-y-4">
@@ -146,7 +307,7 @@ export default function ForgotPasswordPage() {
                         required
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="sakib.cse@unicampus.edu"
+                        placeholder="your.email@unicampus.edu"
                         className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
                       />
                     </div>
@@ -156,9 +317,10 @@ export default function ForgotPasswordPage() {
                     variant="primary"
                     size="lg"
                     fullWidth
+                    disabled={isSubmitting}
                     rightIcon={<ArrowRight className="w-4 h-4" />}
                   >
-                    Send Recovery Code
+                    {isSubmitting ? "Sending Recovery Email..." : "Send Recovery Email"}
                   </Button>
                 </form>
               )}
@@ -167,7 +329,7 @@ export default function ForgotPasswordPage() {
                 <form onSubmit={handleVerifyOtp} className="space-y-4">
                   <div className="space-y-1.5">
                     <label htmlFor="reset-otp" className="text-xs font-semibold text-fg block">
-                      6-Digit Verification Code
+                      6-Digit Recovery Code
                     </label>
                     <input
                       id="reset-otp"
@@ -177,7 +339,7 @@ export default function ForgotPasswordPage() {
                       required
                       value={otp}
                       onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
-                      placeholder="482910"
+                      placeholder="000000"
                       className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-line text-center font-mono text-lg tracking-[0.35em] text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
                     />
                   </div>
@@ -186,7 +348,10 @@ export default function ForgotPasswordPage() {
                       type="button"
                       variant="secondary"
                       size="lg"
-                      onClick={() => setStep(1)}
+                      onClick={() => {
+                        setErrorMsg("");
+                        setStep(1);
+                      }}
                       leftIcon={<ArrowLeft className="w-4 h-4" />}
                     >
                       Back
@@ -196,50 +361,75 @@ export default function ForgotPasswordPage() {
                       variant="primary"
                       size="lg"
                       fullWidth
+                      disabled={isSubmitting}
                       rightIcon={<ArrowRight className="w-4 h-4" />}
                     >
-                      Verify Code
+                      {isSubmitting ? "Verifying..." : "Verify Code"}
                     </Button>
                   </div>
                 </form>
               )}
 
               {step === 3 && (
-                <form onSubmit={handleResetPassword} className="space-y-4">
+                <form onSubmit={handleResetPassword} autoComplete="off" className="space-y-4">
                   <div className="space-y-1.5">
                     <label htmlFor="new-pass" className="text-xs font-semibold text-fg block">
                       New Password
                     </label>
-                    <input
-                      id="new-pass"
-                      type="password"
-                      required
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
-                    />
+                    <div className="relative">
+                      <input
+                        id="new-pass"
+                        name="new-password"
+                        type={showNewPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        required
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="Minimum 6 characters"
+                        className="w-full min-h-[44px] pl-3.5 pr-11 py-2.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword((prev) => !prev)}
+                        aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                        className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-fg cursor-pointer"
+                      >
+                        {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-1.5">
                     <label htmlFor="confirm-pass" className="text-xs font-semibold text-fg block">
                       Confirm New Password
                     </label>
-                    <input
-                      id="confirm-pass"
-                      type="password"
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Re-enter password"
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
-                    />
+                    <div className="relative">
+                      <input
+                        id="confirm-pass"
+                        name="confirm-new-password"
+                        type={showConfirmPassword ? "text" : "password"}
+                        autoComplete="new-password"
+                        required
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className="w-full min-h-[44px] pl-3.5 pr-11 py-2.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((prev) => !prev)}
+                        aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                        className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-fg cursor-pointer"
+                      >
+                        {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                   </div>
                   <div className="p-3 rounded-xl bg-surface-2 border border-line flex items-start gap-2 text-xs text-fg-muted">
                     <ShieldCheck className="w-4 h-4 text-brand shrink-0 mt-0.5" />
                     <span>All other active sessions will be signed out once your password changes.</span>
                   </div>
-                  <Button type="submit" variant="primary" size="lg" fullWidth>
-                    Update Password
+                  <Button type="submit" variant="primary" size="lg" fullWidth disabled={isSubmitting}>
+                    {isSubmitting ? "Updating Password..." : "Update Password"}
                   </Button>
                 </form>
               )}

@@ -9,8 +9,15 @@ import {
   X,
 } from "lucide-react";
 import { Select } from "@/components/ui/Select";
+import { Toast } from "@/components/ui/Toast";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
 import {
-  COURSE_GROUPS,
+  MATERIALS_UPDATED_EVENT,
+  materialsService,
+} from "@/lib/services/materialsService";
+import {
   COURSE_FILTER_OPTIONS,
   TYPE_FILTER_OPTIONS,
   CourseGroup,
@@ -21,6 +28,9 @@ import { CourseResourceGroup } from "@/components/materials/CourseResourceGroup"
 import { MaterialPreviewModal } from "@/components/materials/MaterialPreviewModal";
 
 export default function StudentMaterialsPage() {
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const [materialsTick, setMaterialsTick] = useState(0);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [selectedCourse, setSelectedCourse] = useState("all");
   const [selectedType, setSelectedType] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -38,6 +48,53 @@ export default function StudentMaterialsPage() {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    const bump = () => setMaterialsTick((v) => v + 1);
+    void adminService.hydrateFromSupabase().then((h) => {
+      if (h) bump();
+    });
+    void materialsService.hydrateFromSupabase().then((h) => {
+      if (h) bump();
+    });
+    window.addEventListener(MATERIALS_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(MATERIALS_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+
+  const student = useMemo(() => {
+    void materialsTick;
+    return resolveStudentIdentity(
+      currentUser,
+      isDemoMode,
+      adminService.getDepartments()
+    );
+  }, [currentUser, isDemoMode, materialsTick]);
+
+  const activeGroups = useMemo(() => {
+    void materialsTick;
+    return materialsService.getStudentCourseGroups({
+      isDemoMode,
+      departmentId: student.departmentId,
+      departmentCode: student.departmentCode,
+    });
+  }, [isDemoMode, materialsTick, student.departmentCode, student.departmentId]);
+
+  const courseFilterOptions = useMemo(() => {
+    if (isDemoMode && activeGroups.length === 3) return COURSE_FILTER_OPTIONS;
+    return [
+      { id: "all", label: "All Courses" },
+      ...activeGroups.map((g) => ({
+        id: g.courseCode,
+        label: g.courseCode,
+      })),
+    ];
+  }, [activeGroups, isDemoMode]);
+
   // Keyboard shortcut listener: "/" to focus search
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -54,7 +111,7 @@ export default function StudentMaterialsPage() {
   }, []);
 
   const filteredGroups = useMemo(() => {
-    return COURSE_GROUPS.map((group) => {
+    return activeGroups.map((group) => {
       if (selectedCourse !== "all" && group.courseCode !== selectedCourse) {
         return null;
       }
@@ -85,10 +142,16 @@ export default function StudentMaterialsPage() {
         items: matchingItems,
       };
     }).filter(Boolean) as CourseGroup[];
-  }, [selectedCourse, selectedType, searchQuery, savedItemsOnly, savedItemIds]);
+  }, [activeGroups, selectedCourse, selectedType, searchQuery, savedItemsOnly, savedItemIds]);
 
   const handleDownload = useCallback((item: MaterialItem) => {
     setDownloadingId(item.id);
+    materialsService.recordDownload(item.id);
+    if (item.fileUrl) {
+      window.open(item.fileUrl, "_blank", "noopener,noreferrer");
+      setTimeout(() => setDownloadingId(null), 800);
+      return;
+    }
     const blob = new Blob(
       [`UniCampus Academic Material\nTitle: ${item.title}\nCourse: ${item.courseCode} - ${item.courseName}\nInstructor: ${item.instructor}\nDate: ${item.uploadedAt}`],
       { type: "text/plain" }
@@ -103,15 +166,22 @@ export default function StudentMaterialsPage() {
   }, []);
 
   const handleDownloadAll = useCallback((courseCode: string) => {
-    const blob = new Blob([`UniCampus Bundle for ${courseCode}`], { type: "application/zip" });
+    const group = activeGroups.find((g) => g.courseCode === courseCode);
+    const manifest = (group?.items || [])
+      .map((i, idx) => `${idx + 1}. ${i.title} (${i.format} • ${i.fileSize}) — ${i.instructor}`)
+      .join("\n");
+    const blob = new Blob(
+      [`UniCampus Course Resource Index — ${courseCode}\n\n${manifest}`],
+      { type: "text/plain;charset=utf-8" }
+    );
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `${courseCode}_Course_Bundle_Spring2026.zip`;
+    a.download = `${courseCode}_Course_Resources_Index.txt`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    alert(`Downloaded complete course package for ${courseCode} (.ZIP)`);
-  }, []);
+    setToastMsg(`Downloaded resource package index for ${courseCode}.`);
+  }, [activeGroups]);
 
   const handleCopyLink = useCallback((item: MaterialItem) => {
     navigator.clipboard.writeText(`https://unicampus.edu/materials/${item.courseCode.toLowerCase()}/${item.id}`);
@@ -133,17 +203,23 @@ export default function StudentMaterialsPage() {
     setOpenMenuId((prev) => (prev === id ? null : id));
   }, []);
 
-  const handleSyncCloud = () => {
+  const handleSyncCloud = async () => {
     setIsSyncing(true);
-    setTimeout(() => {
-      setIsSyncing(false);
-      setSyncSuccess(true);
-      setTimeout(() => setSyncSuccess(false), 2500);
-    }, 1500);
+    await materialsService.hydrateFromSupabase();
+    setMaterialsTick((v) => v + 1);
+    setIsSyncing(false);
+    setSyncSuccess(true);
+    setTimeout(() => setSyncSuccess(false), 2500);
   };
 
   return (
     <div className="w-full space-y-6 pb-16">
+      <Toast
+        open={Boolean(toastMsg)}
+        message={toastMsg ?? ""}
+        tone="success"
+        onClose={() => setToastMsg(null)}
+      />
       {/* 1. PAGE HEADER ROW */}
       <div className="w-full">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-3 border-b border-line">
@@ -153,7 +229,7 @@ export default function StudentMaterialsPage() {
                 ACADEMIC REPOSITORY
               </span>
               <span className="text-xs text-fg-muted">
-                • 3rd Year · 6th Semester Enrolled Cohort
+                • {isDemoMode ? "3rd Year · 6th Semester Enrolled Cohort" : `${student.semester} • ${student.departmentName}`}
               </span>
             </div>
             <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-fg leading-tight">
@@ -246,7 +322,7 @@ export default function StudentMaterialsPage() {
 
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             <div className="flex items-center overflow-x-auto p-1 rounded-xl bg-surface-2 border border-line gap-1 max-w-full">
-              {COURSE_FILTER_OPTIONS.map((opt) => {
+              {courseFilterOptions.map((opt) => {
                 const isActive = selectedCourse === opt.id;
                 return (
                   <button

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getSupabaseClient } from "@/lib/supabase/client";
+import { notifySystem } from "@/lib/systemNotifications";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { CampusLottie } from "@/components/common/CampusLottie";
 import type { Profile } from "@/types/admin";
@@ -93,6 +94,17 @@ export default function AuthCallbackPage() {
 
         // Approved user -> sign straight into their portal
         loginWithSupabaseProfile(profile);
+        const portalLabel =
+          profile.role === "admin"
+            ? "Admin Console"
+            : profile.role === "teacher"
+            ? "Faculty Portal"
+            : "Student Portal";
+        notifySystem({
+          title: `Signed in to ${portalLabel}`,
+          message: `Welcome back, ${profile.full_name || user.email || "Member"}.`,
+          tone: "success",
+        });
         if (profile.role === "admin") {
           router.replace("/admin/dashboard");
         } else if (profile.role === "teacher") {

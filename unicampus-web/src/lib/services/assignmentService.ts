@@ -1,4 +1,5 @@
 import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import { generateClientUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 
 export interface CourseAssignment {
   id: string;
@@ -120,45 +121,85 @@ const INITIAL_SUBMISSIONS: AssignmentSubmission[] = [
 ];
 
 function readStore<T>(key: string, fallback: T): T {
-  if (typeof window === "undefined") return fallback;
+  const effectiveFallback = supabaseSyncBridge.isLive()
+    ? ((Array.isArray(fallback) ? [] : {}) as T)
+    : fallback;
+  if (typeof window === "undefined") return effectiveFallback;
   try {
     const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
+    if (!raw) return effectiveFallback;
     return JSON.parse(raw);
   } catch {
-    return fallback;
+    return effectiveFallback;
   }
 }
 
-function writeStore<T>(key: string, value: T): void {
+function writeStore<T>(key: string, value: T, notify: boolean = true): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(key, JSON.stringify(value));
-    window.dispatchEvent(new Event("unicampus:assignments-updated"));
+    if (notify) {
+      window.dispatchEvent(new Event("unicampus:assignments-updated"));
+    }
   } catch {
     // ignore storage errors
   }
 }
 
 class AssignmentService {
+  private hydratePromise: Promise<void> | null = null;
+
+  async hydrateFromSupabase(force: boolean = false): Promise<void> {
+    if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) return;
+    if (this.hydratePromise && !force) return this.hydratePromise;
+
+    this.hydratePromise = (async () => {
+      try {
+        if (force) supabaseSyncBridge.invalidate("assignments:");
+        const [liveAssignments, liveSubmissions] = await Promise.all([
+          supabaseSyncBridge.fetchAssignments(() => []),
+          supabaseSyncBridge.fetchAssignmentSubmissions(() => []),
+        ]);
+        writeStore(ASSIGNMENTS_KEY, liveAssignments, false);
+        writeStore(SUBMISSIONS_KEY, liveSubmissions, true);
+      } catch {
+        // fallback to cached
+      } finally {
+        this.hydratePromise = null;
+      }
+    })();
+
+    return this.hydratePromise;
+  }
+
   getAssignments(): CourseAssignment[] {
     return readStore<CourseAssignment[]>(ASSIGNMENTS_KEY, INITIAL_ASSIGNMENTS);
   }
 
-  createAssignment(data: Omit<CourseAssignment, "id" | "createdAt">): CourseAssignment {
+  createAssignment(
+    data: Omit<CourseAssignment, "id" | "createdAt">,
+    meta?: { instructorId?: string | null; departmentId?: string | null }
+  ): CourseAssignment {
     const list = this.getAssignments();
+    const isLive = supabaseSyncBridge.isLive();
     const created: CourseAssignment = {
       ...data,
-      id: `asg-${Date.now()}`,
+      id: isLive ? generateClientUuid() : `asg-${Date.now()}`,
       createdAt: new Date().toISOString(),
     };
     writeStore(ASSIGNMENTS_KEY, [created, ...list]);
+    void supabaseSyncBridge.createAssignment(
+      created,
+      meta?.instructorId,
+      meta?.departmentId
+    );
     return created;
   }
 
   deleteAssignment(id: string): CourseAssignment[] {
     const updated = this.getAssignments().filter((a) => a.id !== id);
     writeStore(ASSIGNMENTS_KEY, updated);
+    void supabaseSyncBridge.deleteAssignment(id);
     return updated;
   }
 
@@ -170,6 +211,7 @@ class AssignmentService {
 
   submitWork(data: {
     assignmentId: string;
+    studentProfileId?: string;
     studentId: string;
     studentName: string;
     fileName: string;
@@ -177,11 +219,12 @@ class AssignmentService {
     notes?: string;
   }): AssignmentSubmission {
     const all = this.getSubmissions();
+    const isLive = supabaseSyncBridge.isLive();
     const existing = all.find(
       (s) => s.assignmentId === data.assignmentId && s.studentId === data.studentId
     );
     const record: AssignmentSubmission = {
-      id: existing?.id || `sub-${Date.now()}`,
+      id: existing?.id || (isLive ? generateClientUuid() : `sub-${Date.now()}`),
       assignmentId: data.assignmentId,
       studentId: data.studentId,
       studentName: data.studentName,
@@ -197,6 +240,7 @@ class AssignmentService {
       ? all.map((s) => (s.id === existing.id ? record : s))
       : [record, ...all];
     writeStore(SUBMISSIONS_KEY, next);
+    void supabaseSyncBridge.upsertAssignmentSubmission(record, data.studentProfileId);
     return record;
   }
 
@@ -206,18 +250,20 @@ class AssignmentService {
     feedback: string
   ): AssignmentSubmission[] {
     const all = this.getSubmissions();
+    const finalFeedback = feedback.trim() || "Evaluated.";
     const updated = all.map((s) =>
       s.id === submissionId
         ? {
             ...s,
             status: "Graded" as const,
             marks,
-            feedback: feedback.trim() || "Evaluated.",
+            feedback: finalFeedback,
             gradedAt: new Date().toISOString(),
           }
         : s
     );
     writeStore(SUBMISSIONS_KEY, updated);
+    void supabaseSyncBridge.gradeAssignmentSubmission(submissionId, marks, finalFeedback);
     return updated;
   }
 }

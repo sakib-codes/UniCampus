@@ -1,4 +1,5 @@
 import {
+  Award,
   BarChart3,
   BookOpen,
   Building2,
@@ -6,9 +7,11 @@ import {
   CheckSquare,
   ClipboardList,
   CreditCard,
+  FileBadge2,
   FolderGit2,
   GraduationCap,
   Home,
+  Layers,
   LayoutDashboard,
   Megaphone,
   Menu,
@@ -19,6 +22,11 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import {
+  BUILT_IN_ACADEMIC_PROGRAMS,
+  resolveEffectiveAdvisingState,
+} from "@/lib/academicPrograms";
+import type { AcademicProgram, Department, Subject } from "@/types/admin";
 
 export type PortalRole = "student" | "teacher" | "admin";
 
@@ -191,6 +199,13 @@ export const PORTAL_NAV: Record<PortalRole, PortalNavConfig> = {
         exact: true,
       },
       {
+        id: "programs",
+        label: "Programs",
+        href: "/admin/programs",
+        icon: Layers,
+        superAdminOnly: true,
+      },
+      {
         id: "users",
         label: "Users",
         href: "/admin/users",
@@ -200,6 +215,9 @@ export const PORTAL_NAV: Record<PortalRole, PortalNavConfig> = {
       },
       { id: "departments", label: "Departments", href: "/admin/departments", icon: Building2 },
       { id: "routine", label: "Routine", href: "/admin/routine", icon: Calendar },
+      { id: "results", label: "Results", href: "/admin/results", icon: Award },
+      { id: "promotion", label: "Promotion", href: "/admin/promotion", icon: GraduationCap, superAdminOnly: true },
+      { id: "certificates", label: "Certificates", href: "/admin/certificates", icon: FileBadge2 },
       { id: "notices", label: "Notices", href: "/admin/notices", icon: Megaphone },
       { id: "finance", label: "Finance", href: "/admin/finance", icon: CreditCard },
       { id: "analytics", label: "Analytics", href: "/admin/analytics", icon: BarChart3 },
@@ -225,6 +243,13 @@ export const PORTAL_NAV: Record<PortalRole, PortalNavConfig> = {
       { id: "more", label: "More", icon: Menu, action: "more" },
     ],
     mobileOverflow: [
+      {
+        id: "programs",
+        label: "Programs",
+        href: "/admin/programs",
+        icon: Layers,
+        superAdminOnly: true,
+      },
       { id: "departments", label: "Departments", href: "/admin/departments", icon: Building2 },
       { id: "finance", label: "Finance", href: "/admin/finance", icon: CreditCard },
       { id: "analytics", label: "Analytics", href: "/admin/analytics", icon: BarChart3 },
@@ -277,6 +302,9 @@ export function getPortalTitle(
     if (pathname === "/admin" || pathname === "/admin/dashboard") {
       return { section: "Admin", title: "Overview", homeHref };
     }
+    if (pathname.startsWith("/admin/programs")) {
+      return { section: "Admin", title: "Programs", homeHref };
+    }
     if (pathname.startsWith("/admin/users")) {
       return { section: "Admin", title: "Users", homeHref };
     }
@@ -285,6 +313,15 @@ export function getPortalTitle(
     }
     if (pathname.startsWith("/admin/routine")) {
       return { section: "Admin", title: "Routine", homeHref };
+    }
+    if (pathname.startsWith("/admin/results")) {
+      return { section: "Admin", title: "Results & Tabulation", homeHref };
+    }
+    if (pathname.startsWith("/admin/promotion")) {
+      return { section: "Admin", title: "Class Promotion", homeHref };
+    }
+    if (pathname.startsWith("/admin/certificates")) {
+      return { section: "Admin", title: "Certificates & Board Form", homeHref };
     }
     if (pathname.startsWith("/admin/notices")) {
       return { section: "Admin", title: "Notices", homeHref };
@@ -413,4 +450,84 @@ export function getPortalTitle(
     title: last.charAt(0).toUpperCase() + last.slice(1),
     homeHref,
   };
+}
+
+/**
+ * Returns true if at least one enabled department/program or subject uses
+ * Open or Hybrid credit advising. Used to automatically hide Teacher Advising
+ * navigation when the institution is strictly Closed Credit (e.g. School/HSC).
+ */
+export function hasAnyOpenOrHybridAdvising(
+  programs: readonly AcademicProgram[],
+  departments: readonly Department[],
+  subjects: readonly Subject[],
+  isDemoMode = false
+): boolean {
+  const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+  const enabledPrograms = programPool.filter((p) => p.is_enabled);
+  if (enabledPrograms.length === 0) return false;
+
+  const programMap = new Map(programPool.map((p) => [p.id, p]));
+  const fallbackProgram =
+    enabledPrograms.find((p) => p.slug === "undergraduate") ?? enabledPrograms[0];
+
+  if (departments.length === 0) {
+    return enabledPrograms.some((p) => p.default_credit_mode !== "closed");
+  }
+
+  for (const dept of departments) {
+    const prog =
+      (dept.program_id ? programMap.get(dept.program_id) : undefined) ??
+      fallbackProgram;
+    if (!prog || !prog.is_enabled) continue;
+
+    const deptSubjects = subjects.filter((s) => s.department_id === dept.id);
+    if (
+      isDemoMode &&
+      deptSubjects.every((s) => !s.credit_mode) &&
+      dept.credit_mode !== "closed" &&
+      prog.default_credit_mode !== "closed"
+    ) {
+      return true;
+    }
+
+    const state = resolveEffectiveAdvisingState(prog, dept, deptSubjects);
+    if (state.advisingEnabled) return true;
+  }
+
+  return false;
+}
+
+export interface AdaptiveNavOptions {
+  studentAdvisingLabel?: string;
+  studentFacultyLabel?: string;
+  teacherAdvisingEnabled?: boolean;
+}
+
+/**
+ * Adapts desktop or overflow navigation items for the active role's program
+ * terminology and Open/Hybrid vs Closed Credit state.
+ */
+export function adaptPortalNavItems(
+  role: PortalRole,
+  items: readonly NavItem[],
+  options: AdaptiveNavOptions
+): NavItem[] {
+  if (role === "student") {
+    return items.map((item) => {
+      if (item.id === "advising" && options.studentAdvisingLabel) {
+        return { ...item, label: options.studentAdvisingLabel };
+      }
+      if (item.id === "faculty" && options.studentFacultyLabel) {
+        return { ...item, label: options.studentFacultyLabel };
+      }
+      return item;
+    });
+  }
+
+  if (role === "teacher" && options.teacherAdvisingEnabled === false) {
+    return items.filter((item) => item.id !== "advising");
+  }
+
+  return [...items];
 }

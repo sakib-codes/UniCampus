@@ -13,18 +13,27 @@ import {
   Layers,
   CheckCircle2,
   AlertCircle,
+  CreditCard,
 } from "lucide-react";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
 import LectureScheduleCard from "@/components/common/LectureScheduleCard";
 import NoticeSnippetCard from "@/components/common/NoticeSnippetCard";
 import AttendanceScannerModal from "@/components/attendance/AttendanceScannerModal";
+import { AcademicIdCard } from "@/components/common/AcademicIdCard";
 import { IdCardStatusWidget } from "@/components/common/IdCardStatusWidget";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Button } from "@/components/ui/Button";
+import { Collapse } from "@/components/ui/Collapse";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Modal } from "@/components/ui/Modal";
+import { MotionItem, MotionSection, MotionStagger } from "@/components/ui/MotionSection";
 import { Stat } from "@/components/ui/Stat";
 import { getRoster, subscribeToAttendance, StudentRosterRecord } from "@/lib/attendanceService";
 import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { adminService } from "@/lib/services/adminService";
+import { messagesService, MESSAGES_UPDATED_EVENT } from "@/lib/services/messagesService";
+import { supabaseSyncBridge, type SyncStudentGradeRow } from "@/lib/supabase/syncBridge";
 import type { Profile } from "@/types/admin";
 
 interface DashboardScheduleSlot {
@@ -73,43 +82,167 @@ const MONDAY_SCHEDULE: DashboardScheduleSlot[] = [
 ];
 
 export default function DashboardPage() {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
+  const [isIdCardModalOpen, setIsIdCardModalOpen] = useState(false);
   const [attendanceRecord, setAttendanceRecord] = useState<StudentRosterRecord | null>(null);
-  const [studentProfile, setStudentProfile] = useState<Profile | null>(() => {
-    const student = adminService.getProfiles().find(
-      (p) => p.student_id === CANONICAL_STUDENT.studentId || p.id === "user-stud-1"
-    );
-    return student || null;
-  });
+  const [liveGrades, setLiveGrades] = useState<SyncStudentGradeRow[]>([]);
+  const [dataRevision, setDataRevision] = useState(0);
 
   useEffect(() => {
-    const syncProfile = () => {
-      const student = adminService.getProfiles().find(
-        (p) => p.student_id === CANONICAL_STUDENT.studentId || p.id === "user-stud-1"
-      );
-      if (student) setStudentProfile(student);
-    };
-    syncProfile();
-    window.addEventListener("unicampus:profiles-updated", syncProfile);
-    window.addEventListener("storage", syncProfile);
+    void adminService.hydrateFromSupabase();
+    const bump = () => setDataRevision((v) => v + 1);
+    window.addEventListener("unicampus:profiles-updated", bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("unicampus:routines-updated", bump);
+    window.addEventListener("unicampus:notices-updated", bump);
+    window.addEventListener(MESSAGES_UPDATED_EVENT, bump);
+    window.addEventListener("storage", bump);
     return () => {
-      window.removeEventListener("unicampus:profiles-updated", syncProfile);
-      window.removeEventListener("storage", syncProfile);
+      window.removeEventListener("unicampus:profiles-updated", bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("unicampus:routines-updated", bump);
+      window.removeEventListener("unicampus:notices-updated", bump);
+      window.removeEventListener(MESSAGES_UPDATED_EVENT, bump);
+      window.removeEventListener("storage", bump);
     };
   }, []);
 
+  const departments = useMemo(() => {
+    void dataRevision;
+    return adminService.getDepartments();
+  }, [dataRevision]);
+
+  const student = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
+    [currentUser, isDemoMode, departments]
+  );
+
+  useEffect(() => {
+    if (isDemoMode || !student.studentId || !supabaseSyncBridge.isLive()) return;
+    let cancelled = false;
+    void supabaseSyncBridge
+      .fetchStudentGrades({ studentId: student.studentId })
+      .then((rows) => {
+        if (!cancelled) setLiveGrades(rows);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemoMode, student.studentId, dataRevision]);
+
+  const liveKpis = useMemo(() => {
+    void dataRevision;
+    if (isDemoMode) {
+      return {
+        cgpa: "3.78",
+        attendance: "92.4%",
+        creditsCompleted: 96,
+        totalCredits: 144,
+        activeCourses: 5,
+      };
+    }
+
+    const graded = liveGrades.filter((g) => g.isSubmitted || g.total > 0);
+    const totalGradedCredits = graded.reduce((sum, g) => sum + (g.credits || 3), 0);
+    const weightedPoints = graded.reduce((sum, g) => sum + g.gpa * (g.credits || 3), 0);
+    const cgpa =
+      totalGradedCredits > 0 ? (weightedPoints / totalGradedCredits).toFixed(2) : "—";
+    const completedCredits = graded
+      .filter((g) => g.gpa > 0)
+      .reduce((sum, g) => sum + (g.credits || 3), 0);
+    const totalCredits =
+      adminService.getDepartmentSemesterCount(
+        student.departmentId || student.departmentCode
+      ) * 18;
+    const deptSubjects = adminService.getSubjects(student.departmentId || undefined);
+    const activeCourses = deptSubjects.length;
+
+    return {
+      cgpa,
+      attendance: attendanceRecord ? "100%" : "—",
+      creditsCompleted: completedCredits,
+      totalCredits,
+      activeCourses,
+    };
+  }, [
+    attendanceRecord,
+    dataRevision,
+    isDemoMode,
+    liveGrades,
+    student.departmentCode,
+    student.departmentId,
+  ]);
+
+  const liveNotices = useMemo(() => {
+    void dataRevision;
+    if (isDemoMode) return null;
+    return adminService
+      .getNotices()
+      .filter(
+        (n) =>
+          n.target_role === "all" ||
+          n.target_role === "student" ||
+          !n.target_role
+      )
+      .slice(0, 3);
+  }, [dataRevision, isDemoMode]);
+
+  const liveConversations = useMemo(() => {
+    void dataRevision;
+    if (isDemoMode) return null;
+    return messagesService
+      .getConversations(currentUser, false)
+      .filter((c) => c.messages.length > 0)
+      .slice(0, 2);
+  }, [currentUser, dataRevision, isDemoMode]);
+
+  const studentProfile = useMemo<Profile | null>(() => {
+    void dataRevision;
+    const profiles = adminService.getProfiles();
+    return (
+      profiles.find(
+        (p) =>
+          (currentUser?.id && p.id === currentUser.id) ||
+          (student.studentId && p.student_id === student.studentId) ||
+          (isDemoMode && (p.student_id === CANONICAL_STUDENT.studentId || p.id === "user-stud-1"))
+      ) || currentUser || null
+    );
+  }, [dataRevision, currentUser, student.studentId, isDemoMode]);
+
+  const scheduleSlots = useMemo<DashboardScheduleSlot[]>(() => {
+    void dataRevision;
+    if (isDemoMode) return MONDAY_SCHEDULE;
+    const liveRoutines = adminService.getRoutines(student.departmentName, student.semester);
+    if (liveRoutines.length === 0) return [];
+    const todayDow = new Date().getDay();
+    const todays = liveRoutines.filter((r) => r.day_of_week === todayDow);
+    const source = todays.length > 0 ? todays : liveRoutines.slice(0, 4);
+    return source.map((r, idx) => ({
+      courseCode: r.subject_code,
+      courseTitle: r.subject_title,
+      timeRange: `${r.start_time} - ${r.end_time}`,
+      room: r.room,
+      instructorName: r.teacher_name,
+      status: idx === 0 ? "upcoming" : "scheduled",
+      statusText: idx === 0 ? "Upcoming" : "Scheduled",
+      isLab:
+        r.room.toLowerCase().includes("lab") ||
+        r.subject_code.toLowerCase().includes("lab"),
+    }));
+  }, [dataRevision, isDemoMode, student.departmentName, student.semester]);
+
   const ongoingClass = useMemo(
-    () => MONDAY_SCHEDULE.find((s) => s.status === "ongoing"),
-    []
+    () => scheduleSlots.find((s) => s.status === "ongoing"),
+    [scheduleSlots]
   );
 
   const nextUpcomingClass = useMemo(
     () =>
-      MONDAY_SCHEDULE.find(
+      scheduleSlots.find(
         (s) => s.status === "upcoming" || (s.status === "scheduled" && s !== ongoingClass)
       ),
-    [ongoingClass]
+    [scheduleSlots, ongoingClass]
   );
 
   const greeting = useMemo(() => {
@@ -125,7 +258,8 @@ export default function DashboardPage() {
       const roster = getRoster();
       const match = roster.find(
         (s) =>
-          (s.name.toLowerCase().includes("sakib") || s.studentId === "211-15-4424") &&
+          (s.studentId === student.studentId ||
+            (student.name && s.name.toLowerCase() === student.name.toLowerCase())) &&
           s.status === "present"
       );
       if (match) {
@@ -138,8 +272,8 @@ export default function DashboardPage() {
     const unsubscribe = subscribeToAttendance((event) => {
       if (event.type === "STUDENT_CHECKED_IN" && event.student) {
         if (
-          event.student.name.toLowerCase().includes("sakib") ||
-          event.student.studentId === "211-15-4424"
+          event.student.studentId === student.studentId ||
+          (student.name && event.student.name.toLowerCase() === student.name.toLowerCase())
         ) {
           setAttendanceRecord(event.student);
         }
@@ -151,7 +285,7 @@ export default function DashboardPage() {
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [student.studentId, student.name]);
 
   const openDirectMessage = (peerName: string) => {
     window.dispatchEvent(
@@ -162,74 +296,77 @@ export default function DashboardPage() {
   return (
     <div className="w-full space-y-6 pb-6">
       {/* Official Administrative Hold Alert Banner */}
-      {(studentProfile?.financial_hold || studentProfile?.academic_hold) && (
-        <div className="p-4 sm:p-5 rounded-2xl bg-danger-light border border-danger/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-danger text-on-brand flex items-center justify-center shrink-0 mt-0.5">
-              <AlertCircle className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-sm text-danger">
-                  {studentProfile.financial_hold && studentProfile.academic_hold
-                    ? "Academic & Financial Administrative Hold Active"
-                    : studentProfile.financial_hold
-                    ? "Institutional Financial Hold Active"
-                    : "Academic Administrative Hold Active"}
-                </span>
-                <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-danger/10 text-danger border border-danger/20 uppercase tracking-wider">
-                  Restricted Access
-                </span>
+      <Collapse
+        open={Boolean(studentProfile?.financial_hold || studentProfile?.academic_hold)}
+        suppressStackMargin
+        spacingClassName="pb-2"
+      >
+        {studentProfile && (
+          <div className="p-4 sm:p-5 rounded-2xl bg-danger-light border border-danger/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-danger text-on-brand flex items-center justify-center shrink-0 mt-0.5">
+                <AlertCircle className="w-5 h-5" />
               </div>
-              <p className="text-xs text-fg-muted mt-1 leading-relaxed">
-                {studentProfile.hold_reason ||
-                  (studentProfile.financial_hold
-                    ? "Outstanding dues detected on student ledger. Access to semester grade reports and registration is temporarily restricted."
-                    : "Your account is on hold pending advisor review.")}
-              </p>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-sm text-danger">
+                    {studentProfile.financial_hold && studentProfile.academic_hold
+                      ? "Academic & Financial Administrative Hold Active"
+                      : studentProfile.financial_hold
+                      ? "Institutional Financial Hold Active"
+                      : "Academic Administrative Hold Active"}
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-danger/10 text-danger border border-danger/20 uppercase tracking-wider">
+                    Restricted Access
+                  </span>
+                </div>
+                <p className="text-xs text-fg-muted mt-1 leading-relaxed">
+                  {studentProfile.hold_reason ||
+                    (studentProfile.financial_hold
+                      ? "Outstanding dues detected on student ledger. Access to semester grade reports and registration is temporarily restricted."
+                      : "Your account is on hold pending advisor review.")}
+                </p>
+              </div>
             </div>
+            {studentProfile.financial_hold && (
+              <Link
+                href="/payments"
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-danger text-on-brand hover:bg-danger/90 text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 transition-colors shadow-xs"
+              >
+                <span>Review &amp; Pay Dues</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            )}
           </div>
-          {studentProfile.financial_hold && (
-            <Link
-              href="/payments"
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-danger text-on-brand hover:bg-danger/90 text-xs font-semibold flex items-center justify-center gap-1.5 shrink-0 transition-colors shadow-xs"
-            >
-              <span>Review &amp; Pay Dues</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          )}
-        </div>
-      )}
+        )}
+      </Collapse>
 
-      {/* ID Card Issuance & Print Status Tracker */}
-      <IdCardStatusWidget
-        academicId={currentUser?.student_id || studentProfile?.student_id || CANONICAL_STUDENT.studentId}
-        profileHref="/profile"
-      />
-
-      {/* 1. Welcome Banner Card */}
+      {/* 1. Welcome Banner Card — Primary Above-the-Fold Hero */}
+      <MotionSection delay={0}>
       <section className="rounded-2xl bg-surface border border-line p-6 md:p-8 transition-colors">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-3 max-w-2xl">
-            {attendanceRecord && (
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-success-light border border-success/20 text-xs font-medium text-success">
-                <span className="w-2 h-2 rounded-full bg-success" />
-                <span>
-                  Attendance recorded: <span className="font-mono">CSE-3101</span> · <span className="tabular-nums">{attendanceRecord.checkInTime}</span> ({attendanceRecord.checkInMethod === "QR" ? "QR Scan" : "PIN"})
-                </span>
-              </div>
-            )}
+            <Collapse open={Boolean(attendanceRecord)} suppressStackMargin spacingClassName="pb-2">
+              {attendanceRecord && (
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-success-light border border-success/20 text-xs font-medium text-success">
+                  <span className="w-2 h-2 rounded-full bg-success" />
+                  <span>
+                    Attendance recorded: <span className="font-mono">{ongoingClass?.courseCode || "Session"}</span> · <span className="tabular-nums">{attendanceRecord.checkInTime}</span> ({attendanceRecord.checkInMethod === "QR" ? "QR Scan" : "PIN"})
+                  </span>
+                </div>
+              )}
+            </Collapse>
 
-            <div className="flex items-center gap-2 text-xs font-semibold text-brand font-sans">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-brand font-sans">
               <span>{ACTIVE_TERM}</span>
               <span>•</span>
-              <span>{CANONICAL_STUDENT.semester}</span>
+              <span>{student.semester}</span>
               <span>•</span>
-              <span className="font-mono">{CANONICAL_STUDENT.studentId}</span>
+              <span className="font-mono">{student.studentId}</span>
             </div>
 
             <h1 className="font-semibold text-2xl md:text-3xl tracking-tight text-fg">
-              {greeting}, {CANONICAL_STUDENT.name}
+              {greeting}, {student.name}
             </h1>
 
             {attendanceRecord ? (
@@ -270,8 +407,16 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* Action Buttons: Single focused CTA */}
-          <div className="flex items-center gap-3 shrink-0 self-start md:self-center">
+          {/* Action Buttons: Primary Attendance CTA + In-Place ID Card Modal Trigger */}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start md:self-center">
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => setIsIdCardModalOpen(true)}
+            >
+              <CreditCard className="w-4 h-4 text-brand" />
+              <span>ID Card</span>
+            </Button>
             {attendanceRecord ? (
               <Button
                 variant="primary"
@@ -295,22 +440,35 @@ export default function DashboardPage() {
           </div>
         </div>
       </section>
+      </MotionSection>
+
+      {/* Active ID Card Print Tracker (Only visible when a physical print order is in progress) */}
+      <IdCardStatusWidget
+        academicId={student.studentId}
+        profileHref="/profile?open=id-card"
+        onOpenCard={() => setIsIdCardModalOpen(true)}
+      />
 
       {/* 2. Top Metric Stats */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <MotionStagger className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4" delayChildren={0.04}>
+        <MotionItem>
         <Link
           href="/dashboard/progress"
-          className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand h-full"
         >
           <Stat
             label="Current CGPA"
             value={
-              <>
-                <span>3.78</span>
-                <span className="text-base font-medium ml-1 text-fg-muted">
-                  / 4.00
-                </span>
-              </>
+              liveKpis.cgpa === "—" ? (
+                <span>—</span>
+              ) : (
+                <>
+                  <span>{liveKpis.cgpa}</span>
+                  <span className="text-base font-medium ml-1 text-fg-muted">
+                    / 4.00
+                  </span>
+                </>
+              )
             }
             icon={
               <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-line bg-brand-soft text-brand">
@@ -319,11 +477,13 @@ export default function DashboardPage() {
             }
           />
         </Link>
+        </MotionItem>
 
-        <div className="rounded-2xl bg-surface border border-line p-5">
+        <MotionItem>
+        <div className="rounded-2xl bg-surface border border-line p-5 h-full">
           <Stat
             label="Attendance Rate"
-            value="92.4%"
+            value={liveKpis.attendance}
             icon={
               <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-line bg-brand-soft text-brand">
                 <ShieldCheck className="w-5 h-5" aria-hidden="true" />
@@ -331,18 +491,20 @@ export default function DashboardPage() {
             }
           />
         </div>
+        </MotionItem>
 
+        <MotionItem>
         <Link
           href="/dashboard/progress"
-          className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand h-full"
         >
           <Stat
             label="Credits Completed"
             value={
               <>
-                <span>96</span>
+                <span>{liveKpis.creditsCompleted}</span>
                 <span className="text-base font-medium ml-1 text-fg-muted">
-                  / 144
+                  / {liveKpis.totalCredits}
                 </span>
               </>
             }
@@ -353,16 +515,18 @@ export default function DashboardPage() {
             }
           />
         </Link>
+        </MotionItem>
 
+        <MotionItem>
         <Link
           href="/routine"
-          className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand h-full"
         >
           <Stat
             label="Active Courses"
             value={
               <>
-                <span>5</span>
+                <span>{liveKpis.activeCourses}</span>
                 <span className="text-sm text-fg-muted ml-1.5 font-normal">
                   Enrolled
                 </span>
@@ -375,9 +539,11 @@ export default function DashboardPage() {
             }
           />
         </Link>
-      </section>
+        </MotionItem>
+      </MotionStagger>
 
       {/* 3. Main Split Grid (8-col Routine / 4-col Sidebar) */}
+      <MotionSection delay={0.1}>
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Today's Routine */}
         <div className="lg:col-span-8 rounded-2xl bg-surface border border-line p-6 space-y-6 transition-colors">
@@ -391,9 +557,13 @@ export default function DashboardPage() {
                   Today&apos;s Schedule
                 </h2>
                 <div className="flex items-center gap-2 mt-0.5 text-xs text-fg-muted">
-                  <span>Monday, 3rd Year · 6th Semester</span>
+                  <span>{student.departmentCode} · {student.semester}</span>
                   <span>·</span>
-                  <span className="text-brand font-medium">2 Lectures &amp; 1 Lab</span>
+                  <span className="text-brand font-medium">
+                    {scheduleSlots.length > 0
+                      ? `${scheduleSlots.length} Scheduled ${scheduleSlots.length === 1 ? "Class" : "Classes"}`
+                      : "No classes scheduled yet"}
+                  </span>
                 </div>
               </div>
             </div>
@@ -409,20 +579,28 @@ export default function DashboardPage() {
 
           {/* Routine List */}
           <div className="space-y-3.5">
-            {MONDAY_SCHEDULE.map((slot) => (
-              <LectureScheduleCard
-                key={slot.courseCode}
-                courseCode={slot.courseCode}
-                courseTitle={slot.courseTitle}
-                timeRange={slot.timeRange}
-                room={slot.room}
-                instructorName={slot.instructorName}
-                status={slot.status}
-                statusText={slot.statusText}
-                secondaryNote={slot.secondaryNote}
-                isLab={slot.isLab}
+            {scheduleSlots.length === 0 ? (
+              <EmptyState
+                icon={<Clock className="w-5 h-5" />}
+                title="No classes scheduled yet"
+                description={`No published timetable slots for ${student.departmentName} (${student.semester}) today.`}
               />
-            ))}
+            ) : (
+              scheduleSlots.map((slot) => (
+                <LectureScheduleCard
+                  key={`${slot.courseCode}-${slot.timeRange}`}
+                  courseCode={slot.courseCode}
+                  courseTitle={slot.courseTitle}
+                  timeRange={slot.timeRange}
+                  room={slot.room}
+                  instructorName={slot.instructorName}
+                  status={slot.status}
+                  statusText={slot.statusText}
+                  secondaryNote={slot.secondaryNote}
+                  isLab={slot.isLab}
+                />
+              ))
+            )}
           </div>
         </div>
 
@@ -446,27 +624,57 @@ export default function DashboardPage() {
             </div>
 
             <div className="space-y-3">
-              <NoticeSnippetCard
-                id="not-exam-108"
-                category="URGENT"
-                timeAgo="2h ago"
-                title="Final Examination Schedule (6th Semester, 2026) released"
-                description="Controller of Examinations published the master final seat plan & time slots."
-              />
-              <NoticeSnippetCard
-                id="not-reg-089"
-                category="ACADEMIC"
-                timeAgo="Yesterday"
-                title="Course Add/Drop Deadline Extended for CSE & EEE"
-                description="Academic registrar approved extended window for semester credit adjustments."
-              />
-              <NoticeSnippetCard
-                id="not-hack-044"
-                category="EVENT"
-                timeAgo="3d ago"
-                title="National Inter-University Hackathon 2026 Registration"
-                description="Department inviting 3-member teams to represent UniCampus in national contest."
-              />
+              {liveNotices !== null ? (
+                liveNotices.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-fg-muted">
+                    No campus notices published yet.
+                  </p>
+                ) : (
+                  liveNotices.map((n) => (
+                    <NoticeSnippetCard
+                      key={n.id}
+                      id={n.id}
+                      category={
+                        n.pinned
+                          ? "URGENT"
+                          : n.category === "Event"
+                          ? "EVENT"
+                          : "ACADEMIC"
+                      }
+                      timeAgo={new Date(n.created_at).toLocaleDateString("en-US", {
+                        month: "short",
+                        day: "numeric",
+                      })}
+                      title={n.title}
+                      description={n.body}
+                    />
+                  ))
+                )
+              ) : (
+                <>
+                  <NoticeSnippetCard
+                    id="not-exam-108"
+                    category="URGENT"
+                    timeAgo="2h ago"
+                    title="Final Examination Schedule (6th Semester, 2026) released"
+                    description="Controller of Examinations published the master final seat plan & time slots."
+                  />
+                  <NoticeSnippetCard
+                    id="not-reg-089"
+                    category="ACADEMIC"
+                    timeAgo="Yesterday"
+                    title="Course Add/Drop Deadline Extended for CSE & EEE"
+                    description="Academic registrar approved extended window for semester credit adjustments."
+                  />
+                  <NoticeSnippetCard
+                    id="not-hack-044"
+                    category="EVENT"
+                    timeAgo="3d ago"
+                    title="National Inter-University Hackathon 2026 Registration"
+                    description="Department inviting 3-member teams to represent UniCampus in national contest."
+                  />
+                </>
+              )}
             </div>
           </div>
 
@@ -479,53 +687,96 @@ export default function DashboardPage() {
                   Direct Messages
                 </h2>
               </div>
-              <span className="text-xs text-fg-muted tabular-nums">2 unread</span>
+              <span className="text-xs text-fg-muted tabular-nums">
+                {liveConversations !== null
+                  ? `${liveConversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0)} unread`
+                  : "2 unread"}
+              </span>
             </div>
 
             <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => openDirectMessage("Dr. Asif Rahman")}
-                className="w-full text-left p-3 rounded-xl bg-canvas hover:bg-surface-2 border border-line transition-colors flex items-start gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <div className="relative shrink-0 mt-0.5">
-                  <ProfileAvatar alt="Dr. Asif Rahman" size="sm" className="rounded-xl" />
-                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-success rounded-full border-2 border-surface" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-semibold text-xs text-fg group-hover:text-brand transition-colors truncate">
-                      Dr. Asif Rahman
-                    </span>
-                    <span className="text-xs text-fg-muted tabular-nums shrink-0">12m ago</span>
-                  </div>
-                  <p className="text-xs text-fg-muted mt-0.5 line-clamp-1">
-                    Please upload your lab group roster by 5 PM.
+              {liveConversations !== null ? (
+                liveConversations.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-fg-muted">
+                    No direct messages yet. Start a chat with your faculty or peers.
                   </p>
-                </div>
-              </button>
+                ) : (
+                  liveConversations.map((conv) => (
+                    <button
+                      key={conv.id}
+                      type="button"
+                      onClick={() => openDirectMessage(conv.name)}
+                      className="w-full text-left p-3 rounded-xl bg-canvas hover:bg-surface-2 border border-line transition-colors flex items-start gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    >
+                      <div className="relative shrink-0 mt-0.5">
+                        <ProfileAvatar alt={conv.name} size="sm" className="rounded-xl" />
+                        {conv.isOnline && (
+                          <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-success rounded-full border-2 border-surface" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-semibold text-xs text-fg group-hover:text-brand transition-colors truncate">
+                            {conv.name}
+                          </span>
+                          <span className="text-xs text-fg-muted tabular-nums shrink-0">
+                            {conv.lastTime || "Now"}
+                          </span>
+                        </div>
+                        <p className="text-xs text-fg-muted mt-0.5 line-clamp-1">
+                          {conv.lastMessage}
+                        </p>
+                      </div>
+                    </button>
+                  ))
+                )
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openDirectMessage("Dr. Asif Rahman")}
+                    className="w-full text-left p-3 rounded-xl bg-canvas hover:bg-surface-2 border border-line transition-colors flex items-start gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <div className="relative shrink-0 mt-0.5">
+                      <ProfileAvatar alt="Dr. Asif Rahman" size="sm" className="rounded-xl" />
+                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-success rounded-full border-2 border-surface" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-xs text-fg group-hover:text-brand transition-colors truncate">
+                          Dr. Asif Rahman
+                        </span>
+                        <span className="text-xs text-fg-muted tabular-nums shrink-0">12m ago</span>
+                      </div>
+                      <p className="text-xs text-fg-muted mt-0.5 line-clamp-1">
+                        Please upload your lab group roster by 5 PM.
+                      </p>
+                    </div>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => openDirectMessage("Nusrat Jahan")}
-                className="w-full text-left p-3 rounded-xl bg-canvas hover:bg-surface-2 border border-line transition-colors flex items-start gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <div className="relative shrink-0 mt-0.5">
-                  <ProfileAvatar alt="Nusrat Jahan" size="sm" className="rounded-xl" />
-                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-success rounded-full border-2 border-surface" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-semibold text-xs text-fg group-hover:text-brand transition-colors truncate">
-                      Nusrat Jahan
-                    </span>
-                    <span className="text-xs text-fg-muted tabular-nums shrink-0">1h ago</span>
-                  </div>
-                  <p className="text-xs text-fg-muted mt-0.5 line-clamp-1">
-                    Shared the CSE-3101 DP notes in Google Drive.
-                  </p>
-                </div>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => openDirectMessage("Nusrat Jahan")}
+                    className="w-full text-left p-3 rounded-xl bg-canvas hover:bg-surface-2 border border-line transition-colors flex items-start gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <div className="relative shrink-0 mt-0.5">
+                      <ProfileAvatar alt="Nusrat Jahan" size="sm" className="rounded-xl" />
+                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-success rounded-full border-2 border-surface" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-xs text-fg group-hover:text-brand transition-colors truncate">
+                          Nusrat Jahan
+                        </span>
+                        <span className="text-xs text-fg-muted tabular-nums shrink-0">1h ago</span>
+                      </div>
+                      <p className="text-xs text-fg-muted mt-0.5 line-clamp-1">
+                        Shared the CSE-3101 DP notes in Google Drive.
+                      </p>
+                    </div>
+                  </button>
+                </>
+              )}
             </div>
 
             <Button
@@ -540,6 +791,7 @@ export default function DashboardPage() {
           </div>
         </div>
       </section>
+      </MotionSection>
 
       {/* Attendance Modal */}
       <AttendanceScannerModal
@@ -549,6 +801,31 @@ export default function DashboardPage() {
           setAttendanceRecord(student);
         }}
       />
+
+      {/* Official Academic ID Card Modal (In-Place Preview) */}
+      <Modal
+        open={isIdCardModalOpen}
+        onClose={() => setIsIdCardModalOpen(false)}
+        title="Official Academic Identity Card"
+        description="Auto-issued institutional identity card for campus and examination verification."
+        size="lg"
+      >
+        <div className="py-2">
+          <AcademicIdCard
+            role="student"
+            academicId={student.studentId}
+            fullName={student.name}
+            departmentName={student.departmentName}
+            departmentCode={student.departmentCode}
+            photoUrl={studentProfile?.avatar_url || null}
+            section="Section A"
+            semesterName={student.semester}
+            bloodGroup={studentProfile?.blood_group || undefined}
+            phone={student.phone}
+            emergencyPhone={student.emergencyPhone}
+          />
+        </div>
+      </Modal>
     </div>
   );
 }

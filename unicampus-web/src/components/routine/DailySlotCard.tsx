@@ -18,11 +18,13 @@ import { ScheduleSlot } from "./routineData";
 export interface DailySlotCardProps {
   slot: ScheduleSlot;
   index: number;
+  onNotify?: (message: string) => void;
 }
 
 export const DailySlotCard = memo(function DailySlotCard({
   slot,
   index,
+  onNotify,
 }: DailySlotCardProps) {
   if (slot.isBreak) {
     return (
@@ -129,7 +131,9 @@ export const DailySlotCard = memo(function DailySlotCard({
                 title={slot.primaryAction.label}
                 aria-label={slot.primaryAction.label}
                 onClick={() =>
-                  alert(`Connecting to ${slot.instructorName || "Instructor"}'s Live Lecture Room...`)
+                  onNotify?.(
+                    `Live lecture room ready for ${slot.courseCode} with ${slot.instructorName || "Instructor"} (${slot.room}).`
+                  )
                 }
                 className="min-h-[36px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
@@ -247,7 +251,11 @@ export const DailySlotCard = memo(function DailySlotCard({
               type="button"
               title={slot.primaryAction.label}
               aria-label={slot.primaryAction.label}
-              onClick={() => alert(`Launching ${slot.courseTitle} Classroom Link...`)}
+              onClick={() =>
+                onNotify?.(
+                  `${slot.courseCode} (${slot.courseTitle}) is scheduled in ${slot.room} with ${slot.instructorName || "Instructor"}.`
+                )
+              }
               className="min-h-[36px] px-3 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <ExternalLink className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />

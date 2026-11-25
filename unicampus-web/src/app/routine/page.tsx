@@ -2,7 +2,11 @@
 
 import { useState, useMemo, useCallback, useEffect } from "react";
 import { FolderOpen, ExternalLink } from "lucide-react";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { adminService } from "@/lib/services/adminService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { Toast } from "@/components/ui/Toast";
 import type { ClassRoutine } from "@/types/admin";
 import {
   WEEKLY_ROUTINE_DATA,
@@ -49,6 +53,14 @@ function mapAdminSlotToScheduleSlot(r: ClassRoutine, idx: number): ScheduleSlot 
 }
 
 export default function RoutinePage() {
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const isLive = supabaseSyncBridge.isLive() && !isDemoMode;
+  const departments = useMemo(() => adminService.getDepartments(), []);
+  const student = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
+    [currentUser, isDemoMode, departments]
+  );
+
   const [selectedDay, setSelectedDay] = useState<string>("Monday");
   const [viewMode, setViewMode] = useState<"daily" | "weekly">("daily");
   const [filterType, setFilterType] = useState<"all" | "theory" | "lab">("all");
@@ -57,6 +69,10 @@ export default function RoutinePage() {
   const [calendarSyncSuccess, setCalendarSyncSuccess] = useState(false);
   const [swapSubmitted, setSwapSubmitted] = useState(false);
   const [adminRoutines, setAdminRoutines] = useState<ClassRoutine[]>([]);
+  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+    open: false,
+    message: "",
+  });
 
   const loadRoutines = useCallback(() => {
     try {
@@ -68,6 +84,7 @@ export default function RoutinePage() {
   }, []);
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
     queueMicrotask(() => {
       loadRoutines();
     });
@@ -83,23 +100,49 @@ export default function RoutinePage() {
     };
   }, [loadRoutines]);
 
+  // Filter published routines to this student's department & semester
+  const studentRoutines = useMemo(() => {
+    if (!isLive) return adminRoutines;
+    const deptName = student.departmentName.toLowerCase();
+    const deptCode = student.departmentCode.toLowerCase();
+    const semName = student.semester.toLowerCase();
+
+    const deptMatched = adminRoutines.filter((r) => {
+      const rDept = (r.department_name || "").toLowerCase();
+      return (
+        !rDept ||
+        rDept === deptName ||
+        rDept === deptCode ||
+        rDept.includes(deptCode) ||
+        deptName.includes(rDept)
+      );
+    });
+
+    const semMatched = deptMatched.filter((r) => {
+      const rSem = (r.semester_name || "").toLowerCase();
+      return !rSem || rSem === semName || rSem.includes(semName.split(" ")[0]);
+    });
+
+    return semMatched.length > 0 ? semMatched : deptMatched;
+  }, [adminRoutines, isLive, student.departmentCode, student.departmentName, student.semester]);
+
   const activeDaySlots = useMemo(() => {
-    const dayAdminSlots = adminRoutines.filter(
+    const dayAdminSlots = studentRoutines.filter(
       (r) => DAYS_OF_WEEK[r.day_of_week] === selectedDay
     );
     let rawSlots: ScheduleSlot[];
 
-    if (dayAdminSlots.length > 0) {
+    if (isLive) {
+      rawSlots = dayAdminSlots
+        .map(mapAdminSlotToScheduleSlot)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    } else if (dayAdminSlots.length > 0) {
       const mapped = dayAdminSlots.map(mapAdminSlotToScheduleSlot);
       const defaultSlots = WEEKLY_ROUTINE_DATA[selectedDay] || [];
       const breakSlot = defaultSlots.find((s) => s.isBreak);
-      if (breakSlot) {
-        rawSlots = [...mapped, breakSlot].sort((a, b) =>
-          a.startTime.localeCompare(b.startTime)
-        );
-      } else {
-        rawSlots = mapped;
-      }
+      rawSlots = breakSlot
+        ? [...mapped, breakSlot].sort((a, b) => a.startTime.localeCompare(b.startTime))
+        : mapped;
     } else {
       rawSlots = WEEKLY_ROUTINE_DATA[selectedDay] || [];
     }
@@ -111,7 +154,11 @@ export default function RoutinePage() {
       return rawSlots.filter((s) => s.isBreak || s.isLab);
     }
     return rawSlots;
-  }, [adminRoutines, selectedDay, filterType]);
+  }, [studentRoutines, isLive, selectedDay, filterType]);
+
+  const handleNotify = useCallback((message: string) => {
+    setToast({ open: true, message });
+  }, []);
 
   const handlePrint = useCallback(() => {
     window.print();
@@ -155,11 +202,22 @@ export default function RoutinePage() {
             selectedDay={selectedDay}
             activeDaySlots={activeDaySlots}
             onOpenSwapModal={() => setIsSwapModalOpen(true)}
+            onNotify={handleNotify}
           />
-          <RoutineSidebar />
+          <RoutineSidebar
+            departmentId={student.departmentId}
+            departmentName={student.departmentName}
+            isLive={isLive}
+            onNotify={handleNotify}
+          />
         </div>
       ) : (
-        <WeeklyMatrixView selectedDay={selectedDay} />
+        <WeeklyMatrixView
+          selectedDay={selectedDay}
+          routines={isLive ? studentRoutines : undefined}
+          departmentLabel={student.departmentCode}
+          semesterLabel={student.semester}
+        />
       )}
 
       {/* 3. Modals */}
@@ -174,6 +232,11 @@ export default function RoutinePage() {
         submitted={swapSubmitted}
         onClose={() => setIsSwapModalOpen(false)}
         onSubmit={handleSwapSubmit}
+      />
+      <Toast
+        open={toast.open}
+        message={toast.message}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );

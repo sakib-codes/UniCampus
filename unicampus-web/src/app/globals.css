@@ -199,31 +199,45 @@ body {
   scrollbar-gutter: stable;
 }
 
-/* Custom smooth scrollbar */
+/* Refined inset pill scrollbar (Calm Campus) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(107, 110, 128, 0.24) transparent;
+}
+
+.dark * {
+  scrollbar-color: rgba(156, 156, 174, 0.22) transparent;
+}
+
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-track {
   background: transparent;
+  margin: 4px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(107, 110, 128, 0.30);
+  background-color: rgba(107, 110, 128, 0.24);
   border-radius: 9999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--brand);
+  background-color: rgba(107, 110, 128, 0.48);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 .dark ::-webkit-scrollbar-thumb {
-  background: var(--line);
+  background-color: rgba(156, 156, 174, 0.22);
 }
 
 .dark ::-webkit-scrollbar-thumb:hover {
-  background: var(--fg-subtle);
+  background-color: rgba(156, 156, 174, 0.42);
 }
 
 /* Scoped transitions for theme switching & interaction */
@@ -243,6 +257,20 @@ input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
   outline: none;
+}
+
+/* Prevent jarring browser autofill yellow tint in Light & Dark modes */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px var(--surface) inset !important;
+  box-shadow: 0 0 0 1000px var(--surface) inset !important;
+  -webkit-text-fill-color: var(--fg) !important;
+  caret-color: var(--fg);
+  transition: background-color 9999s ease-in-out 0s;
 }
 
 /* YouTube / Facebook / Meta smooth horizontal skeleton shimmer */

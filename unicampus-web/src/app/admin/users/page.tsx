@@ -1,17 +1,36 @@
 "use client";
 
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
-import { Upload, UserPlus, Trash2, CreditCard, Users } from "lucide-react";
-import { Button, Modal, PageHeader, Tabs, TabPanel, Toast } from "@/components/ui";
+import { useRouter } from "next/navigation";
+import {
+  AlertCircle,
+  Ban,
+  Check,
+  Copy,
+  CreditCard,
+  KeyRound,
+  Mail,
+  RefreshCw,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+} from "lucide-react";
+import { Button, Collapse, Modal, PageHeader, Tabs, TabPanel, Toast } from "@/components/ui";
 import { IdCardPrintQueue } from "@/components/admin/users/IdCardPrintQueue";
 import { ID_CARD_REQUESTS_EVENT, idCardService } from "@/lib/services/idCardService";
 import { TableRowsSkeleton } from "@/components/ui/Skeleton";
 import { adminService } from "@/lib/services/adminService";
+import {
+  generateStudentAcademicId,
+  generateTeacherAcademicId,
+} from "@/lib/academicIdGenerator";
+import { notifySystem } from "@/lib/systemNotifications";
 import type { Department } from "@/types/admin";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
-  DEPT_META,
   mapProfileToUserRecord,
+  resolveDepartmentRecord,
   resolveDeptKey,
   type DeptKey,
   type RoleTab,
@@ -23,7 +42,8 @@ import { UsersModals } from "@/components/admin/users/UsersModals";
 import { RegistrationReviewModal } from "@/components/admin/users/RegistrationReviewModal";
 
 export default function AdminUsersPage() {
-  const { currentUser, isDeptAdmin } = useAdminAuth();
+  const router = useRouter();
+  const { currentUser, isDeptAdmin, startPreviewAs } = useAdminAuth();
 
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
@@ -43,27 +63,60 @@ export default function AdminUsersPage() {
   const [reviewingUser, setReviewingUser] = useState<UserRecord | null>(null);
   const [reviewRejectMode, setReviewRejectMode] = useState(false);
   const [deletingUser, setDeletingUser] = useState<UserRecord | null>(null);
+  const [suspendTarget, setSuspendTarget] = useState<UserRecord | null>(null);
+  const [resetTarget, setResetTarget] = useState<UserRecord | null>(null);
+  const [resetMode, setResetMode] = useState<"email" | "temp">("email");
+  const [tempPasswordInput, setTempPasswordInput] = useState("");
+  const [tempPasswordCopied, setTempPasswordCopied] = useState(false);
+  const [resetErrorMsg, setResetErrorMsg] = useState("");
+  const [isSendingReset, setIsSendingReset] = useState(false);
+  const [holdTarget, setHoldTarget] = useState<{
+    user: UserRecord;
+    holdType: "academic" | "financial";
+  } | null>(null);
+  const [holdReason, setHoldReason] = useState("");
   const [editingUser, setEditingUser] = useState<UserRecord | null>(null);
   const [editRole, setEditRole] = useState<"student" | "teacher" | "admin">("student");
   const [editDeptKey, setEditDeptKey] = useState<DeptKey>("cse");
   const [editSemester, setEditSemester] = useState<string>("1st Semester");
-  const [editTeacherCode, setEditTeacherCode] = useState<string>("");
+  const [editAcademicId, setEditAcademicId] = useState<string>("");
+  const [editIdError, setEditIdError] = useState<string>("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const [inviteName, setInviteName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"student" | "teacher" | "admin">("student");
   const [inviteDept, setInviteDept] = useState<DeptKey>("cse");
+  const [inviteSemester, setInviteSemester] = useState<string>("1st Semester");
   const [inviteId, setInviteId] = useState("");
+  const [isInviting, setIsInviting] = useState(false);
+
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvParsedRows, setCsvParsedRows] = useState<
+    Array<{
+      full_name: string;
+      email: string;
+      role: "student" | "teacher" | "admin";
+      department_code: string;
+      semester_name: string;
+      academic_id: string;
+    }>
+  >([]);
 
   const popoverRef = useRef<HTMLDivElement>(null);
 
   // Sync users with adminService, live Supabase, and event bus
   useEffect(() => {
     const syncProfiles = () => {
+      const depts = adminService.getDepartments();
       const profiles = adminService.getProfiles();
-      setUsers(profiles.map((p, idx) => mapProfileToUserRecord(p, idx)));
-      setLiveDepartments(adminService.getDepartments());
+      setLiveDepartments(depts);
+      setUsers(profiles.map((p, idx) => mapProfileToUserRecord(p, idx, depts)));
+      if (depts.length > 0 && !isDeptAdmin) {
+        setInviteDept((prev) =>
+          depts.some((d) => d.code.toLowerCase() === prev) ? prev : depts[0].code.toLowerCase()
+        );
+      }
     };
     syncProfiles();
     void adminService
@@ -75,24 +128,26 @@ export default function AdminUsersPage() {
         setIsHydrating(false);
       });
     window.addEventListener("unicampus:profiles-updated", syncProfiles);
+    window.addEventListener("unicampus:departments-updated", syncProfiles);
     window.addEventListener("storage", syncProfiles);
     return () => {
       window.removeEventListener("unicampus:profiles-updated", syncProfiles);
+      window.removeEventListener("unicampus:departments-updated", syncProfiles);
       window.removeEventListener("storage", syncProfiles);
     };
-  }, []);
+  }, [isDeptAdmin]);
 
   // Lock department filters if dept admin
   useEffect(() => {
     if (isDeptAdmin && currentUser) {
       queueMicrotask(() => {
-        const key = resolveDeptKey(currentUser);
+        const key = resolveDeptKey(currentUser, liveDepartments);
         setSelectedDept(key);
         setInviteDept(key);
         setEditDeptKey(key);
       });
     }
-  }, [isDeptAdmin, currentUser]);
+  }, [isDeptAdmin, currentUser, liveDepartments]);
 
   // Keep ID card print queue badge count synced (department-scoped)
   useEffect(() => {
@@ -114,14 +169,25 @@ export default function AdminUsersPage() {
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
-        const target = event.target as HTMLElement;
-        if (target.closest("[data-action-trigger]")) return;
-        setOpenPopoverId(null);
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest("[data-action-trigger]") ||
+        target.closest("[data-action-menu]")
+      ) {
+        return;
       }
+      setOpenPopoverId(null);
+    }
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpenPopoverId(null);
     }
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
   }, []);
 
   const triggerToast = useCallback((msg: string) => {
@@ -196,74 +262,237 @@ export default function AdminUsersPage() {
     setEditRole(user.role);
     setEditDeptKey(user.deptKey);
     setEditSemester(user.semesterName || "1st Semester");
-    setEditTeacherCode(user.teacherCode || "");
+    setEditAcademicId(
+      user.role === "student"
+        ? user.studentId || (user.id !== "Pending" ? user.id : "")
+        : user.teacherCode || (user.id !== "Pending" ? user.id : "")
+    );
+    setEditIdError("");
     setOpenPopoverId(null);
   }, []);
 
+  const handleAutoGenerateEditId = useCallback(() => {
+    const deptRecord = resolveDepartmentRecord(editDeptKey, liveDepartments);
+    const profiles = adminService.getProfiles();
+    const generated =
+      editRole === "student"
+        ? generateStudentAcademicId(deptRecord.code, profiles)
+        : generateTeacherAcademicId(deptRecord.code, profiles);
+    setEditAcademicId(generated);
+    setEditIdError("");
+  }, [editDeptKey, editRole, liveDepartments]);
+
   const handleSaveRoleChanges = useCallback(() => {
     if (!editingUser) return;
-    const deptMeta = DEPT_META[editDeptKey];
+    const trimmedId = editAcademicId.trim();
+    if (trimmedId) {
+      const normalized = trimmedId.toUpperCase();
+      const conflict = users.find(
+        (u) =>
+          u.profileId !== editingUser.profileId &&
+          ((u.studentId && u.studentId.trim().toUpperCase() === normalized) ||
+            (u.teacherCode && u.teacherCode.trim().toUpperCase() === normalized) ||
+            (u.id && u.id.trim().toUpperCase() === normalized))
+      );
+      if (conflict) {
+        setEditIdError(
+          `ID "${trimmedId}" is already assigned to ${conflict.name}. Please choose a unique ID.`
+        );
+        return;
+      }
+    }
+
+    const deptRecord = resolveDepartmentRecord(editDeptKey, liveDepartments);
     const nextRoleLabel =
       editRole === "admin" ? "Admin" : editRole === "teacher" ? "Teacher" : "Student";
 
     setUsers((prev) =>
       prev.map((u) =>
-        u.id === editingUser.id
+        u.profileId === editingUser.profileId
           ? {
               ...u,
+              id: trimmedId || u.id,
               role: editRole,
               roleLabel: nextRoleLabel,
               deptKey: editDeptKey,
-              department: deptMeta.fullName,
-              semesterName: editRole === "student" ? editSemester : u.semesterName,
-              teacherCode: editRole === "teacher" ? editTeacherCode : u.teacherCode,
+              departmentId: deptRecord.id,
+              department: deptRecord.fullName,
+              semesterName: editRole === "student" ? editSemester : null,
+              studentId: editRole === "student" ? trimmedId || null : null,
+              teacherCode: editRole !== "student" ? trimmedId || null : null,
             }
           : u
       )
     );
 
-    adminService.updateProfile(editingUser.profileId, {
-      role: editRole,
-      department_id: deptMeta.id,
-      department_name: deptMeta.fullName,
-      ...(editRole === "student" ? { semester_name: editSemester } : {}),
-      ...(editRole === "teacher" ? { teacher_code: editTeacherCode } : {}),
-    });
+    adminService.updateProfile(
+      editingUser.profileId,
+      {
+        role: editRole,
+        department_id: deptRecord.id,
+        department_name: deptRecord.fullName,
+        ...(editRole === "student"
+          ? { semester_name: editSemester, student_id: trimmedId || null, teacher_code: null }
+          : { teacher_code: trimmedId || null, student_id: null }),
+      },
+      currentUser?.full_name || "Admin"
+    );
 
     const targetName = editingUser.name;
     setEditingUser(null);
-    triggerToast(`Updated role permissions for ${targetName}.`);
-  }, [editDeptKey, editRole, editSemester, editTeacherCode, editingUser, triggerToast]);
+    setEditIdError("");
+    triggerToast(
+      trimmedId
+        ? `Updated ${targetName} (${trimmedId}) successfully.`
+        : `Saved live role & department assignment for ${targetName}.`
+    );
+  }, [
+    currentUser?.full_name,
+    editAcademicId,
+    editDeptKey,
+    editRole,
+    editSemester,
+    editingUser,
+    liveDepartments,
+    triggerToast,
+    users,
+  ]);
+
+  const generateTempPassword = useCallback(() => {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+    let rand = "";
+    for (let i = 0; i < 6; i += 1) {
+      rand += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return `UC#${rand}`;
+  }, []);
 
   const handleResetPassword = useCallback(
     (user: UserRecord) => {
       setOpenPopoverId(null);
-      triggerToast(`Password reset link dispatched to ${user.email}.`);
+      setResetMode("email");
+      setTempPasswordInput(generateTempPassword());
+      setTempPasswordCopied(false);
+      setResetErrorMsg("");
+      setResetTarget(user);
     },
-    [triggerToast]
+    [generateTempPassword]
   );
+
+  const handleConfirmResetPassword = useCallback(async () => {
+    if (!resetTarget || isSendingReset) return;
+    setResetErrorMsg("");
+    setIsSendingReset(true);
+    try {
+      if (resetMode === "email") {
+        const res = await adminService.sendPasswordResetEmail(resetTarget.email);
+        if (res.ok) {
+          notifySystem({
+            title: "Password Reset Link Sent",
+            message: `Recovery email dispatched to ${resetTarget.email}.`,
+            tone: "success",
+          });
+          setResetTarget(null);
+        } else {
+          setResetErrorMsg(
+            res.error || `Unable to send password reset link to ${resetTarget.email}.`
+          );
+        }
+      } else {
+        const trimmedPass = tempPasswordInput.trim();
+        if (trimmedPass.length < 6) {
+          setResetErrorMsg("Temporary password must be at least 6 characters.");
+          return;
+        }
+        const res = await adminService.setTemporaryPassword(
+          resetTarget.profileId,
+          resetTarget.email,
+          trimmedPass,
+          currentUser?.full_name || "Admin"
+        );
+        if (res.ok) {
+          if (typeof navigator !== "undefined" && navigator.clipboard) {
+            navigator.clipboard.writeText(trimmedPass).catch(() => {});
+          }
+          notifySystem({
+            title: "Temporary Password Active",
+            message: `Copied "${trimmedPass}" for ${resetTarget.name}. They will be prompted to set a new password upon sign-in.`,
+            tone: "success",
+            durationMs: 6500,
+          });
+          setResetTarget(null);
+        } else {
+          setResetErrorMsg(res.error || "Unable to set temporary password.");
+        }
+      }
+    } finally {
+      setIsSendingReset(false);
+    }
+  }, [currentUser?.full_name, isSendingReset, resetMode, resetTarget, tempPasswordInput]);
 
   const handleImpersonate = useCallback(
     (user: UserRecord) => {
       setOpenPopoverId(null);
-      triggerToast(`Previewing portal view for ${user.name} (${user.roleLabel}).`);
+      const liveProfile = adminService
+        .getProfiles()
+        .find((p) => p.id === user.profileId);
+
+      if (!liveProfile) {
+        notifySystem({
+          title: "Profile Unavailable",
+          message: `Could not load live profile record for ${user.name}.`,
+          tone: "warning",
+        });
+        return;
+      }
+
+      startPreviewAs(liveProfile);
+      if (liveProfile.role === "teacher") {
+        router.push("/teacher/dashboard");
+      } else if (liveProfile.role === "admin") {
+        router.push("/admin/dashboard");
+      } else {
+        router.push("/dashboard");
+      }
     },
-    [triggerToast]
+    [router, startPreviewAs]
   );
 
   const handleSuspendToggle = useCallback(
     (user: UserRecord) => {
+      setOpenPopoverId(null);
+      if (user.email.toLowerCase() === (currentUser?.email || "").toLowerCase()) {
+        notifySystem({
+          title: "Action Blocked",
+          message: "You cannot suspend your own active administrator account.",
+          tone: "warning",
+        });
+        return;
+      }
       if (user.status === "suspended") {
         adminService.reactivateProfile(user.profileId);
-        triggerToast(`Restored active access for ${user.name}.`);
+        notifySystem({
+          title: "Account Restored",
+          message: `Restored active portal access for ${user.name}.`,
+          tone: "success",
+        });
       } else {
-        adminService.suspendProfile(user.profileId);
-        triggerToast(`Access suspended for ${user.name}.`);
+        setSuspendTarget(user);
       }
-      setOpenPopoverId(null);
     },
-    [triggerToast]
+    [currentUser?.email]
   );
+
+  const handleConfirmSuspend = useCallback(() => {
+    if (!suspendTarget) return;
+    adminService.suspendProfile(suspendTarget.profileId);
+    notifySystem({
+      title: "Account Suspended",
+      message: `Portal access paused for ${suspendTarget.name} (${suspendTarget.id}).`,
+      tone: "warning",
+    });
+    setSuspendTarget(null);
+  }, [suspendTarget]);
 
   const handleApproveUser = useCallback(
     (user: UserRecord) => {
@@ -301,62 +530,195 @@ export default function AdminUsersPage() {
 
   const handleToggleHold = useCallback(
     (user: UserRecord, holdType: "academic" | "financial") => {
-      const isCurrentlyHeld =
-        holdType === "academic" ? user.academic_hold : user.financial_hold;
-      const actionLabel = isCurrentlyHeld ? "Cleared" : "Placed";
-      const reason = isCurrentlyHeld
-        ? `Administrative resolution by ${currentUser?.full_name || "Academic Registry"}`
-        : `Administrative review: ${
-            holdType === "academic"
-              ? "Course prerequisite compliance check"
-              : "Tuition dues review"
-          }`;
-
-      adminService.toggleStudentHold(user.profileId, holdType, !isCurrentlyHeld, reason);
-      triggerToast(
-        `${holdType === "academic" ? "Academic" : "Financial"} hold ${actionLabel.toLowerCase()} for ${user.name}.`
-      );
       setOpenPopoverId(null);
+      const isCurrentlyHeld =
+        holdType === "academic" ? Boolean(user.academic_hold) : Boolean(user.financial_hold);
+
+      if (isCurrentlyHeld) {
+        const reason = `Administrative resolution by ${currentUser?.full_name || "Academic Registry"}`;
+        adminService.toggleStudentHold(user.profileId, holdType, false, reason);
+        notifySystem({
+          title: `${holdType === "academic" ? "Academic" : "Financial"} Hold Lifted`,
+          message: `Restored full registration & report access for ${user.name}.`,
+          tone: "success",
+        });
+      } else {
+        setHoldReason(
+          holdType === "academic"
+            ? "Course prerequisite compliance check required with department advisor."
+            : "Outstanding semester tuition dues pending clearance."
+        );
+        setHoldTarget({ user, holdType });
+      }
     },
-    [currentUser, triggerToast]
+    [currentUser?.full_name]
   );
 
-  const handleCreateUser = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inviteName.trim() || !inviteEmail.trim()) return;
-
-    // Dept admin can only invite for their dept and cannot create admin
-    const finalRole = isDeptAdmin && inviteRole === "admin" ? "student" : inviteRole;
-    const finalDeptKey = isDeptAdmin && currentUser ? resolveDeptKey(currentUser) : inviteDept;
-    const deptMeta = DEPT_META[finalDeptKey];
-    const generatedId = inviteId.trim() || `GEN-${Math.floor(1000 + Math.random() * 9000)}`;
-
-    const created = adminService.createProfile({
-      full_name: inviteName.trim(),
-      email: inviteEmail.trim(),
-      role: finalRole,
-      admin_role: finalRole === "admin" ? "dept_admin" : undefined,
-      department_id: deptMeta.id,
-      department_name: deptMeta.fullName,
-      semester_id: finalRole === "student" ? "sem-cse-1" : null,
-      semester_name: finalRole === "student" ? "1st Semester" : null,
-      teacher_code: finalRole !== "student" ? generatedId : null,
-      student_id: finalRole === "student" ? generatedId : null,
-      avatar_url: "",
-      is_approved: true,
+  const handleConfirmPlaceHold = useCallback(() => {
+    if (!holdTarget) return;
+    const { user, holdType } = holdTarget;
+    const finalReason =
+      holdReason.trim() ||
+      (holdType === "academic"
+        ? "Academic advising review required."
+        : "Pending tuition dues clearance.");
+    adminService.toggleStudentHold(user.profileId, holdType, true, finalReason);
+    notifySystem({
+      title: `${holdType === "academic" ? "Academic" : "Financial"} Hold Placed`,
+      message: `Applied ${holdType} hold on ${user.name} (${user.id}).`,
+      tone: "warning",
     });
+    setHoldTarget(null);
+    setHoldReason("");
+  }, [holdReason, holdTarget]);
 
-    const newUser = mapProfileToUserRecord(created, 0);
-    newUser.lastLogin = "Invited";
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteName.trim() || !inviteEmail.trim() || isInviting) return;
 
-    setUsers((prev) => [newUser, ...prev]);
-    setCurrentPage(1);
-    setIsInviteModalOpen(false);
-    setInviteName("");
-    setInviteEmail("");
-    setInviteId("");
-    triggerToast(`Successfully invited and provisioned account for ${newUser.name}.`);
+    setIsInviting(true);
+    try {
+      const finalRole = isDeptAdmin && inviteRole === "admin" ? "student" : inviteRole;
+      const finalDeptKey =
+        isDeptAdmin && currentUser ? resolveDeptKey(currentUser, liveDepartments) : inviteDept;
+      const deptRecord = resolveDepartmentRecord(finalDeptKey, liveDepartments);
+      const customId = inviteId.trim() || null;
+
+      const { profile: created, tempPassword, warning } = await adminService.inviteUserAsync(
+        {
+          full_name: inviteName.trim(),
+          email: inviteEmail.trim(),
+          role: finalRole,
+          admin_role: finalRole === "admin" ? "dept_admin" : undefined,
+          department_id: deptRecord.id,
+          department_name: deptRecord.fullName,
+          semester_id: null,
+          semester_name: finalRole === "student" ? inviteSemester : null,
+          teacher_code: finalRole !== "student" ? customId : null,
+          student_id: finalRole === "student" ? customId : null,
+          avatar_url: "",
+          is_approved: true,
+        },
+        "UniCampus#2026",
+        currentUser?.full_name || "Admin"
+      );
+
+      const newUser = mapProfileToUserRecord(created, 0, liveDepartments);
+      setUsers((prev) => [
+        newUser,
+        ...prev.filter((u) => u.profileId !== newUser.profileId),
+      ]);
+      setCurrentPage(1);
+      setIsInviteModalOpen(false);
+      setInviteName("");
+      setInviteEmail("");
+      setInviteId("");
+      triggerToast(
+        warning
+          ? `Provisioned ${newUser.name} (${warning})`
+          : `Provisioned ${newUser.name} (${newUser.email}) • Temp password: ${tempPassword}`
+      );
+    } finally {
+      setIsInviting(false);
+    }
   };
+
+  const handleDownloadCsvTemplate = useCallback(() => {
+    const sample = [
+      "full_name,email,role,department_code,semester_name,academic_id",
+      "Tanvir Mahmud,tanvir.mahmud@unicampus.edu,student,CSE,1st Semester,",
+      "Dr. Sabrina Noor,sabrina.noor@unicampus.edu,teacher,EEE,,",
+    ].join("\r\n");
+    const blob = new Blob([sample], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "unicampus-users-import-template.csv";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    triggerToast("Downloaded unicampus-users-import-template.csv.");
+  }, [triggerToast]);
+
+  const handleSelectCsvFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const lines = text
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.length <= 1) {
+          triggerToast("CSV file is empty or missing data rows.");
+          return;
+        }
+        const parsed = lines
+          .slice(1)
+          .map((line) => {
+            const cols = line.split(",").map((c) => c.replace(/^"|"$/g, "").trim());
+            const rawRole = (cols[2] || "student").toLowerCase();
+            const role: "student" | "teacher" | "admin" =
+              rawRole === "teacher" || rawRole === "faculty"
+                ? "teacher"
+                : rawRole === "admin" && !isDeptAdmin
+                ? "admin"
+                : "student";
+            return {
+              full_name: cols[0] || "",
+              email: cols[1] || "",
+              role,
+              department_code: cols[3] || inviteDept.toUpperCase(),
+              semester_name: cols[4] || "1st Semester",
+              academic_id: cols[5] || "",
+            };
+          })
+          .filter((r) => r.full_name && r.email.includes("@"));
+        setCsvFileName(file.name);
+        setCsvParsedRows(parsed);
+      } catch {
+        triggerToast("Could not read CSV file.");
+      }
+    },
+    [inviteDept, isDeptAdmin, triggerToast]
+  );
+
+  const handleProcessCsvImport = useCallback(async () => {
+    if (csvParsedRows.length === 0) {
+      triggerToast("Please select a valid CSV file with at least 1 user row first.");
+      return;
+    }
+    let importedCount = 0;
+    for (const row of csvParsedRows) {
+      const deptKey =
+        isDeptAdmin && currentUser
+          ? resolveDeptKey(currentUser, liveDepartments)
+          : row.department_code.toLowerCase();
+      const deptRecord = resolveDepartmentRecord(deptKey, liveDepartments);
+      await adminService.inviteUserAsync(
+        {
+          full_name: row.full_name,
+          email: row.email,
+          role: row.role,
+          department_id: deptRecord.id,
+          department_name: deptRecord.fullName,
+          semester_id: null,
+          semester_name: row.role === "student" ? row.semester_name : null,
+          student_id: row.role === "student" && row.academic_id ? row.academic_id : null,
+          teacher_code: row.role !== "student" && row.academic_id ? row.academic_id : null,
+          avatar_url: "",
+          is_approved: true,
+        },
+        "UniCampus#2026",
+        currentUser?.full_name || "Admin"
+      );
+      importedCount++;
+    }
+    setIsCsvModalOpen(false);
+    setCsvFileName(null);
+    setCsvParsedRows([]);
+    triggerToast(`Imported and provisioned ${importedCount} user ${importedCount === 1 ? "account" : "accounts"}.`);
+  }, [csvParsedRows, currentUser, isDeptAdmin, liveDepartments, triggerToast]);
 
   const handleRequestDeleteUser = useCallback((user: UserRecord) => {
     setDeletingUser(user);
@@ -524,6 +886,267 @@ export default function AdminUsersPage() {
         onReject={handleConfirmRejectWithReason}
       />
 
+      {/* Hold Reason Confirmation Modal */}
+      <Modal
+        open={Boolean(holdTarget)}
+        onClose={() => setHoldTarget(null)}
+        size="sm"
+        title={
+          holdTarget?.holdType === "academic"
+            ? "Place Academic Hold"
+            : "Place Financial Hold"
+        }
+        description="The student will see this notice immediately on their dashboard until the hold is lifted."
+      >
+        {holdTarget && (
+          <div className="space-y-4 pt-1">
+            <div className="p-3 rounded-xl bg-warning-light/60 border border-warning/30 text-xs flex items-center gap-2.5">
+              {holdTarget.holdType === "academic" ? (
+                <AlertCircle className="w-4 h-4 text-warning shrink-0" />
+              ) : (
+                <CreditCard className="w-4 h-4 text-warning shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="font-semibold text-fg truncate">{holdTarget.user.name}</div>
+                <div className="font-mono text-[11px] text-fg-muted">{holdTarget.user.id}</div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(holdTarget.holdType === "academic"
+                ? [
+                    "Course prerequisite compliance check required.",
+                    "Mandatory academic advising review before enrollment.",
+                    "Incomplete admission verification documents.",
+                  ]
+                : [
+                    "Outstanding semester tuition dues pending clearance.",
+                    "Unsettled lab or examination fee balance.",
+                    "Payment receipt verification required by Accounts.",
+                  ]
+              ).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setHoldReason(preset)}
+                  className="px-2.5 py-1 rounded-lg bg-surface-2 border border-line hover:border-brand/50 text-[11px] text-fg-muted hover:text-fg text-left cursor-pointer transition-colors"
+                >
+                  + {preset}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="hold-reason-input" className="text-xs font-semibold text-fg block">
+                Hold Reason (Visible to Student)
+              </label>
+              <textarea
+                id="hold-reason-input"
+                rows={3}
+                value={holdReason}
+                onChange={(e) => setHoldReason(e.target.value)}
+                placeholder="Explain why this hold is being placed and how the student can resolve it..."
+                className="w-full rounded-xl bg-surface-2 border border-line focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/15 p-3 text-xs text-fg resize-none"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
+              <Button variant="secondary" size="sm" onClick={() => setHoldTarget(null)}>
+                Cancel
+              </Button>
+              <Button variant="primary" size="sm" onClick={handleConfirmPlaceHold}>
+                Place Hold
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Suspend Account Confirmation Modal */}
+      <Modal
+        open={Boolean(suspendTarget)}
+        onClose={() => setSuspendTarget(null)}
+        size="sm"
+        title="Suspend User Account"
+        description="Suspended users are immediately blocked from signing in until reactivated."
+      >
+        {suspendTarget && (
+          <div className="space-y-4 pt-1">
+            <div className="p-3.5 rounded-xl bg-warning-light/60 border border-warning/30 space-y-1 text-xs">
+              <div className="font-semibold text-fg">{suspendTarget.name}</div>
+              <div className="text-fg-muted">{suspendTarget.email}</div>
+              <div className="font-mono text-warning text-[11px]">
+                {suspendTarget.roleLabel} • ID: {suspendTarget.id}
+              </div>
+            </div>
+            <p className="text-xs text-fg-muted leading-relaxed">
+              This preserves all academic records, grades, and payment history while temporarily pausing portal access. You can unsuspend anytime.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
+              <Button variant="secondary" size="sm" onClick={() => setSuspendTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                leftIcon={<Ban className="w-3.5 h-3.5" />}
+                onClick={handleConfirmSuspend}
+              >
+                Suspend Account
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Reset Password Dual-Mode Modal (Auto Reset Link + Direct Temporary Password) */}
+      <Modal
+        open={Boolean(resetTarget)}
+        onClose={() => !isSendingReset && setResetTarget(null)}
+        size="md"
+        title="Reset User Password"
+        description="Send an automatic recovery email or issue a temporary password that prompts the user to set a new one on login."
+      >
+        {resetTarget && (
+          <div className="space-y-4 pt-1">
+            <div className="p-3.5 rounded-xl bg-surface-2 border border-line space-y-1 text-xs">
+              <div className="font-semibold text-fg">{resetTarget.name}</div>
+              <div className="font-mono text-brand text-[12px]">{resetTarget.email}</div>
+              <div className="text-fg-muted">
+                {resetTarget.roleLabel} • ID: {resetTarget.id}
+              </div>
+            </div>
+
+            <Tabs
+              value={resetMode}
+              onChange={(v) => {
+                setResetMode(v as "email" | "temp");
+                setResetErrorMsg("");
+              }}
+              ariaLabel="Password reset method"
+              layoutId="admin-reset-password-mode"
+              tabs={[
+                {
+                  id: "email",
+                  label: "Send Reset Link",
+                  icon: <Mail className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: "temp",
+                  label: "Temporary Password",
+                  icon: <KeyRound className="w-3.5 h-3.5" />,
+                },
+              ]}
+            />
+
+            <div className="!mt-0">
+              <Collapse open={resetMode === "email"} spacingClassName="pt-4">
+                <p className="text-xs text-fg-muted leading-relaxed">
+                  Dispatches an official Supabase recovery link to{" "}
+                  <strong className="text-fg">{resetTarget.email}</strong>. Clicking the link opens{" "}
+                  <code className="font-mono text-fg">/forgot-password</code> so the user can choose a new password directly.
+                </p>
+              </Collapse>
+
+              <Collapse open={resetMode === "temp"} spacingClassName="pt-4">
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="admin-temp-password"
+                      className="text-xs font-semibold text-fg block"
+                    >
+                      Temporary Password *
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="admin-temp-password"
+                        type="text"
+                        value={tempPasswordInput}
+                        onChange={(e) => {
+                          setTempPasswordInput(e.target.value);
+                          if (resetErrorMsg) setResetErrorMsg("");
+                        }}
+                        placeholder="Minimum 6 characters"
+                        className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-surface-2 border border-line font-mono text-sm text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTempPasswordInput(generateTempPassword());
+                          setTempPasswordCopied(false);
+                        }}
+                        title="Generate random temporary password"
+                        className="h-11 px-3 rounded-xl bg-surface-2 hover:bg-canvas border border-line text-xs font-semibold text-fg inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-brand" />
+                        <span>Generate</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (typeof navigator !== "undefined" && navigator.clipboard) {
+                            navigator.clipboard.writeText(tempPasswordInput).catch(() => {});
+                          }
+                          setTempPasswordCopied(true);
+                          setTimeout(() => setTempPasswordCopied(false), 1800);
+                        }}
+                        title="Copy temporary password"
+                        className="h-11 px-3 rounded-xl bg-surface-2 hover:bg-canvas border border-line text-xs font-semibold text-fg inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                      >
+                        {tempPasswordCopied ? (
+                          <Check className="w-3.5 h-3.5 text-success" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-xs text-fg-muted leading-relaxed">
+                    Share this temporary password with{" "}
+                    <strong className="text-fg">{resetTarget.name}</strong>. As soon as they sign in with it, UniCampus will prompt them to create their own permanent password.
+                  </p>
+                </div>
+              </Collapse>
+            </div>
+
+            <Collapse open={Boolean(resetErrorMsg)} suppressStackMargin spacingClassName="pt-1">
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger font-medium leading-relaxed"
+              >
+                {resetErrorMsg}
+              </div>
+            </Collapse>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isSendingReset}
+                onClick={() => setResetTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={isSendingReset}
+                leftIcon={
+                  resetMode === "email" ? (
+                    <Mail className="w-3.5 h-3.5" />
+                  ) : (
+                    <KeyRound className="w-3.5 h-3.5" />
+                  )
+                }
+                onClick={() => void handleConfirmResetPassword()}
+              >
+                {resetMode === "email" ? "Send Reset Link" : "Set Temporary Password"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       {/* Delete User Confirmation Modal */}
       <Modal
         open={Boolean(deletingUser)}
@@ -573,16 +1196,24 @@ export default function AdminUsersPage() {
         onInviteRoleChange={setInviteRole}
         inviteDept={inviteDept}
         onInviteDeptChange={setInviteDept}
+        inviteSemester={inviteSemester}
+        onInviteSemesterChange={setInviteSemester}
         inviteId={inviteId}
         onInviteIdChange={setInviteId}
         onCreateUser={handleCreateUser}
+        isInviting={isInviting}
+        departments={liveDepartments}
         isCsvModalOpen={isCsvModalOpen}
-        onCloseCsvModal={() => setIsCsvModalOpen(false)}
-        onDownloadTemplate={() => triggerToast("Sample roster CSV template downloaded.")}
-        onProcessCsvImport={() => {
+        onCloseCsvModal={() => {
           setIsCsvModalOpen(false);
-          triggerToast("Imported 124 students from CSE_2026_Batch.csv.");
+          setCsvFileName(null);
+          setCsvParsedRows([]);
         }}
+        onDownloadTemplate={handleDownloadCsvTemplate}
+        onProcessCsvImport={handleProcessCsvImport}
+        onSelectCsvFile={handleSelectCsvFile}
+        csvFileName={csvFileName}
+        csvRowCount={csvParsedRows.length}
         editingUser={editingUser}
         onCloseEditModal={() => setEditingUser(null)}
         editRole={editRole}
@@ -591,8 +1222,13 @@ export default function AdminUsersPage() {
         onEditDeptKeyChange={setEditDeptKey}
         editSemester={editSemester}
         onEditSemesterChange={setEditSemester}
-        editTeacherCode={editTeacherCode}
-        onEditTeacherCodeChange={setEditTeacherCode}
+        editAcademicId={editAcademicId}
+        onEditAcademicIdChange={(val) => {
+          setEditAcademicId(val);
+          if (editIdError) setEditIdError("");
+        }}
+        onAutoGenerateEditId={handleAutoGenerateEditId}
+        editIdError={editIdError}
         onSaveRoleChanges={handleSaveRoleChanges}
         isDeptAdmin={isDeptAdmin}
       />

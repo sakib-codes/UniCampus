@@ -2,6 +2,15 @@
  * UniCampus Course Advising & Pre-Registration Engine Data Layer
  */
 
+import type {
+  ClassRoutine,
+  CreditMode,
+  Department,
+  Semester,
+  Subject,
+  SubjectCreditMode,
+} from "@/types/admin";
+
 export interface CourseSection {
   id: string;
   sectionName: string; // "Section A", "Section B", etc.
@@ -23,6 +32,9 @@ export interface AdvisingCourse {
   type: "Theory" | "Lab";
   category: "Core Requirement" | "Major Elective" | "Open Elective";
   department: string;
+  creditMode: SubjectCreditMode;
+  isLocked: boolean;
+  isOptionalSubject?: boolean;
   prerequisites: string[]; // ["CSE-3101"]
   prereqMet: boolean;
   prereqGrade?: string; // "A"
@@ -45,6 +57,187 @@ export interface AdvisingClash {
   timeSlot: string;
 }
 
+const DAY_FULL_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+
+function parseTimeMinutes(hhmm: string): number {
+  const clean = hhmm.trim();
+  const match = clean.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return 600;
+  let h = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  const mer = match[3]?.toUpperCase();
+  if (mer === "PM" && h < 12) h += 12;
+  if (mer === "AM" && h === 12) h = 0;
+  return h * 60 + m;
+}
+
+/**
+ * Builds dynamic Course Advising Offerings from live Supabase subjects & routines
+ */
+export function buildLiveAdvisingOfferings(options: {
+  subjects: Subject[];
+  routines: ClassRoutine[];
+  departments: Department[];
+  semesters?: Semester[];
+  departmentId?: string;
+  departmentCode?: string;
+  semesterName?: string;
+  effectiveMode?: CreditMode;
+  lockedCourseCodes?: readonly string[];
+}): AdvisingCourse[] {
+  const {
+    subjects,
+    routines,
+    departments,
+    semesters = [],
+    departmentId,
+    departmentCode,
+    semesterName,
+    effectiveMode,
+    lockedCourseCodes,
+  } = options;
+
+  if (subjects.length === 0) return [];
+
+  const deptMap = new Map(departments.map((d) => [d.id, d]));
+  const semMap = new Map(semesters.map((s) => [s.id, s.name]));
+  const lockedSet = lockedCourseCodes ? new Set(lockedCourseCodes) : null;
+
+  // Filter subjects by student's department when available
+  const deptSubjects = subjects.filter((s) => {
+    if (!departmentId && !departmentCode) return true;
+    if (departmentId && s.department_id === departmentId) return true;
+    const dept = deptMap.get(s.department_id);
+    if (
+      departmentCode &&
+      dept &&
+      dept.code.toLowerCase() === departmentCode.toLowerCase()
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  const pool = deptSubjects.length > 0 ? deptSubjects : subjects;
+  const semFiltered = semesterName
+    ? pool.filter((s) => {
+        const sName = semMap.get(s.semester_id);
+        return sName === semesterName;
+      })
+    : [];
+
+  const finalSubjects = semFiltered.length > 0 ? semFiltered : pool;
+
+  return finalSubjects.map((sub, idx) => {
+    const dept = deptMap.get(sub.department_id);
+    const matchingRoutines = routines.filter(
+      (r) => r.subject_code.toUpperCase() === sub.code.toUpperCase()
+    );
+
+    let sections: CourseSection[] = [];
+    if (matchingRoutines.length > 0) {
+      const groupedBySec = new Map<string, ClassRoutine[]>();
+      for (const r of matchingRoutines) {
+        const secKey = r.section || "Section A";
+        const arr = groupedBySec.get(secKey) || [];
+        arr.push(r);
+        groupedBySec.set(secKey, arr);
+      }
+
+      sections = Array.from(groupedBySec.entries()).map(([secName, rows], sIdx) => {
+        const first = rows[0];
+        const days = Array.from(
+          new Set(rows.map((r) => DAY_FULL_NAMES[r.day_of_week] || "Monday"))
+        );
+        return {
+          id: `${sub.code.toLowerCase()}-sec-${sIdx + 1}`,
+          sectionName: secName.startsWith("Sec") ? secName : `Section ${secName}`,
+          instructor:
+            first.teacher_name ||
+            sub.assigned_teacher_name ||
+            "Department Faculty",
+          days,
+          timeSlot: `${first.start_time} - ${first.end_time}`,
+          startMinutes: parseTimeMinutes(first.start_time),
+          endMinutes: parseTimeMinutes(first.end_time),
+          room: first.room || "Room 301",
+          totalSeats: 45,
+          enrolledSeats: 18 + ((idx * 5 + sIdx * 3) % 20),
+        };
+      });
+    } else {
+      const defaultStart = 510 + (idx % 4) * 90;
+      const defaultEnd = defaultStart + (sub.type === "Lab" ? 180 : 90);
+      const fmt = (mins: number) => {
+        const h24 = Math.floor(mins / 60);
+        const m = mins % 60;
+        const mer = h24 >= 12 ? "PM" : "AM";
+        const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+        return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${mer}`;
+      };
+      sections = [
+        {
+          id: `${sub.code.toLowerCase()}-sec-a`,
+          sectionName: "Section A",
+          instructor: sub.assigned_teacher_name || "Department Faculty",
+          days:
+            sub.type === "Lab"
+              ? [DAY_FULL_NAMES[(idx + 1) % 5]]
+              : [DAY_FULL_NAMES[idx % 3], DAY_FULL_NAMES[(idx + 2) % 5]],
+          timeSlot: `${fmt(defaultStart)} - ${fmt(defaultEnd)}`,
+          startMinutes: defaultStart,
+          endMinutes: defaultEnd,
+          room: sub.type === "Lab" ? `Lab ${(idx % 4) + 1}` : `Room ${301 + idx}`,
+          totalSeats: 45,
+          enrolledSeats: 15,
+        },
+      ];
+    }
+
+    const category: AdvisingCourse["category"] =
+      sub.type === "Lab" || idx < 4
+        ? "Core Requirement"
+        : idx % 3 === 0
+        ? "Open Elective"
+        : "Major Elective";
+
+    const resolvedCreditMode: SubjectCreditMode =
+      effectiveMode === "open" ? "open" : sub.credit_mode ?? "closed";
+    const isLocked =
+      effectiveMode === "open"
+        ? false
+        : lockedSet
+        ? lockedSet.has(sub.code)
+        : resolvedCreditMode === "closed";
+
+    return {
+      code: sub.code,
+      title: sub.title,
+      credits: sub.credit,
+      type: sub.type || "Theory",
+      category,
+      department: dept?.name || "Academic Department",
+      creditMode: resolvedCreditMode,
+      isLocked,
+      isOptionalSubject: Boolean(sub.is_optional_subject),
+      prerequisites: [],
+      prereqMet: true,
+      description: `${sub.title} (${sub.credit} Credits • ${
+        sub.type || "Theory"
+      }) offered by the ${dept?.name || "Department"}.`,
+      sections,
+    };
+  });
+}
+
 export const ADVISING_OFFERINGS: AdvisingCourse[] = [
   {
     code: "CSE-4101",
@@ -53,6 +246,8 @@ export const ADVISING_OFFERINGS: AdvisingCourse[] = [
     type: "Theory",
     category: "Core Requirement",
     department: "Computer Science & Engineering",
+    creditMode: "closed",
+    isLocked: true,
     prerequisites: ["CSE-3101"],
     prereqMet: true,
     prereqGrade: "A",
@@ -91,6 +286,8 @@ export const ADVISING_OFFERINGS: AdvisingCourse[] = [
     type: "Lab",
     category: "Core Requirement",
     department: "Computer Science & Engineering",
+    creditMode: "closed",
+    isLocked: true,
     prerequisites: ["CSE-3102"],
     prereqMet: true,
     prereqGrade: "A+",
@@ -129,6 +326,8 @@ export const ADVISING_OFFERINGS: AdvisingCourse[] = [
     type: "Theory",
     category: "Core Requirement",
     department: "Computer Science & Engineering",
+    creditMode: "closed",
+    isLocked: true,
     prerequisites: ["CSE-3103"],
     prereqMet: true,
     prereqGrade: "A-",
@@ -167,6 +366,8 @@ export const ADVISING_OFFERINGS: AdvisingCourse[] = [
     type: "Theory",
     category: "Major Elective",
     department: "Computer Science & Engineering",
+    creditMode: "open",
+    isLocked: false,
     prerequisites: ["CSE-3205"],
     prereqMet: true,
     prereqGrade: "B+",
@@ -205,6 +406,8 @@ export const ADVISING_OFFERINGS: AdvisingCourse[] = [
     type: "Theory",
     category: "Major Elective",
     department: "Computer Science & Engineering",
+    creditMode: "open",
+    isLocked: false,
     prerequisites: ["CSE-3205"],
     prereqMet: true,
     prereqGrade: "A",
@@ -231,6 +434,8 @@ export const ADVISING_OFFERINGS: AdvisingCourse[] = [
     type: "Theory",
     category: "Major Elective",
     department: "Computer Science & Engineering",
+    creditMode: "open",
+    isLocked: false,
     prerequisites: ["CSE-4101"],
     prereqMet: false, // Requires CSE-4101 concurrent/completed
     description: "Tokenization, language models, transformer architectures, attention mechanisms, fine-tuning LLMs, and semantic search.",
@@ -256,6 +461,8 @@ export const ADVISING_OFFERINGS: AdvisingCourse[] = [
     type: "Theory",
     category: "Open Elective",
     department: "Business Administration",
+    creditMode: "open",
+    isLocked: false,
     prerequisites: [],
     prereqMet: true,
     description: "Cost-benefit analysis, depreciation methods, capital investment evaluation, cash flow accounting, and project financing.",

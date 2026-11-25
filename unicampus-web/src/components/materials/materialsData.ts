@@ -12,6 +12,7 @@ export type MaterialItem = {
   moduleTag: string;
   format: MaterialFormat;
   downloads: number;
+  fileUrl?: string | null;
 };
 
 export type CourseGroup = {

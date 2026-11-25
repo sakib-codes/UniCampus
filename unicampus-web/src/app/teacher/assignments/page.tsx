@@ -10,6 +10,7 @@ import {
   ClipboardList,
   FileText,
   Award,
+  ExternalLink,
 } from "lucide-react";
 import { Badge, Button, EmptyState, Modal, PageHeader, Toast } from "@/components/ui";
 import {
@@ -17,9 +18,23 @@ import {
   type AssignmentSubmission,
   type CourseAssignment,
 } from "@/lib/services/assignmentService";
-import { CANONICAL_COURSES_LIST, CANONICAL_FACULTY } from "@/lib/canonicalCampus";
+import { CANONICAL_COURSES_LIST } from "@/lib/canonicalCampus";
+import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 
 export default function TeacherAssignmentsPage() {
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const faculty = React.useMemo(
+    () =>
+      resolveFacultyIdentity(
+        currentUser,
+        isDemoMode,
+        adminService.getDepartments(),
+        adminService.getSubjects()
+      ),
+    [currentUser, isDemoMode]
+  );
   const [assignments, setAssignments] = useState<CourseAssignment[]>([]);
   const [submissions, setSubmissions] = useState<AssignmentSubmission[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
@@ -27,8 +42,25 @@ export default function TeacherAssignmentsPage() {
   const [gradeMarks, setGradeMarks] = useState("");
   const [gradeFeedback, setGradeFeedback] = useState("");
 
+  const liveCourseOptions = React.useMemo(() => {
+    const subjects = adminService.getSubjects(faculty.departmentId || undefined);
+    const source = subjects.length > 0 ? subjects : adminService.getSubjects();
+    if (!isDemoMode && source.length > 0) {
+      return source.map((s) => ({
+        value: s.code,
+        label: `${s.code} — ${s.title}`,
+      }));
+    }
+    return CANONICAL_COURSES_LIST.map((c) => ({
+      value: c.code,
+      label: `${c.code} — ${c.title}`,
+    }));
+  }, [faculty.departmentId, isDemoMode]);
+
   // Create form state
-  const [courseCode, setCourseCode] = useState("CSE-3101");
+  const [courseCode, setCourseCode] = useState(
+    faculty.courses[0] || liveCourseOptions[0]?.value || "CSE-3101"
+  );
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [type, setType] = useState<"Assignment" | "Lab Report" | "Project Milestone">("Assignment");
@@ -40,6 +72,8 @@ export default function TeacherAssignmentsPage() {
   });
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
+    void assignmentService.hydrateFromSupabase();
     const sync = () => {
       queueMicrotask(() => {
         setAssignments(assignmentService.getAssignments());
@@ -58,17 +92,27 @@ export default function TeacherAssignmentsPage() {
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    const liveSubject = adminService
+      .getSubjects()
+      .find((s) => s.code.toUpperCase() === courseCode.toUpperCase());
     const course = CANONICAL_COURSES_LIST.find((c) => c.code === courseCode);
-    assignmentService.createAssignment({
-      courseCode,
-      courseTitle: course?.title || courseCode,
-      title: title.trim(),
-      description: description.trim() || "Complete and upload your solution before the deadline.",
-      type,
-      dueDate,
-      maxMarks: parseInt(maxMarks, 10) || 20,
-      instructorName: CANONICAL_FACULTY.name,
-    });
+    assignmentService.createAssignment(
+      {
+        courseCode,
+        courseTitle: liveSubject?.title || course?.title || courseCode,
+        title: title.trim(),
+        description:
+          description.trim() || "Complete and upload your solution before the deadline.",
+        type,
+        dueDate,
+        maxMarks: parseInt(maxMarks, 10) || 20,
+        instructorName: faculty.name,
+      },
+      {
+        instructorId: currentUser?.id,
+        departmentId: faculty.departmentId,
+      }
+    );
     setAssignments(assignmentService.getAssignments());
     setCreateOpen(false);
     setTitle("");
@@ -194,9 +238,22 @@ export default function TeacherAssignmentsPage() {
                                 <Badge variant="warning">Needs Grading</Badge>
                               )}
                             </div>
-                            <div className="flex items-center gap-1.5 text-fg-muted">
-                              <FileText className="w-3.5 h-3.5 text-brand shrink-0" />
-                              <span className="truncate">{sub.fileName}</span>
+                            <div className="flex items-center gap-2 flex-wrap text-fg-muted">
+                              <span className="inline-flex items-center gap-1.5 min-w-0">
+                                <FileText className="w-3.5 h-3.5 text-brand shrink-0" />
+                                <span className="truncate">{sub.fileName}</span>
+                              </span>
+                              {sub.submissionLink && (
+                                <a
+                                  href={sub.submissionLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-brand hover:underline font-medium shrink-0"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>Open Submission</span>
+                                </a>
+                              )}
                             </div>
                           </div>
 
@@ -245,10 +302,7 @@ export default function TeacherAssignmentsPage() {
                 ariaLabel="Course"
                 value={courseCode}
                 onChange={setCourseCode}
-                options={CANONICAL_COURSES_LIST.map((c) => ({
-                  value: c.code,
-                  label: c.code,
-                }))}
+                options={liveCourseOptions}
                 size="md"
                 variant="surface2"
               />

@@ -6,7 +6,6 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
-import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { SETTINGS_INPUT_CLASS, type SettingsFormState } from "./settingsTypes";
 
 interface GeneralTabProps {
@@ -17,6 +16,8 @@ interface GeneralTabProps {
   resolvedDepartment: string;
   teacherCode?: string | null;
   studentId?: string | null;
+  designation?: string;
+  batch?: string;
   onUpdateField: <K extends keyof SettingsFormState>(
     key: K,
     value: SettingsFormState[K]
@@ -32,12 +33,14 @@ export const GeneralTab = memo(function GeneralTab({
   resolvedDepartment,
   teacherCode,
   studentId,
+  designation = "Faculty Member",
+  batch = "2026 Cohort",
   onUpdateField,
   onNotifyPhotoSync,
 }: GeneralTabProps) {
-  const avatarInitialsName = isTeacher ? "Asif Rahman" : form.displayName;
-  const resolvedTeacherCode = teacherCode || CANONICAL_FACULTY.facultyCode;
-  const resolvedStudentId = studentId || CANONICAL_STUDENT.studentId;
+  const avatarInitialsName = form.displayName || "User";
+  const resolvedTeacherCode = teacherCode || "Pending ID";
+  const resolvedStudentId = studentId || "Pending ID";
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -93,10 +96,10 @@ export const GeneralTab = memo(function GeneralTab({
             </span>
             <span className="font-medium text-fg text-right">
               {isTeacher
-                ? CANONICAL_FACULTY.designation
+                ? designation
                 : isAdmin
                 ? "Admin"
-                : CANONICAL_STUDENT.batch}
+                : batch}
             </span>
           </div>
           <div className="flex justify-between gap-2">
@@ -119,7 +122,7 @@ export const GeneralTab = memo(function GeneralTab({
             {isTeacher ? "Academic Identity & Contact" : "Profile Information"}
           </h2>
           {isTeacher && (
-            <Badge variant="brand">{CANONICAL_FACULTY.designation}</Badge>
+            <Badge variant="brand">{designation}</Badge>
           )}
         </div>
 

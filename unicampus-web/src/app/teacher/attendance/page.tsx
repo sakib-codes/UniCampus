@@ -8,11 +8,17 @@ import {
   subscribeToAttendance,
   getRoster,
   saveRoster,
+  saveActiveSession,
+  hydrateAttendanceFromSupabase,
   broadcastAttendanceEvent,
   StudentRosterRecord,
   AttendanceStatus as AttendanceState,
   ActiveAttendanceSession,
 } from "@/lib/attendanceService";
+import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import { bdEducationService } from "@/lib/services/bdEducationService";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
   SessionConfigBar,
   AttendanceQrHub,
@@ -21,6 +27,7 @@ import {
 } from "@/components/teacher/attendance";
 
 export default function TeacherAttendancePage() {
+  const { currentUser, isDemoMode } = useAdminAuth();
   const [session, setSession] = useState<ActiveAttendanceSession>(getActiveSession());
   const [roster, setRoster] = useState<StudentRosterRecord[]>(getRoster());
   const [searchQuery, setSearchQuery] = useState("");
@@ -34,12 +41,55 @@ export default function TeacherAttendancePage() {
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [recentCheckIn, setRecentCheckIn] = useState<StudentRosterRecord | null>(null);
 
+  const faculty = useMemo(
+    () =>
+      resolveFacultyIdentity(
+        currentUser,
+        isDemoMode,
+        adminService.getDepartments(),
+        adminService.getSubjects()
+      ),
+    [currentUser, isDemoMode]
+  );
+
+  const courseOptions = useMemo(() => {
+    if (isDemoMode) {
+      return [{ code: "CSE-3101", title: "Design & Analysis of Algorithms" }];
+    }
+    const subjects = adminService.getSubjects(faculty.departmentId || undefined);
+    const mine = subjects.filter(
+      (s) =>
+        (faculty.id && s.assigned_teacher_id === faculty.id) ||
+        faculty.courses.includes(s.code)
+    );
+    const pool = mine.length > 0 ? mine : subjects;
+    return pool.length > 0
+      ? pool.map((s) => ({ code: s.code, title: s.title }))
+      : [{ code: "CSE-3101", title: "Design & Analysis of Algorithms" }];
+  }, [faculty.courses, faculty.departmentId, faculty.id, isDemoMode]);
+
+  const [selectedCourseCode, setSelectedCourseCode] = useState<string>(
+    () => courseOptions[0]?.code || "CSE-3101"
+  );
+  const activeCourseObj =
+    courseOptions.find((c) => c.code === selectedCourseCode) || courseOptions[0];
+
   // Session Configurations
-  const selectedCourse = "CSE-3101";
-  const courseName = "Design & Analysis of Algorithms";
-  const selectedSection = "Section A (3rd Year • 6th Semester)";
-  const sessionDate = "Today, Oct 22, 2026 (10:00 AM)";
-  const sessionTopic = "Lecture 09: Shortest Paths & Dijkstra's Algorithm";
+  const selectedCourse = activeCourseObj?.code || "CSE-3101";
+  const courseName = activeCourseObj?.title || "Design & Analysis of Algorithms";
+  const selectedSection = isDemoMode
+    ? "Section A (3rd Year • 6th Semester)"
+    : `Section A (${faculty.departmentCode})`;
+  const sessionDate = isDemoMode
+    ? "Today, Oct 22, 2026 (10:00 AM)"
+    : `Today, ${new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      })}`;
+  const sessionTopic = isDemoMode
+    ? "Lecture 09: Shortest Paths & Dijkstra's Algorithm"
+    : `${selectedCourse}: ${courseName}`;
 
   // Status & Save State
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -110,11 +160,21 @@ export default function TeacherAttendancePage() {
     return () => clearInterval(interval);
   }, [isRotating]);
 
-  // Subscribe to real-time student check-in events
+  // Subscribe to real-time student check-in events (BroadcastChannel + Supabase Realtime)
   useEffect(() => {
     queueMicrotask(() => {
       setRoster(getRoster());
       setSession(getActiveSession());
+    });
+    void adminService.hydrateFromSupabase().then(() => {
+      void hydrateAttendanceFromSupabase().then((remote) => {
+        if (remote) {
+          setSession(remote.session);
+          setRoster(remote.roster);
+        } else {
+          setRoster(getRoster());
+        }
+      });
     });
 
     const unsubscribe = subscribeToAttendance((event) => {
@@ -253,11 +313,43 @@ export default function TeacherAttendancePage() {
     document.body.removeChild(link);
   }, [roster, selectedCourse, sessionDate]);
 
-  // Finalize attendance session
+  // Finalize attendance session & trigger Guardian Absent Alerts
   const handleSaveFinalize = useCallback(() => {
+    saveActiveSession(session);
+    saveRoster(roster);
+
+    const absentRows = roster.filter(
+      (r) => r.status === "absent" || r.status === "unscanned"
+    );
+    if (absentRows.length > 0) {
+      const profiles = adminService.getProfiles();
+      const byStudentId = new Map(
+        profiles
+          .filter((p) => p.student_id)
+          .map((p) => [p.student_id!.toLowerCase(), p])
+      );
+      bdEducationService.recordAbsentAlerts(
+        absentRows.map((row) => {
+          const prof = byStudentId.get(row.studentId.toLowerCase());
+          return {
+            studentProfileId: prof?.id ?? null,
+            studentId: row.studentId,
+            studentName: row.name,
+            guardianPhone:
+              prof?.father_phone || prof?.mother_phone || prof?.emergency_phone || null,
+            departmentId: prof?.department_id ?? faculty.departmentId ?? null,
+            courseCode: session.courseCode,
+            courseTitle: session.courseName,
+            dateStr: session.dateStr,
+            teacherName: session.instructor || faculty.name,
+          };
+        })
+      );
+    }
+
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
-  }, []);
+  }, [faculty.departmentId, faculty.name, roster, session]);
 
   // Filtered Roster
   const filteredRoster = useMemo(() => {
@@ -280,15 +372,19 @@ export default function TeacherAttendancePage() {
     });
   }, [roster, filterTab, searchQuery]);
 
-  // Stats
-  const totalEnrolled = session.totalEnrolled || 45;
+  // Stats (preserve canonical 45 enrolled / +35 present / +1 late in Demo Mode; use exact live roster counts in Live Mode)
+  const totalEnrolled = isDemoMode ? session.totalEnrolled || 45 : roster.length;
   const presentCount = useMemo(
-    () => roster.filter((s) => s.status === "present").length + 35,
-    [roster]
+    () =>
+      roster.filter((s) => s.status === "present").length +
+      (isDemoMode ? 35 : 0),
+    [isDemoMode, roster]
   );
   const lateCount = useMemo(
-    () => roster.filter((s) => s.status === "late").length + 1,
-    [roster]
+    () =>
+      roster.filter((s) => s.status === "late").length +
+      (isDemoMode ? 1 : 0),
+    [isDemoMode, roster]
   );
   const checkedInCount = useMemo(
     () => presentCount + lateCount,
@@ -320,6 +416,8 @@ export default function TeacherAttendancePage() {
         sessionTopic={sessionTopic}
         isRotating={isRotating}
         onToggleRotate={handleToggleRotate}
+        courseOptions={courseOptions}
+        onSelectCourse={setSelectedCourseCode}
       />
 
       {/* 2. MAIN SPLIT WORKSPACE (QR HUB / LIVE ROSTER TABLE) - BALANCED HEIGHTS */}

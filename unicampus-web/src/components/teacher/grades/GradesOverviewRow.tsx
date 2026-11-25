@@ -10,6 +10,8 @@ export interface GradesOverviewRowProps {
   selectedSemester: string;
   onSelectSemester: (semester: string) => void;
   enrolledCount: number;
+  courseOptions?: readonly string[];
+  semesterOptions?: readonly string[];
 }
 
 export function GradesOverviewRow({
@@ -18,6 +20,8 @@ export function GradesOverviewRow({
   selectedSemester,
   onSelectSemester,
   enrolledCount,
+  courseOptions = COURSE_OPTIONS,
+  semesterOptions = SEMESTER_OPTIONS,
 }: GradesOverviewRowProps) {
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
   const [semesterDropdownOpen, setSemesterDropdownOpen] = useState(false);
@@ -61,7 +65,7 @@ export function GradesOverviewRow({
               </button>
               {courseDropdownOpen && (
                 <div className="absolute left-0 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface-2 border border-line shadow-lg z-30 p-1.5">
-                  {COURSE_OPTIONS.map((course) => (
+                  {courseOptions.map((course) => (
                     <button
                       key={course}
                       type="button"
@@ -99,7 +103,7 @@ export function GradesOverviewRow({
               </button>
               {semesterDropdownOpen && (
                 <div className="absolute left-0 mt-1.5 w-56 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface-2 border border-line shadow-lg z-30 p-1.5">
-                  {SEMESTER_OPTIONS.map((sem) => (
+                  {semesterOptions.map((sem) => (
                     <button
                       key={sem}
                       type="button"

@@ -36,7 +36,7 @@ Every agent must follow this exact 3-phase lifecycle for every task:
    - **Surface & Cards**: Solid `#FFFFFF` (Light) / `#15151D` (Dark)
    - **Borders & Dividers**: Hairline 1px border `#E7E7F0` (Light) / `#262630` (Dark)
    - **Card Aesthetics**: Solid surfaces, `rounded-[20px]`, no glassmorphism or floating glow except sticky TopBar blur.
-   - **UI Primitives**: Prefer shared primitives from `@/components/ui/` (`Button`, `Card`, `PageHeader`, `Stat`, `Badge`, `Chip`, `ListRow`, `DataTable`, `Tabs`, `Modal`, `Sheet`, `Toast`, `EmptyState`, `Skeleton`, `Avatar`).
+   - **Strict Reuse & Zero Duplication**: **Never** re-design or duplicate existing UI primitives, animations, or hooks. Always reuse shared `@/components/ui/` primitives (`Modal`, `Tabs`, `BilingualToggle`, `Collapse`, `Button`, `Select`, `Card`, `Stat`, `Badge`, `Toast`, `EmptyState`, `PageHeader`, etc.) and shared hooks (`useInstitutionBranding`). Never use AI-style icons (`Sparkles`, `Wand2`, `WandSparkles`) on standard ERP controls.
    - **Typography**: Google Fonts Inter (min 12px anywhere, 15px body, 13px micro/subtext).
 2. **Zero Code Evaporation**: Never delete a component, CSS class, or utility without first grepping to verify zero remaining references.
 3. **Responsive Boundaries**: Always enforce viewport-safe boundaries (`w-full max-w-[...]`) with minimum 44px touch targets. Never use static wide pixel containers (`w-80`, `w-96`) that trigger horizontal scrolling.

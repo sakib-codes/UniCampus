@@ -2,11 +2,12 @@
 
 import { Select } from "@/components/ui/Select";
 
-import React from "react";
-import { UserPlus, Upload, Shield, X, FileSpreadsheet, Download } from "lucide-react";
-import { Button } from "@/components/ui";
+import React, { useRef } from "react";
+import { UserPlus, Upload, Shield, FileSpreadsheet, Download, CheckCircle2, Hash } from "lucide-react";
+import { Button, Collapse, Modal } from "@/components/ui";
 import { CANONICAL_DEPARTMENTS } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
+import type { Department } from "@/types/admin";
 import { DEPT_META, type DeptKey, type UserRecord } from "./usersData";
 
 interface UsersModalsProps {
@@ -20,14 +21,21 @@ interface UsersModalsProps {
   onInviteRoleChange: (v: "student" | "teacher" | "admin") => void;
   inviteDept: DeptKey;
   onInviteDeptChange: (v: DeptKey) => void;
+  inviteSemester?: string;
+  onInviteSemesterChange?: (v: string) => void;
   inviteId: string;
   onInviteIdChange: (v: string) => void;
   onCreateUser: (e: React.FormEvent) => void;
+  isInviting?: boolean;
+  departments?: Department[];
 
   isCsvModalOpen: boolean;
   onCloseCsvModal: () => void;
   onDownloadTemplate: () => void;
   onProcessCsvImport: () => void;
+  onSelectCsvFile?: (file: File) => void;
+  csvFileName?: string | null;
+  csvRowCount?: number;
 
   editingUser: UserRecord | null;
   onCloseEditModal: () => void;
@@ -37,8 +45,10 @@ interface UsersModalsProps {
   onEditDeptKeyChange: (v: DeptKey) => void;
   editSemester?: string;
   onEditSemesterChange?: (v: string) => void;
-  editTeacherCode?: string;
-  onEditTeacherCodeChange?: (v: string) => void;
+  editAcademicId?: string;
+  onEditAcademicIdChange?: (v: string) => void;
+  onAutoGenerateEditId?: () => void;
+  editIdError?: string;
   onSaveRoleChanges: () => void;
   isDeptAdmin?: boolean;
 }
@@ -54,13 +64,20 @@ export function UsersModals({
   onInviteRoleChange,
   inviteDept,
   onInviteDeptChange,
+  inviteSemester = "1st Semester",
+  onInviteSemesterChange,
   inviteId,
   onInviteIdChange,
   onCreateUser,
+  isInviting = false,
+  departments = [],
   isCsvModalOpen,
   onCloseCsvModal,
   onDownloadTemplate,
   onProcessCsvImport,
+  onSelectCsvFile,
+  csvFileName = null,
+  csvRowCount = 0,
   editingUser,
   onCloseEditModal,
   editRole,
@@ -69,42 +86,59 @@ export function UsersModals({
   onEditDeptKeyChange,
   editSemester = "1st Semester",
   onEditSemesterChange,
-  editTeacherCode = "",
-  onEditTeacherCodeChange,
+  editAcademicId = "",
+  onEditAcademicIdChange,
+  onAutoGenerateEditId,
+  editIdError = "",
   onSaveRoleChanges,
   isDeptAdmin = false,
 }: UsersModalsProps) {
+  const csvInputRef = useRef<HTMLInputElement>(null);
+
+  const deptSelectOptions =
+    departments.length > 0
+      ? [
+          ...departments.map((d) => ({
+            value: d.code.toLowerCase(),
+            label: `${d.name} (${d.code})`,
+          })),
+          ...(!isDeptAdmin
+            ? [{ value: "it", label: "Central University Administration" }]
+            : []),
+        ]
+      : [
+          ...CANONICAL_DEPARTMENTS.map((d) => {
+            const key = d.code.toLowerCase();
+            return {
+              value: key,
+              label: DEPT_META[key]?.fullName || d.name,
+            };
+          }),
+          ...(!isDeptAdmin
+            ? [{ value: "it", label: "Central University Administration" }]
+            : []),
+        ];
   return (
     <>
       {/* MODAL 1: Invite / Add New User */}
-      {isInviteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-surface border border-line rounded-2xl w-full max-w-lg shadow-xl p-6 relative max-h-[90dvh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-line pb-4 mb-5">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand/20 text-brand flex items-center justify-center shrink-0">
-                  <UserPlus className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-base text-fg">
-                    Invite &amp; Provision User
-                  </h3>
-                  <p className="text-xs text-fg-muted">
-                    Create institutional identity credentials
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onCloseInviteModal}
-                aria-label="Close modal"
-                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={onCreateUser} className="space-y-4">
+      <Modal
+        open={isInviteModalOpen}
+        onClose={onCloseInviteModal}
+        icon={<UserPlus className="w-5 h-5" aria-hidden="true" />}
+        title="Invite & Provision User"
+        description="Create institutional identity credentials"
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={onCloseInviteModal}>
+              Cancel
+            </Button>
+            <Button type="submit" form="invite-user-form" variant="primary" size="sm" disabled={isInviting}>
+              {isInviting ? "Provisioning..." : "Send Invitation"}
+            </Button>
+          </>
+        }
+      >
+            <form id="invite-user-form" onSubmit={onCreateUser} className="space-y-4">
               <div>
                 <label
                   htmlFor="invite-user-name"
@@ -181,23 +215,34 @@ export function UsersModals({
                     value={inviteDept}
                     disabled={isDeptAdmin}
                     onChange={(val) => onInviteDeptChange(val as DeptKey)}
-                    options={[
-                      ...CANONICAL_DEPARTMENTS.map((d) => {
-                        const key = d.code.toLowerCase() as DeptKey;
-                        return {
-                          value: key,
-                          label: DEPT_META[key].shortLabel,
-                        };
-                      }),
-                      ...(!isDeptAdmin
-                        ? [{ value: "it", label: "Central Administration" }]
-                        : []),
-                    ]}
+                    options={deptSelectOptions}
                     size="md"
                     variant="surface2"
                   />
                 </div>
               </div>
+
+              {inviteRole === "student" && (
+                <div>
+                  <label
+                    htmlFor="invite-user-semester"
+                    className="block text-xs font-semibold text-fg-muted mb-1.5"
+                  >
+                    Assigned Semester
+                  </label>
+                  <Select
+                    id="invite-user-semester"
+                    ariaLabel="Assigned Semester"
+                    value={inviteSemester}
+                    onChange={(val) => onInviteSemesterChange?.(val)}
+                    options={adminService
+                      .getDepartmentSemesters(inviteDept)
+                      .map((sem) => ({ value: sem, label: sem }))}
+                    size="md"
+                    variant="surface2"
+                  />
+                </div>
+              )}
 
               <div>
                 <label
@@ -209,71 +254,83 @@ export function UsersModals({
                 <input
                   id="invite-user-id"
                   type="text"
-                  placeholder="e.g. 211-15-4499 or FAC-2090"
+                  placeholder="Auto-generated if left blank"
                   value={inviteId}
                   onChange={(e) => onInviteIdChange(e.target.value)}
                   className="w-full min-h-[44px] bg-surface-2 border border-line focus:border-brand rounded-xl px-3.5 py-2 text-xs font-sans text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 />
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-3 border-t border-line">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={onCloseInviteModal}
-                >
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" size="sm">
-                  Send Invitation
-                </Button>
-              </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* MODAL 2: Bulk Import CSV */}
-      {isCsvModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-surface border border-line rounded-2xl w-full max-w-lg shadow-xl p-6 relative max-h-[90dvh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-line pb-4 mb-5">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand/20 text-brand flex items-center justify-center shrink-0">
-                  <FileSpreadsheet className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-base text-fg">
-                    Bulk Import User Accounts
-                  </h3>
-                  <p className="text-xs text-fg-muted">
-                    Upload batch roster via CSV or XLSX file
-                  </p>
-                </div>
-              </div>
+      <Modal
+        open={isCsvModalOpen}
+        onClose={onCloseCsvModal}
+        icon={<FileSpreadsheet className="w-5 h-5" aria-hidden="true" />}
+        title="Bulk Import User Accounts"
+        description="Upload batch roster via CSV or XLSX file"
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={onCloseCsvModal}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" onClick={onProcessCsvImport}>
+              Process CSV Import
+            </Button>
+          </>
+        }
+      >
+            <div className="space-y-4">
+              <input
+                ref={csvInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onSelectCsvFile?.(file);
+                  e.target.value = "";
+                }}
+              />
               <button
                 type="button"
-                onClick={onCloseCsvModal}
-                aria-label="Close modal"
-                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                onClick={() => csvInputRef.current?.click()}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) onSelectCsvFile?.(file);
+                }}
+                className="w-full border-2 border-dashed border-line hover:border-brand rounded-2xl p-8 flex flex-col items-center justify-center text-center transition-colors bg-surface-2/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div className="border-2 border-dashed border-line hover:border-brand rounded-2xl p-8 flex flex-col items-center justify-center text-center transition-colors bg-surface-2/60">
                 <div className="w-12 h-12 rounded-2xl bg-brand-soft text-brand flex items-center justify-center mb-3">
-                  <Upload className="w-6 h-6" />
+                  {csvFileName ? (
+                    <CheckCircle2 className="w-6 h-6 text-success" />
+                  ) : (
+                    <Upload className="w-6 h-6" />
+                  )}
                 </div>
-                <p className="text-xs font-semibold text-fg">
-                  Drag and drop roster CSV here, or{" "}
-                  <span className="text-brand underline">browse</span>
-                </p>
-                <p className="text-xs text-fg-muted mt-1">
-                  Supported formats: .CSV, .XLSX (Max file size: 25MB)
-                </p>
-              </div>
+                {csvFileName ? (
+                  <>
+                    <p className="text-xs font-semibold text-fg">{csvFileName}</p>
+                    <p className="text-xs text-success font-medium mt-1 tabular-nums">
+                      {csvRowCount} valid user {csvRowCount === 1 ? "row" : "rows"} ready to import
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-xs font-semibold text-fg">
+                      Drag and drop roster CSV here, or{" "}
+                      <span className="text-brand underline">browse</span>
+                    </p>
+                    <p className="text-xs text-fg-muted mt-1">
+                      Columns: full_name, email, role, department_code, semester_name, academic_id
+                    </p>
+                  </>
+                )}
+              </button>
 
               <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-surface-2 border border-line text-xs">
                 <div className="flex items-center gap-2">
@@ -292,48 +349,35 @@ export function UsersModals({
                 </button>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-3 border-t border-line">
-                <Button variant="secondary" size="sm" onClick={onCloseCsvModal}>
-                  Cancel
-                </Button>
-                <Button variant="primary" size="sm" onClick={onProcessCsvImport}>
-                  Process CSV Import
-                </Button>
-              </div>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* MODAL 3: Edit Role & Permissions */}
-      {editingUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="bg-surface border border-line rounded-2xl w-full max-w-md shadow-xl p-6 relative max-h-[90dvh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-line pb-4 mb-5">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-brand-soft border border-brand/20 text-brand flex items-center justify-center shrink-0">
-                  <Shield className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-base text-fg">
-                    Edit Role &amp; Permissions
-                  </h3>
-                  <p className="text-xs text-fg-muted font-sans">
-                    <span className="font-mono">{editingUser.id}</span> •{" "}
-                    {editingUser.name}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onCloseEditModal}
-                aria-label="Close modal"
-                className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+      <Modal
+        open={Boolean(editingUser)}
+        onClose={onCloseEditModal}
+        className="max-w-md"
+        icon={<Shield className="w-5 h-5" aria-hidden="true" />}
+        title="Edit User Role & Academic ID"
+        description={
+          editingUser ? (
+            <span className="font-sans">
+              <span className="font-mono">{editingUser.id}</span> • {editingUser.name}
+            </span>
+          ) : undefined
+        }
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={onCloseEditModal}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" onClick={onSaveRoleChanges}>
+              Save Changes
+            </Button>
+          </>
+        }
+      >
+            {editingUser && (
             <div className="space-y-4">
               <div>
                 <label
@@ -374,15 +418,7 @@ export function UsersModals({
                   value={editDeptKey}
                   disabled={isDeptAdmin}
                   onChange={(val) => onEditDeptKeyChange(val as DeptKey)}
-                  options={[
-                    ...CANONICAL_DEPARTMENTS.map((d) => {
-                      const key = d.code.toLowerCase() as DeptKey;
-                      return { value: key, label: DEPT_META[key].fullName };
-                    }),
-                    ...(!isDeptAdmin
-                      ? [{ value: "it", label: "Central University Administration" }]
-                      : []),
-                  ]}
+                  options={deptSelectOptions}
                   size="md"
                   variant="surface2"
                 />
@@ -414,37 +450,56 @@ export function UsersModals({
                 </div>
               )}
 
-              {editRole === "teacher" && (
-                <div>
-                  <label
-                    htmlFor="edit-user-teacher-code"
-                    className="block text-xs font-semibold text-fg-muted mb-1.5"
-                  >
-                    Teacher Code / Faculty ID
-                  </label>
+              {/* Editable Academic / Institutional ID (Student ID or Faculty Code) */}
+              <div>
+                <label
+                  htmlFor="edit-user-academic-id"
+                  className="block text-xs font-semibold text-fg-muted mb-1.5"
+                >
+                  {editRole === "student"
+                    ? "Student Academic ID"
+                    : editRole === "teacher"
+                    ? "Teacher Code / Faculty ID"
+                    : "Admin / Staff ID"}
+                </label>
+                <div className="flex items-center gap-2">
                   <input
-                    id="edit-user-teacher-code"
+                    id="edit-user-academic-id"
                     type="text"
-                    placeholder="e.g. T-CSE-01 or FAC-102"
-                    value={editTeacherCode}
-                    onChange={(e) => onEditTeacherCodeChange?.(e.target.value)}
-                    className="w-full min-h-[44px] bg-surface-2 border border-line focus:border-brand rounded-xl px-3.5 py-2 text-xs text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand font-mono"
+                    placeholder={
+                      editRole === "student"
+                        ? "e.g. 26-CSE-1001"
+                        : "e.g. FAC-CSE-1040"
+                    }
+                    value={editAcademicId}
+                    onChange={(e) => onEditAcademicIdChange?.(e.target.value)}
+                    className={`flex-1 min-w-0 h-11 bg-surface-2 border rounded-xl px-3.5 py-2 text-xs text-fg focus:outline-none focus:ring-2 font-mono transition-colors ${
+                      editIdError
+                        ? "border-danger focus:border-danger focus:ring-danger/15"
+                        : "border-line focus:border-brand focus:ring-brand/15"
+                    }`}
                   />
+                  {onAutoGenerateEditId && (
+                    <button
+                      type="button"
+                      onClick={onAutoGenerateEditId}
+                      title="Generate ID using active Admin format"
+                      className="h-11 px-3 rounded-xl bg-brand-soft hover:bg-brand/15 text-brand border border-brand/25 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors cursor-pointer"
+                    >
+                      <Hash className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Auto-ID</span>
+                    </button>
+                  )}
                 </div>
-              )}
-
-              <div className="pt-2 flex items-center justify-end gap-3 border-t border-line">
-                <Button variant="secondary" size="sm" onClick={onCloseEditModal}>
-                  Cancel
-                </Button>
-                <Button variant="primary" size="sm" onClick={onSaveRoleChanges}>
-                  Save Changes
-                </Button>
+                <Collapse open={Boolean(editIdError)} suppressStackMargin spacingClassName="pt-2">
+                  <p role="alert" className="text-xs font-semibold text-danger">
+                    {editIdError}
+                  </p>
+                </Collapse>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+            )}
+      </Modal>
     </>
   );
 }

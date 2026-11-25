@@ -5,7 +5,8 @@ import { Download } from "lucide-react";
 import { TeacherRoleGate } from "@/components/teacher/TeacherRoleGate";
 import { Tabs, TabPanel } from "@/components/ui/Tabs";
 import { Toast } from "@/components/ui/Toast";
-import { CANONICAL_FACULTY } from "@/lib/canonicalCampus";
+import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { adminService } from "@/lib/services/adminService";
 import type { TeacherWage } from "@/types/admin";
 import {
@@ -26,6 +27,11 @@ export default function TeacherPayrollPage() {
 }
 
 function TeacherPayrollContent() {
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const faculty = useMemo(
+    () => resolveFacultyIdentity(currentUser, isDemoMode, adminService.getDepartments()),
+    [currentUser, isDemoMode]
+  );
   const [wages, setWages] = useState<TeacherWage[]>([]);
   const [activeTab, setActiveTab] = useState<"ledger" | "payout">("ledger");
   const [selectedWageForSlip, setSelectedWageForSlip] = useState<TeacherWage | null>(null);
@@ -48,20 +54,21 @@ function TeacherPayrollContent() {
     setToastMessage(msg);
   }, []);
 
-  // Synchronize wages dataset for Dr. Asif Rahman
+  // Synchronize wages dataset for active faculty member
   const reloadWages = useCallback(() => {
     const allWages = adminService.getTeacherWages();
-    // Filter strictly for canonical faculty member Dr. Asif Rahman (FAC-1042 / user-teach-1)
     const facultyWages = allWages.filter(
       (w) =>
-        w.teacher_id === CANONICAL_FACULTY.id ||
-        w.teacher_code === CANONICAL_FACULTY.facultyCode ||
-        w.teacher_name.toLowerCase().includes("asif rahman")
+        (faculty.id && w.teacher_id === faculty.id) ||
+        (faculty.facultyCode && w.teacher_code === faculty.facultyCode) ||
+        (faculty.name && w.teacher_name.toLowerCase() === faculty.name.toLowerCase()) ||
+        (isDemoMode && w.teacher_name.toLowerCase().includes("asif rahman"))
     );
     setWages(facultyWages);
-  }, []);
+  }, [faculty.id, faculty.facultyCode, faculty.name, isDemoMode]);
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
     queueMicrotask(() => {
       reloadWages();
     });
@@ -189,9 +196,9 @@ function TeacherPayrollContent() {
 
     const rows = wages.map((w) => [
       escapeCsv(w.month),
-      escapeCsv(w.teacher_code || CANONICAL_FACULTY.facultyCode),
-      escapeCsv(w.teacher_name || CANONICAL_FACULTY.name),
-      escapeCsv(w.department_name || CANONICAL_FACULTY.departmentName),
+      escapeCsv(w.teacher_code || faculty.facultyCode),
+      escapeCsv(w.teacher_name || faculty.name),
+      escapeCsv(w.department_name || faculty.departmentName),
       escapeCsv(w.base_amount),
       escapeCsv(w.allowances),
       escapeCsv(w.deductions),
@@ -207,7 +214,7 @@ function TeacherPayrollContent() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "Faculty_Payroll_Statement_FAC-1042_2026.csv";
+    link.download = `Faculty_Payroll_Statement_${faculty.facultyCode || "2026"}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -256,9 +263,9 @@ function TeacherPayrollContent() {
             Payroll & Salary Disbursements
           </h1>
           <p className="mt-1.5 text-sm text-fg-muted max-w-3xl">
-            {CANONICAL_FACULTY.name} •{" "}
-            <span className="font-mono">{CANONICAL_FACULTY.facultyCode}</span> •{" "}
-            {CANONICAL_FACULTY.designation}, {CANONICAL_FACULTY.departmentCode} • Monthly remuneration &
+            {faculty.name} •{" "}
+            <span className="font-mono">{faculty.facultyCode}</span> •{" "}
+            {faculty.designation}, {faculty.departmentCode} • Monthly remuneration &
             official payslips
           </p>
         </div>

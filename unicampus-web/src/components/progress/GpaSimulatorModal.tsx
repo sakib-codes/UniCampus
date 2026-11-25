@@ -1,10 +1,10 @@
 "use client";
 
 import { Select } from "@/components/ui/Select";
+import { Button, Modal } from "@/components/ui";
 
 import { memo } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { RotateCcw, Sliders, X } from "lucide-react";
+import { RotateCcw, Sliders } from "lucide-react";
 import type { GradeScale, SimCourse } from "./progressData";
 
 interface SimCourseRowProps {
@@ -81,43 +81,30 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
   onReset,
 }: GpaSimulatorModalProps) {
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Interactive GPA Scenario Simulator"
-            initial={{ opacity: 0, scale: 0.95, y: 10 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 10 }}
-            className="w-full max-w-2xl bg-surface border border-line rounded-2xl p-6 shadow-2xl overflow-hidden relative"
+    <Modal
+      open={isOpen}
+      onClose={onClose}
+      size="lg"
+      icon={<Sliders className="w-4 h-4" aria-hidden="true" />}
+      title="Interactive GPA Scenario Simulator"
+      description="Adjust target grades for 3rd Year · 6th Semester courses to calculate projected SGPA and cumulative CGPA."
+      footer={
+        <div className="w-full flex items-center justify-between gap-3">
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+            onClick={onReset}
           >
-            <div className="flex items-center justify-between pb-3.5 border-b border-line">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-brand-soft border border-brand/20 flex items-center justify-center text-brand">
-                  <Sliders className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-base text-fg">
-                    Interactive GPA Scenario Simulator
-                  </h3>
-                  <p className="text-xs text-fg-muted">
-                    Adjust target grades for 3rd Year · 6th Semester courses to calculate projected SGPA and cumulative CGPA.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close GPA simulator"
-                className="p-1 rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="my-4 p-3.5 rounded-2xl bg-surface-2 border border-line grid grid-cols-3 gap-3 text-center">
+            Reset to Baseline
+          </Button>
+          <Button variant="primary" size="sm" onClick={onClose}>
+            Done &amp; Close Simulator
+          </Button>
+        </div>
+      }
+    >
+            <div className="mb-4 p-3.5 rounded-2xl bg-surface-2 border border-line grid grid-cols-3 gap-3 text-center">
               <div>
                 <div className="text-xs font-sans text-fg-muted">
                   Projected SGPA
@@ -155,7 +142,7 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
               </div>
             </div>
 
-            <div className="space-y-2 max-h-60 overflow-y-auto pr-1 custom-scrollbar">
+            <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
               {simCourses.map((course, idx) => (
                 <SimCourseRow
                   key={course.code}
@@ -165,28 +152,6 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
                 />
               ))}
             </div>
-
-            <div className="mt-5 pt-3 border-t border-line flex items-center justify-between">
-              <button
-                type="button"
-                onClick={onReset}
-                className="px-3 py-1.5 rounded-lg text-fg-muted hover:text-fg font-sans text-xs font-medium flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset to Baseline</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-on-brand font-semibold text-xs cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                Done &amp; Close Simulator
-              </button>
-            </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+    </Modal>
   );
 });

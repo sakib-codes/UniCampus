@@ -10,7 +10,7 @@ import {
   Info,
   Lock,
   Smartphone,
-  Sparkles,
+  ClipboardCheck,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
@@ -25,6 +25,15 @@ export interface PaymentGatewayModalProps {
   invoice: SemesterInvoice;
   payableAmount: number;
   initialGateway?: "bkash" | "sslcommerz";
+  payer?: {
+    id: string;
+    studentId: string;
+    name: string;
+    email?: string;
+    departmentName: string;
+    departmentId?: string;
+    semesterName?: string;
+  };
   onSuccess: (transaction: PaymentTransaction, invoice: SemesterInvoice) => void;
 }
 
@@ -34,8 +43,11 @@ export function PaymentGatewayModal({
   invoice,
   payableAmount,
   initialGateway = "bkash",
+  payer,
   onSuccess,
 }: PaymentGatewayModalProps) {
+  const payerName = payer?.name || invoice.student_name || CANONICAL_STUDENT.name;
+  const payerEmail = payer?.email || CANONICAL_STUDENT.email;
   const [selectedGateway, setSelectedGateway] = useState<"bkash" | "sslcommerz">(
     initialGateway
   );
@@ -50,7 +62,7 @@ export function PaymentGatewayModal({
   // SSLCommerz Flow States
   const [sslTab, setSslTab] = useState<"card" | "mobile" | "netbanking">("card");
   const [cardNumber, setCardNumber] = useState("4012 8888 8888 1881");
-  const [cardHolder, setCardHolder] = useState<string>(CANONICAL_STUDENT.name);
+  const [cardHolder, setCardHolder] = useState<string>(payerName);
   const [cardExpiry, setCardExpiry] = useState("12/28");
   const [cardCvv, setCardCvv] = useState("123");
   const [mobileProvider, setMobileProvider] = useState("bkash");
@@ -153,6 +165,7 @@ export function PaymentGatewayModal({
           amount: payableAmount,
           gateway: "bkash",
           trxId: data.trxID,
+          payer,
         });
         onSuccess(recorded.transaction, recorded.invoice);
         onClose();
@@ -165,6 +178,7 @@ export function PaymentGatewayModal({
         invoiceId: invoice.id,
         amount: payableAmount,
         gateway: "bkash",
+        payer,
       });
       onSuccess(recorded.transaction, recorded.invoice);
       onClose();
@@ -191,8 +205,8 @@ export function PaymentGatewayModal({
         body: JSON.stringify({
           amount: payableAmount,
           invoiceId: invoice.invoice_no,
-          studentName: CANONICAL_STUDENT.name,
-          studentEmail: CANONICAL_STUDENT.email,
+          studentName: payerName,
+          studentEmail: payerEmail,
         }),
       });
 
@@ -210,6 +224,7 @@ export function PaymentGatewayModal({
         amount: payableAmount,
         gateway: "sslcommerz",
         trxId: data.tran_id,
+        payer,
       });
 
       onSuccess(recorded.transaction, recorded.invoice);
@@ -220,6 +235,7 @@ export function PaymentGatewayModal({
         invoiceId: invoice.id,
         amount: payableAmount,
         gateway: "sslcommerz",
+        payer,
       });
       onSuccess(recorded.transaction, recorded.invoice);
       onClose();
@@ -230,7 +246,7 @@ export function PaymentGatewayModal({
     setCardNumber("4012 8888 8888 1881");
     setCardExpiry("12/28");
     setCardCvv("123");
-    setCardHolder(CANONICAL_STUDENT.name);
+    setCardHolder(payerName);
     setError(null);
   };
 
@@ -526,7 +542,7 @@ export function PaymentGatewayModal({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      leftIcon={<Sparkles className="w-3.5 h-3.5 text-brand" />}
+                      leftIcon={<ClipboardCheck className="w-3.5 h-3.5 text-brand" />}
                       onClick={autofillSslTestCard}
                       className="text-xs text-brand h-8 px-2"
                     >

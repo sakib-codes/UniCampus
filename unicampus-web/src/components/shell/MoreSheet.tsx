@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -16,9 +16,21 @@ import {
   X,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { adminService } from "@/lib/services/adminService";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { BUILT_IN_ACADEMIC_PROGRAMS } from "@/lib/academicPrograms";
+import { getStudentNavLabels } from "@/lib/programTerminology";
 import { executeThemeTransition } from "@/lib/themeTransition";
-import { PORTAL_NAV, isNavItemActive, type PortalRole } from "@/lib/navigation";
+import {
+  PORTAL_NAV,
+  adaptPortalNavItems,
+  hasAnyOpenOrHybridAdvising,
+  isNavItemActive,
+  type PortalRole,
+} from "@/lib/navigation";
 
 const emptySubscribe = () => () => {};
 
@@ -38,8 +50,10 @@ export function MoreSheet({
   const router = useRouter();
   const { setTheme, resolvedTheme } = useTheme();
   const {
+    currentUser,
     isSuperAdmin,
     isDeptAdmin,
+    isDemoMode,
     adminDepartmentName,
     activeScopeDeptId,
     setActiveScopeDeptId,
@@ -52,15 +66,29 @@ export function MoreSheet({
     () => false
   );
   const reduceMotion = useReducedMotion();
+  const [syncTick, setSyncTick] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setSyncTick((t) => t + 1);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
 
   const departments = useMemo(() => {
+    void syncTick;
     if (!mounted || !isOpen || role !== "admin") return [];
     try {
       return adminService.getDepartments();
     } catch {
       return [];
     }
-  }, [mounted, isOpen, role]);
+  }, [mounted, isOpen, role, syncTick]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -71,7 +99,65 @@ export function MoreSheet({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
-  const overflowItems = PORTAL_NAV[role].mobileOverflow;
+  const overflowItems = useMemo(() => {
+    void syncTick;
+    const baseItems = PORTAL_NAV[role].mobileOverflow;
+    if (!mounted || role === "admin") return baseItems;
+    try {
+      const programs = adminService.getPrograms();
+      const allDepartments = adminService.getDepartments();
+      const subjects = adminService.getSubjects();
+      const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+
+      if (role === "student") {
+        const student = resolveStudentIdentity(
+          currentUser,
+          isDemoMode,
+          allDepartments,
+          programs,
+          subjects
+        );
+        const program =
+          programPool.find(
+            (p) => p.id === student.programId || p.slug === student.programSlug
+          ) ?? null;
+        const dept =
+          allDepartments.find(
+            (d) =>
+              d.id === student.departmentId ||
+              d.code.toLowerCase() === student.departmentCode.toLowerCase()
+          ) ?? null;
+        const isClosedInDemo =
+          isDemoMode &&
+          (dept?.credit_mode === "closed" ||
+            ((!dept?.credit_mode || dept.credit_mode === "inherit") &&
+              program?.default_credit_mode === "closed"));
+        const advisingEnabled = isDemoMode
+          ? !isClosedInDemo
+          : student.effectiveAdvisingState.advisingEnabled;
+        const labels = getStudentNavLabels({ program, advisingEnabled });
+        return adaptPortalNavItems("student", baseItems, {
+          studentAdvisingLabel: advisingEnabled ? "Advising" : labels.advisingLabel,
+          studentFacultyLabel: labels.facultyLabel,
+        });
+      }
+
+      if (role === "teacher") {
+        const teacherAdvisingEnabled = hasAnyOpenOrHybridAdvising(
+          programs,
+          allDepartments,
+          subjects,
+          isDemoMode
+        );
+        return adaptPortalNavItems("teacher", baseItems, {
+          teacherAdvisingEnabled,
+        });
+      }
+    } catch {
+      return baseItems;
+    }
+    return baseItems;
+  }, [mounted, role, syncTick, currentUser, isDemoMode]);
   const isDark = resolvedTheme === "dark";
 
   return (

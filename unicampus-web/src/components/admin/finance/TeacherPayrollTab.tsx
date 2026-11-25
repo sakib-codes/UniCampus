@@ -9,6 +9,7 @@ import {
   DollarSign,
   Printer,
   Calendar,
+  FilePlus2,
 } from "lucide-react";
 import CountUp from "@/components/bits/CountUp";
 import { Modal } from "@/components/ui/Modal";
@@ -213,6 +214,7 @@ interface TeacherPayrollTabProps {
   onExportPayrollCsv: () => void;
   onDisburseSingle: (wageId: string, teacherName: string) => void;
   onDisburseBulk: (month: string, gateway: PaymentMethod) => void;
+  onGeneratePayroll?: (month: string) => void;
 }
 
 export function TeacherPayrollTab({
@@ -227,6 +229,7 @@ export function TeacherPayrollTab({
   onExportPayrollCsv,
   onDisburseSingle,
   onDisburseBulk,
+  onGeneratePayroll,
 }: TeacherPayrollTabProps) {
   const [viewingSalarySlip, setViewingSalarySlip] = useState<TeacherWage | null>(null);
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
@@ -287,6 +290,16 @@ export function TeacherPayrollTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onGeneratePayroll && (
+            <button
+              type="button"
+              onClick={() => onGeneratePayroll(selectedMonth)}
+              className="min-h-[40px] bg-surface-2 hover:bg-canvas text-fg border border-line rounded-xl font-semibold px-3.5 py-2 text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <FilePlus2 className="w-3.5 h-3.5 text-brand" /> Generate Payroll
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onExportPayrollCsv}
@@ -350,8 +363,19 @@ export function TeacherPayrollTab({
         {/* Mobile View */}
         <div className="block md:hidden divide-y divide-line">
           {currentMonthWages.length === 0 ? (
-            <div className="px-6 py-12 text-center text-xs font-medium text-fg-muted">
-              No payroll entries generated for {selectedMonth}.
+            <div className="px-6 py-10 text-center space-y-3">
+              <p className="text-xs font-medium text-fg-muted">
+                No payroll entries generated for {selectedMonth} yet.
+              </p>
+              {onGeneratePayroll && (
+                <button
+                  type="button"
+                  onClick={() => onGeneratePayroll(selectedMonth)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl bg-brand text-on-brand text-xs font-semibold cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5" /> Generate {selectedMonth} Payroll
+                </button>
+              )}
             </div>
           ) : (
             currentMonthWages.map((wage) => (
@@ -385,9 +409,20 @@ export function TeacherPayrollTab({
                 <tr>
                   <td
                     colSpan={8}
-                    className="px-6 py-12 text-center text-xs font-medium text-fg-muted"
+                    className="px-6 py-12 text-center space-y-3"
                   >
-                    No payroll entries found for {selectedMonth}.
+                    <p className="text-xs font-medium text-fg-muted">
+                      No payroll entries found for {selectedMonth}. Generate vouchers from registered faculty profiles to begin disbursement.
+                    </p>
+                    {onGeneratePayroll && (
+                      <button
+                        type="button"
+                        onClick={() => onGeneratePayroll(selectedMonth)}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl bg-brand text-on-brand text-xs font-semibold hover:bg-brand-hover transition-colors cursor-pointer"
+                      >
+                        <FilePlus2 className="w-3.5 h-3.5" /> Generate {selectedMonth} Payroll
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (

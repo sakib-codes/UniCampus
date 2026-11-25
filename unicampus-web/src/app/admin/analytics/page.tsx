@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Building2,
   CalendarDays,
+  Download,
 } from "lucide-react";
 import {
   BarChart,
@@ -111,9 +112,33 @@ export default function AdminAnalyticsPage() {
     const scopedRoutines = activeDept
       ? routines.filter((r) => r.department_name === activeDept.name)
       : routines;
-    const scopedNotices = activeDept
+    const scopedNoticesAll = activeDept
       ? notices.filter((n) => n.department_id === activeDept.id || !n.department_id)
       : notices;
+
+    // Anchor window to latest dataset timestamp so both Live and Demo datasets respond accurately to Week/Month/Year
+    const latestEpoch = Math.max(
+      0,
+      ...scopedTxns.map((t) => new Date(t.created_at).getTime() || 0),
+      ...scopedNoticesAll.map((n) => new Date(n.created_at).getTime() || 0),
+      ...scopedProfiles.map((p) => new Date(p.created_at).getTime() || 0)
+    );
+    const windowMs =
+      timeRange === "week"
+        ? 7 * 86_400_000
+        : timeRange === "month"
+        ? 30 * 86_400_000
+        : 365 * 86_400_000;
+    const cutoffMs = latestEpoch > 0 ? latestEpoch - windowMs : 0;
+
+    const periodTxns =
+      timeRange === "year" || cutoffMs <= 0
+        ? scopedTxns
+        : scopedTxns.filter((t) => (new Date(t.created_at).getTime() || 0) >= cutoffMs);
+    const scopedNotices =
+      timeRange === "year" || cutoffMs <= 0
+        ? scopedNoticesAll
+        : scopedNoticesAll.filter((n) => (new Date(n.created_at).getTime() || 0) >= cutoffMs);
 
     const totalUsers = scopedProfiles.length;
     const activeUsers = scopedProfiles.filter(
@@ -125,11 +150,11 @@ export default function AdminAnalyticsPage() {
       (p) => !p.is_approved && p.account_status !== "rejected" && p.account_status !== "suspended"
     ).length;
 
-    const paidTxns = scopedTxns.filter(
+    const paidTxns = periodTxns.filter(
       (t) => (t.type === "student_fee" || t.type === "late_fine") && t.status === "Paid"
     );
     const totalRevenue = paidTxns.reduce((sum, t) => sum + t.amount, 0);
-    const pendingPayments = scopedTxns
+    const pendingPayments = periodTxns
       .filter(
         (t) =>
           (t.type === "student_fee" || t.type === "late_fine") &&
@@ -155,7 +180,38 @@ export default function AdminAnalyticsPage() {
       coursesCount: scopedSubjects.length,
       departmentsCount: activeDept ? 1 : departments.length,
     };
-  }, [activeDept, profiles, transactions, subjects, routines, notices, departments.length]);
+  }, [activeDept, profiles, transactions, subjects, routines, notices, departments.length, timeRange]);
+
+  const handleExportAnalyticsCsv = useCallback(() => {
+    const rows = [
+      ["Metric", "Value", "Window"],
+      ["Total Users", String(stats.totalUsers), "Current"],
+      ["Active Users", String(stats.activeUsers), "Current"],
+      ["Students", String(stats.students), "Current"],
+      ["Faculty", String(stats.teachers), "Current"],
+      ["Pending Approvals", String(stats.pendingApprovals), "Current"],
+      ["Total Revenue (BDT)", String(stats.totalRevenue), timeRange],
+      ["Pending Payments (BDT)", String(stats.pendingPayments), timeRange],
+      ["Collection Rate", stats.collectionRate, timeRange],
+      ["Completed Transactions", String(stats.completedTxns), timeRange],
+      ["Departments", String(stats.departmentsCount), "Current"],
+      ["Curriculum Subjects", String(stats.coursesCount), "Current"],
+      ["Scheduled Classes", String(stats.classesCount), "Current"],
+      ["Published Notices", String(stats.noticesCount), timeRange],
+    ];
+    const csv = rows
+      .map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(","))
+      .join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `unicampus-analytics-${timeRange}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, [stats, timeRange]);
 
   const deptHeadcountChart = useMemo(() => {
     const list = activeDept ? [activeDept] : departments;
@@ -190,6 +246,15 @@ export default function AdminAnalyticsPage() {
               size="sm"
               ariaLabel="Analytics time range"
             />
+            <button
+              type="button"
+              onClick={handleExportAnalyticsCsv}
+              aria-label="Export analytics CSV"
+              title="Export analytics CSV"
+              className="w-10 h-10 rounded-xl bg-surface border border-line inline-flex items-center justify-center text-fg-muted hover:text-fg transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={handleRefresh}

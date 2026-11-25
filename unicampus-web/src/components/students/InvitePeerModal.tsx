@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
-import { UserPlus, CheckCircle2, Copy, Check } from "lucide-react";
+import { useMemo, useState } from "react";
+import { UserPlus, CheckCircle2, Copy, Check, Mail } from "lucide-react";
 import { Modal, Button } from "@/components/ui";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 
 interface InvitePeerModalProps {
   open: boolean;
@@ -11,30 +12,56 @@ interface InvitePeerModalProps {
 }
 
 export function InvitePeerModal({ open, onClose }: InvitePeerModalProps) {
+  const { currentUser } = useAdminAuth();
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteCopied, setInviteCopied] = useState(false);
   const [inviteSuccess, setInviteSuccess] = useState(false);
 
+  const cohortLink = useMemo(() => {
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "https://unicampus.edu";
+    const dept = encodeURIComponent(
+      (currentUser?.department_name || "campus").toLowerCase().replace(/\s+/g, "-")
+    );
+    const ref = encodeURIComponent(currentUser?.student_id || currentUser?.id || "peer");
+    return `${origin}/register?dept=${dept}&ref=${ref}`;
+  }, [currentUser?.department_name, currentUser?.id, currentUser?.student_id]);
+
   const handleCopyInviteLink = () => {
-    navigator.clipboard.writeText("https://unicampus.edu/join?cohort=cse-spring-2026");
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(cohortLink).catch(() => {});
+    }
     setInviteCopied(true);
     setTimeout(() => setInviteCopied(false), 2000);
   };
 
   const handleSendInvite = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!inviteEmail.trim()) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      navigator.clipboard.writeText(cohortLink).catch(() => {});
+    }
     setInviteSuccess(true);
-    setTimeout(() => {
-      setInviteSuccess(false);
-      setInviteEmail("");
-      onClose();
-    }, 1800);
   };
+
+  const handleClose = () => {
+    setInviteSuccess(false);
+    setInviteEmail("");
+    onClose();
+  };
+
+  const mailtoHref = `mailto:${encodeURIComponent(
+    inviteEmail.trim()
+  )}?subject=${encodeURIComponent(
+    `Join UniCampus (${ACTIVE_TERM})`
+  )}&body=${encodeURIComponent(
+    `Hi,\n\nJoin our UniCampus cohort for ${ACTIVE_TERM} using this registration link:\n${cohortLink}\n`
+  )}`;
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       size="sm"
       title={
         <div className="flex items-center gap-2.5">
@@ -47,15 +74,27 @@ export function InvitePeerModal({ open, onClose }: InvitePeerModalProps) {
       description={`Semester ${ACTIVE_TERM} Directory`}
     >
       {inviteSuccess ? (
-        <div className="p-6 rounded-2xl bg-success-light border border-success/25 text-center space-y-2">
+        <div className="p-5 rounded-2xl bg-success-light border border-success/25 text-center space-y-3">
           <CheckCircle2 className="w-10 h-10 text-success mx-auto" aria-hidden="true" />
           <h4 className="font-semibold text-sm text-success">
-            Invitation Dispatched!
+            Invite Link Ready &amp; Copied!
           </h4>
           <p className="text-xs text-fg-muted">
-            We sent an official campus cohort invite to{" "}
+            Your direct registration link has been copied to your clipboard. You can also launch your email client to send it to{" "}
             <span className="font-semibold text-fg">{inviteEmail}</span>.
           </p>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <a
+              href={mailtoHref}
+              className="min-h-[38px] px-3.5 py-2 rounded-xl bg-brand text-on-brand text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-brand-hover transition-colors"
+            >
+              <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Open Email Draft</span>
+            </a>
+            <Button type="button" variant="secondary" size="sm" onClick={handleClose}>
+              Done
+            </Button>
+          </div>
         </div>
       ) : (
         <form onSubmit={handleSendInvite} className="space-y-4">
@@ -82,14 +121,14 @@ export function InvitePeerModal({ open, onClose }: InvitePeerModalProps) {
               htmlFor="invite-cohort-link"
               className="block text-xs font-semibold text-fg"
             >
-              Direct Cohort Link
+              Direct Registration Link
             </label>
             <div className="flex items-center gap-2">
               <input
                 id="invite-cohort-link"
                 type="text"
                 readOnly
-                value="https://unicampus.edu/join?cohort=cse-spring-2026"
+                value={cohortLink}
                 className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-surface-2 border border-line text-xs font-sans text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               />
               <button
@@ -113,11 +152,11 @@ export function InvitePeerModal({ open, onClose }: InvitePeerModalProps) {
           </div>
 
           <div className="flex items-center justify-end gap-2.5 pt-2">
-            <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            <Button type="button" variant="ghost" size="sm" onClick={handleClose}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" size="sm">
-              Send Invite
+              Generate &amp; Copy Invite
             </Button>
           </div>
         </form>

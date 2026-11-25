@@ -15,6 +15,7 @@ import {
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Avatar } from "@/components/ui/Avatar";
+import { Collapse } from "@/components/ui/Collapse";
 
 function GithubIcon({ className = "w-4 h-4" }: { className?: string }) {
   return (
@@ -50,7 +51,7 @@ interface StudentEditProfileModalProps {
   open: boolean;
   onClose: () => void;
   initialData: StudentProfileData;
-  onSave: (updatedData: StudentProfileData) => void;
+  onSave: (updatedData: StudentProfileData, avatarFile?: File | null) => void | Promise<void>;
 }
 
 export function StudentEditProfileModal({
@@ -66,6 +67,7 @@ export function StudentEditProfileModal({
   const [avatarPreview, setAvatarPreview] = useState<string | null>(
     initialData.avatarUrl
   );
+  const [selectedAvatarFile, setSelectedAvatarFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -78,6 +80,7 @@ export function StudentEditProfileModal({
         setFormData(initialData);
         setSkillsInput(initialData.skills.join(", "));
         setAvatarPreview(initialData.avatarUrl);
+        setSelectedAvatarFile(null);
         setErrorMessage(null);
       });
     }
@@ -95,6 +98,7 @@ export function StudentEditProfileModal({
     }
 
     setErrorMessage(null);
+    setSelectedAvatarFile(file);
     const reader = new FileReader();
     reader.onload = (e) => {
       const result = e.target?.result as string;
@@ -114,6 +118,7 @@ export function StudentEditProfileModal({
 
   const handleRemovePhoto = () => {
     setAvatarPreview(null);
+    setSelectedAvatarFile(null);
     setFormData((prev) => ({ ...prev, avatarUrl: null }));
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
@@ -133,7 +138,7 @@ export function StudentEditProfileModal({
       skills: parsedSkills,
     };
 
-    onSave(updated);
+    void onSave(updated, selectedAvatarFile);
     onClose();
   };
 
@@ -224,12 +229,15 @@ export function StudentEditProfileModal({
             </div>
           </div>
 
-          {errorMessage && (
-            <div className="flex items-center gap-2 text-xs text-danger bg-danger-light p-2.5 rounded-xl border border-danger/25">
+          <Collapse open={Boolean(errorMessage)} suppressStackMargin spacingClassName="pt-3">
+            <div
+              role="alert"
+              className="flex items-center gap-2 text-xs text-danger bg-danger-light p-2.5 rounded-xl border border-danger/25"
+            >
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{errorMessage}</span>
             </div>
-          )}
+          </Collapse>
         </div>
 
         {/* 2. Personal Bio & Objective */}

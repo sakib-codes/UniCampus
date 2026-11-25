@@ -7,13 +7,13 @@ import {
   Download,
   Send,
   ChevronDown,
-  ChevronUp,
   Users,
   Receipt,
   Mail,
   PlusCircle,
   CheckCircle2,
 } from "lucide-react";
+import { Collapse } from "@/components/ui/Collapse";
 import { Modal } from "@/components/ui/Modal";
 import { adminService } from "@/lib/services/adminService";
 import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
@@ -106,11 +106,11 @@ const SemesterDuesAccordion = React.memo(function SemesterDuesAccordion({
               </div>
             </div>
 
-            {isExpanded ? (
-              <ChevronUp className="w-4 h-4 text-fg-muted shrink-0" />
-            ) : (
-              <ChevronDown className="w-4 h-4 text-fg-muted shrink-0" />
-            )}
+            <ChevronDown
+              className={`w-4 h-4 text-fg-muted shrink-0 transition-transform duration-200 ${
+                isExpanded ? "rotate-180 text-brand" : ""
+              }`}
+            />
           </div>
         </button>
 
@@ -142,7 +142,7 @@ const SemesterDuesAccordion = React.memo(function SemesterDuesAccordion({
       </div>
 
       {/* Expanded Student Ledger */}
-      {isExpanded && (
+      <Collapse open={isExpanded}>
         <div className="border-t border-line p-3 sm:p-4 bg-canvas/60">
           {semTxns.length === 0 ? (
             <p className="text-xs text-center py-3 font-medium text-fg-muted">
@@ -216,7 +216,7 @@ const SemesterDuesAccordion = React.memo(function SemesterDuesAccordion({
             </div>
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   );
 });
@@ -265,14 +265,36 @@ export function SemesterDuesTab({
   const [adjAmount, setAdjAmount] = useState("1500");
   const [adjStatusMessage, setAdjStatusMessage] = useState<string | null>(null);
 
+  const liveStudentsForAdjust = isAdjustmentModalOpen
+    ? adminService
+        .getProfiles()
+        .filter((p) => p.role === "student" && p.account_status !== "rejected")
+    : [];
+  const studentSelectOptions =
+    liveStudentsForAdjust.length > 0
+      ? liveStudentsForAdjust.map((st) => ({
+          value: st.student_id || st.id,
+          label: `${st.full_name} (${st.student_id || "Pending ID"}) • ${st.department_name || "Department"}`,
+        }))
+      : [
+          {
+            value: CANONICAL_STUDENT.studentId,
+            label: `${CANONICAL_STUDENT.name} (${CANONICAL_STUDENT.studentId}) • ${CANONICAL_STUDENT.departmentName}`,
+          },
+        ];
+
+  const effectiveStudentId = studentSelectOptions.some((o) => o.value === adjStudentId)
+    ? adjStudentId
+    : studentSelectOptions[0]?.value || adjStudentId;
+
   const handleApplyAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
     const amountNum = parseFloat(adjAmount);
-    if (isNaN(amountNum) || amountNum <= 0) return;
+    if (isNaN(amountNum) || amountNum <= 0 || !effectiveStudentId) return;
 
     if (adjType === "custom_fee") {
       studentPaymentService.issueCustomFee(
-        adjStudentId,
+        effectiveStudentId,
         adjLabel,
         adjCategory,
         amountNum
@@ -280,7 +302,7 @@ export function SemesterDuesTab({
       setAdjStatusMessage(`Successfully issued ৳${amountNum.toLocaleString()} custom fee.`);
     } else {
       studentPaymentService.applyTuitionWaiver(
-        adjStudentId,
+        effectiveStudentId,
         amountNum,
         adjLabel || "Merit Tuition Waiver"
       );
@@ -638,14 +660,9 @@ export function SemesterDuesTab({
             <Select
               id="adj-student-select"
               ariaLabel="Beneficiary Student"
-              value={adjStudentId}
+              value={effectiveStudentId}
               onChange={setAdjStudentId}
-              options={[
-                {
-                  value: CANONICAL_STUDENT.studentId,
-                  label: `${CANONICAL_STUDENT.name} (${CANONICAL_STUDENT.studentId}) • ${CANONICAL_STUDENT.departmentName}`,
-                },
-              ]}
+              options={studentSelectOptions}
               size="md"
               variant="surface2"
             />

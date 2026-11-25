@@ -2,6 +2,7 @@
 
 import { ThemeProvider } from "next-themes";
 import { AdminAuthProvider } from "@/context/AdminAuthContext";
+import { SystemNotificationViewport } from "@/components/common/SystemNotificationViewport";
 
 // Suppress known React 19 / Next.js 16 false-positive warning 
 // caused by next-themes injecting an inline script to prevent dark/light theme flickering.
@@ -23,6 +24,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem enableColorScheme={false}>
       <AdminAuthProvider>
         {children}
+        <SystemNotificationViewport />
       </AdminAuthProvider>
     </ThemeProvider>
   );

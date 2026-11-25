@@ -1,17 +1,24 @@
 "use client";
 
 import React, { useState } from "react";
-import { motion } from "framer-motion";
-import { Upload, FileCheck2, CheckCircle2 } from "lucide-react";
+import { motion, useReducedMotion } from "framer-motion";
+import { Upload, FileCheck2, CheckCircle2, GraduationCap } from "lucide-react";
 import { Select } from "@/components/ui/Select";
-import type { Department } from "@/types/admin";
+import { Collapse } from "@/components/ui/Collapse";
+import { Badge } from "@/components/ui/Badge";
+import type { AcademicProgram, Department } from "@/types/admin";
+import {
+  isSchoolOrCollegeTier,
+  resolveProgramTerminology,
+} from "@/lib/programTerminology";
 import {
   BLOOD_GROUPS,
-  FACULTY_DESIGNATIONS,
   GENDERS,
   HIGHEST_DEGREES,
+  getDesignationsForTier,
   type TeacherRegistrationForm,
 } from "./registerConstants";
+import { filterDepartmentsForProgram } from "./StudentRegistrationSteps";
 
 interface TeacherStepsProps {
   step: number;
@@ -21,6 +28,9 @@ interface TeacherStepsProps {
     value: TeacherRegistrationForm[K]
   ) => void;
   departments: Department[];
+  enabledPrograms: AcademicProgram[];
+  selectedProgram?: AcademicProgram;
+  onSelectProgram: (programId: string) => void;
   hideEmailField?: boolean;
 }
 
@@ -35,8 +45,12 @@ export function TeacherRegistrationSteps({
   form,
   onChange,
   departments,
+  enabledPrograms,
+  selectedProgram,
+  onSelectProgram,
   hideEmailField = false,
 }: TeacherStepsProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [sameAddress, setSameAddress] = useState(
     !form.permanentAddress || form.permanentAddress === form.presentAddress
   );
@@ -166,7 +180,7 @@ export function TeacherRegistrationSteps({
                 key={bg}
                 type="button"
                 onClick={() => onChange("bloodGroup", bg)}
-                className={`min-h-[40px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                className={`min-h-[44px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                   form.bloodGroup === bg
                     ? "bg-brand-soft border-brand text-brand"
                     : "bg-surface border-line text-fg-muted hover:text-fg"
@@ -233,7 +247,7 @@ export function TeacherRegistrationSteps({
           />
         </div>
 
-        <label className="inline-flex items-center gap-2 text-xs text-fg-muted cursor-pointer select-none">
+        <label className="inline-flex items-center gap-2 text-xs text-fg-muted cursor-pointer select-none min-h-[36px]">
           <input
             type="checkbox"
             checked={sameAddress}
@@ -242,12 +256,12 @@ export function TeacherRegistrationSteps({
               setSameAddress(checked);
               if (checked) onChange("permanentAddress", form.presentAddress);
             }}
-            className="w-4 h-4 rounded text-brand border-line focus:ring-brand cursor-pointer"
+            className="w-4 h-4 rounded accent-[var(--brand)] border-line cursor-pointer"
           />
           <span>Permanent address is the same as present address</span>
         </label>
 
-        {!sameAddress && (
+        <Collapse open={!sameAddress} suppressStackMargin spacingClassName="pt-2">
           <div>
             <label htmlFor="teach-perm-addr" className={LABEL_CLASS}>
               Permanent Address
@@ -261,31 +275,69 @@ export function TeacherRegistrationSteps({
               className={INPUT_CLASS}
             />
           </div>
-        )}
+        </Collapse>
       </div>
     );
   }
 
-  // Step 4: Department & Academic Appointment
+  // Step 4: Teaching Wing / Department & Designation
   if (step === 4) {
+    const program = selectedProgram || enabledPrograms[0];
+    const terms = resolveProgramTerminology(program);
+    const isSchoolOrHsc = isSchoolOrCollegeTier(program?.tier_category);
+    const programDepts = filterDepartmentsForProgram(departments, program);
+    const activeDept =
+      programDepts.find((d) => d.id === form.deptId) || programDepts[0];
+    const designationOptions = getDesignationsForTier(program?.tier_category, true);
+
     return (
       <div className="space-y-4">
+        {enabledPrograms.length > 1 ? (
+          <div>
+            <label htmlFor="teach-program" className={LABEL_CLASS}>
+              Teaching Wing / Program *
+            </label>
+            <Select
+              id="teach-program"
+              size="lg"
+              variant="surface"
+              value={program?.id || ""}
+              onChange={(nextProgramId) => onSelectProgram(nextProgramId)}
+              options={enabledPrograms.map((p) => ({
+                value: p.id,
+                label: p.name,
+              }))}
+            />
+          </div>
+        ) : program ? (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-brand-soft/60 border border-brand/25 text-xs">
+            <span className="inline-flex items-center gap-2 font-semibold text-fg truncate">
+              <GraduationCap className="w-4 h-4 text-brand shrink-0" />
+              <span className="truncate">{program.name}</span>
+            </span>
+            <Badge variant="brand">{program.short_label}</Badge>
+          </div>
+        ) : null}
+
         <div>
           <label htmlFor="teach-dept" className={LABEL_CLASS}>
-            Academic Department *
+            {terms.unitLabel} *
           </label>
           <Select
             id="teach-dept"
             size="lg"
             variant="surface"
-            value={form.deptId}
-            disabled={departments.length === 0}
+            value={activeDept?.id || ""}
+            disabled={programDepts.length === 0}
             onChange={(v) => onChange("deptId", v)}
-            placeholder="No departments available yet — ask Admin to create one"
+            placeholder="No academic units available yet"
             options={
-              departments.length === 0
-                ? [{ value: "", label: "No departments available yet — ask Admin to create one" }]
-                : departments.map((d) => ({ value: d.id, label: `${d.name} (${d.code})` }))
+              programDepts.length === 0
+                ? [{ value: "", label: "No academic units available yet" }]
+                : programDepts.map((d) => ({
+                    value: d.id,
+                    label: `${d.name} (${d.code})`,
+                  }))
             }
           />
         </div>
@@ -299,9 +351,16 @@ export function TeacherRegistrationSteps({
               id="teach-desig"
               size="lg"
               variant="surface"
-              value={form.designation}
+              value={
+                designationOptions.includes(form.designation)
+                  ? form.designation
+                  : designationOptions[0]
+              }
               onChange={(v) => onChange("designation", v)}
-              options={FACULTY_DESIGNATIONS.map((desig) => ({ value: desig, label: desig }))}
+              options={designationOptions.map((desig) => ({
+                value: desig,
+                label: desig,
+              }))}
             />
           </div>
 
@@ -315,7 +374,10 @@ export function TeacherRegistrationSteps({
               variant="surface"
               value={form.highestDegree}
               onChange={(v) => onChange("highestDegree", v)}
-              options={HIGHEST_DEGREES.map((deg) => ({ value: deg, label: deg }))}
+              options={HIGHEST_DEGREES.map((deg) => ({
+                value: deg,
+                label: deg,
+              }))}
             />
           </div>
         </div>
@@ -331,7 +393,10 @@ export function TeacherRegistrationSteps({
               variant="surface"
               value={form.employmentType}
               onChange={(v) =>
-                onChange("employmentType", v as TeacherRegistrationForm["employmentType"])
+                onChange(
+                  "employmentType",
+                  v as TeacherRegistrationForm["employmentType"]
+                )
               }
               options={[
                 { value: "Full-Time", label: "Full-Time" },
@@ -359,7 +424,9 @@ export function TeacherRegistrationSteps({
 
         <div>
           <label htmlFor="teach-spec" className={LABEL_CLASS}>
-            Primary Specialization / Research Area *
+            {isSchoolOrHsc
+              ? "Teaching Subjects / Specialization *"
+              : "Primary Specialization / Research Area *"}
           </label>
           <input
             id="teach-spec"
@@ -367,7 +434,11 @@ export function TeacherRegistrationSteps({
             required
             value={form.specialization}
             onChange={(e) => onChange("specialization", e.target.value)}
-            placeholder="e.g. Machine Learning, Distributed Systems, VLSI"
+            placeholder={
+              isSchoolOrHsc
+                ? "e.g. Mathematics, Physics, English Literature"
+                : "e.g. Machine Learning, Distributed Systems, VLSI"
+            }
             className={INPUT_CLASS}
           />
         </div>
@@ -382,7 +453,9 @@ export function TeacherRegistrationSteps({
       form.undergradYear.trim() &&
       form.undergradCgpa.trim()
   );
-  const pgDone = Boolean(form.postgradDegree.trim() && form.postgradUniversity.trim());
+  const pgDone = Boolean(
+    form.postgradDegree.trim() && form.postgradUniversity.trim()
+  );
   const docsDone = Boolean(form.cvFilename || form.certificateFilename);
 
   return (
@@ -401,19 +474,25 @@ export function TeacherRegistrationSteps({
               key={tab.id}
               type="button"
               onClick={() => setActiveCredTab(tab.id)}
-              className={`relative h-8 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
+              className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
                 active ? "text-fg" : "text-fg-muted hover:text-fg"
               }`}
             >
               {active && (
                 <motion.div
                   layoutId="reg-teacher-cred-tab"
-                  transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.7 }}
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0 }
+                      : { type: "spring", stiffness: 460, damping: 30, mass: 0.7 }
+                  }
                   className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
                 />
               )}
               <span>{tab.label}</span>
-              {tab.done && <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />}
+              {tab.done && (
+                <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+              )}
             </button>
           );
         })}
@@ -422,7 +501,9 @@ export function TeacherRegistrationSteps({
       {activeCredTab === "Undergrad" && (
         <div className="space-y-3.5">
           <div>
-            <label htmlFor="ug-deg" className={LABEL_CLASS}>Undergraduate Degree *</label>
+            <label htmlFor="ug-deg" className={LABEL_CLASS}>
+              Undergraduate Degree *
+            </label>
             <input
               id="ug-deg"
               type="text"
@@ -433,7 +514,9 @@ export function TeacherRegistrationSteps({
             />
           </div>
           <div>
-            <label htmlFor="ug-uni" className={LABEL_CLASS}>University *</label>
+            <label htmlFor="ug-uni" className={LABEL_CLASS}>
+              University *
+            </label>
             <input
               id="ug-uni"
               type="text"
@@ -445,7 +528,9 @@ export function TeacherRegistrationSteps({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="ug-year" className={LABEL_CLASS}>Passing Year *</label>
+              <label htmlFor="ug-year" className={LABEL_CLASS}>
+                Passing Year *
+              </label>
               <input
                 id="ug-year"
                 type="text"
@@ -456,7 +541,9 @@ export function TeacherRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="ug-cgpa" className={LABEL_CLASS}>CGPA (Out of 4.00) *</label>
+              <label htmlFor="ug-cgpa" className={LABEL_CLASS}>
+                CGPA (Out of 4.00) *
+              </label>
               <input
                 id="ug-cgpa"
                 type="text"
@@ -473,10 +560,12 @@ export function TeacherRegistrationSteps({
       {activeCredTab === "Postgrad" && (
         <div className="space-y-3.5">
           <p className="text-xs text-fg-muted">
-            Optional — add your M.Sc. / MBA / Ph.D. details if completed or ongoing.
+            Optional — add your M.Sc. / M.A. / M.Ed. / Ph.D. details if completed or ongoing.
           </p>
           <div>
-            <label htmlFor="pg-deg" className={LABEL_CLASS}>Postgraduate Degree</label>
+            <label htmlFor="pg-deg" className={LABEL_CLASS}>
+              Postgraduate Degree
+            </label>
             <input
               id="pg-deg"
               type="text"
@@ -488,18 +577,22 @@ export function TeacherRegistrationSteps({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
-              <label htmlFor="pg-uni" className={LABEL_CLASS}>University</label>
+              <label htmlFor="pg-uni" className={LABEL_CLASS}>
+                University
+              </label>
               <input
                 id="pg-uni"
                 type="text"
                 value={form.postgradUniversity}
                 onChange={(e) => onChange("postgradUniversity", e.target.value)}
-                placeholder="e.g. BUET / University of Toronto"
+                placeholder="e.g. BUET / University of Dhaka"
                 className={INPUT_CLASS}
               />
             </div>
             <div>
-              <label htmlFor="pg-year" className={LABEL_CLASS}>Year</label>
+              <label htmlFor="pg-year" className={LABEL_CLASS}>
+                Year
+              </label>
               <input
                 id="pg-year"
                 type="text"
@@ -515,7 +608,7 @@ export function TeacherRegistrationSteps({
 
       {activeCredTab === "Docs" && (
         <div className="space-y-3">
-          <label className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
             <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
               {form.cvFilename ? (
                 <>
@@ -543,7 +636,7 @@ export function TeacherRegistrationSteps({
             />
           </label>
 
-          <label className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
             <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
               {form.certificateFilename ? (
                 <>

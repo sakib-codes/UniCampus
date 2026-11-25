@@ -12,11 +12,14 @@ import {
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import {
   ACTIVE_TERM,
   CANONICAL_STUDENT,
   formatYearSemester,
 } from "@/lib/canonicalCampus";
+import { resolveInstitutionTerminology } from "@/lib/programTerminology";
+import { adminService } from "@/lib/services/adminService";
 import { studentPaymentService } from "@/lib/services/studentPaymentService";
 
 interface ExamAdmitCardModalProps {
@@ -26,9 +29,14 @@ interface ExamAdmitCardModalProps {
   studentId: string;
   departmentName: string;
   semesterName: string;
+  batch?: string;
   photoUrl?: string | null;
   academicHold?: boolean;
   financialHold?: boolean;
+  studentIdLabel?: string;
+  termLabel?: string;
+  unitLabel?: string;
+  courseLabel?: string;
 }
 
 const EXAM_SCHEDULE = [
@@ -73,10 +81,23 @@ export function ExamAdmitCardModal({
   studentId,
   departmentName,
   semesterName,
+  batch,
   photoUrl,
   academicHold = false,
   financialHold = false,
+  studentIdLabel,
+  termLabel,
+  unitLabel,
+  courseLabel,
 }: ExamAdmitCardModalProps) {
+  const branding = useInstitutionBranding();
+
+  const instTerms = resolveInstitutionTerminology(adminService.getPrograms());
+  const resolvedIdLabel = studentIdLabel || instTerms.studentIdLabel;
+  const resolvedTermLabel = termLabel || instTerms.termLabel;
+  const resolvedUnitLabel = unitLabel || instTerms.unitLabel;
+  const resolvedCourseLabel = courseLabel || instTerms.courseLabel;
+
   const duesSummary = useMemo(() => {
     if (!open) return { totalDue: 0 };
     const invoices = studentPaymentService.getInvoices();
@@ -179,28 +200,37 @@ export function ExamAdmitCardModal({
 
         {/* Printable Admit Card Sheet */}
         <div className="p-6 rounded-2xl bg-surface border border-line space-y-5 font-sans print:border-none print:p-0">
-          {/* University Letterhead */}
+          {/* Institutional Letterhead */}
           <div className="flex items-start justify-between gap-4 border-b border-line pb-4">
             <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-brand text-on-brand flex items-center justify-center shrink-0">
-                <GraduationCap className="w-6 h-6" />
+              <div className="w-11 h-11 rounded-xl bg-brand text-on-brand flex items-center justify-center shrink-0 overflow-hidden">
+                {branding.logoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={branding.logoUrl}
+                    alt={branding.name}
+                    className="w-full h-full object-contain bg-surface p-1"
+                  />
+                ) : (
+                  <GraduationCap className="w-6 h-6" />
+                )}
               </div>
               <div>
-                <h2 className="text-base sm:text-lg font-bold text-fg leading-tight">
-                  UniCampus University of Technology
+                <h2 className="text-base sm:text-lg font-semibold text-fg leading-tight">
+                  {branding.name}
                 </h2>
                 <p className="text-xs text-fg-muted">
-                  Office of the Controller of Examinations
+                  {branding.tagline} • Office of the Controller of Examinations
                 </p>
-                <p className="text-[11px] font-semibold text-brand mt-0.5">
-                  OFFICIAL SEMESTER FINAL ADMIT CARD • {ACTIVE_TERM}
+                <p className="text-[11px] font-semibold text-brand mt-0.5 uppercase">
+                  Official {resolvedTermLabel} Final Admit Card • {ACTIVE_TERM}
                 </p>
               </div>
             </div>
 
             <div className="text-right text-xs space-y-1 shrink-0">
-              <span className="inline-block px-2 py-0.5 rounded font-mono font-bold bg-surface-2 text-fg border border-line">
-                PASS: COE-2026-4424
+              <span className="inline-block px-2 py-0.5 rounded font-mono font-semibold bg-surface-2 text-fg border border-line">
+                PASS: {branding.shortName}-COE-{studentId.slice(-4) || "2026"}
               </span>
               <div className="text-[11px]">
                 {isFullyEligible ? (
@@ -219,7 +249,7 @@ export function ExamAdmitCardModal({
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={photoUrl} alt={studentName} className="w-full h-full object-cover" />
               ) : (
-                <span className="text-sm font-bold text-brand">
+                <span className="text-sm font-semibold text-brand">
                   {studentName.slice(0, 2).toUpperCase()}
                 </span>
               )}
@@ -231,24 +261,24 @@ export function ExamAdmitCardModal({
                 <strong className="text-fg">{studentName}</strong>
               </div>
               <div>
-                <span className="text-fg-muted block text-[11px]">Academic ID</span>
+                <span className="text-fg-muted block text-[11px]">{resolvedIdLabel}</span>
                 <strong className="font-mono text-brand">{studentId}</strong>
               </div>
               <div>
-                <span className="text-fg-muted block text-[11px]">Department</span>
+                <span className="text-fg-muted block text-[11px]">{resolvedUnitLabel}</span>
                 <strong className="text-fg">{departmentName}</strong>
               </div>
               <div>
-                <span className="text-fg-muted block text-[11px]">Year &amp; Semester</span>
+                <span className="text-fg-muted block text-[11px]">{resolvedTermLabel}</span>
                 <strong className="text-fg">{formatYearSemester(semesterName)}</strong>
               </div>
               <div>
-                <span className="text-fg-muted block text-[11px]">Batch</span>
-                <strong className="text-fg">{CANONICAL_STUDENT.batch}</strong>
+                <span className="text-fg-muted block text-[11px]">Batch / Session</span>
+                <strong className="text-fg">{batch || CANONICAL_STUDENT.batch}</strong>
               </div>
               <div className="col-span-2 sm:col-span-3">
                 <span className="text-fg-muted block text-[11px]">Examination Center</span>
-                <strong className="text-fg">Main Academic Campus, Dhaka</strong>
+                <strong className="text-fg">{branding.name} — Main Campus</strong>
               </div>
             </div>
           </div>
@@ -259,7 +289,7 @@ export function ExamAdmitCardModal({
               <thead className="bg-surface-2 border-b border-line text-fg-muted">
                 <tr>
                   <th className="py-2.5 px-3 font-mono font-semibold">Code</th>
-                  <th className="py-2.5 px-3 font-semibold">Course Title</th>
+                  <th className="py-2.5 px-3 font-semibold">{resolvedCourseLabel} Title</th>
                   <th className="py-2.5 px-3 font-semibold">Date &amp; Time</th>
                   <th className="py-2.5 px-3 font-semibold">Hall &amp; Seat</th>
                   <th className="py-2.5 px-3 font-semibold text-right">Attendance</th>

@@ -38,14 +38,16 @@ export const LightboxModal = memo(function LightboxModal({
       </div>
 
       <div className="absolute bottom-6 flex items-center gap-3">
-        <button
-          type="button"
-          onClick={() => alert("Downloading photo...")}
+        <a
+          href={imageUrl}
+          download="unicampus-media.jpg"
+          target="_blank"
+          rel="noopener noreferrer"
           className="px-4 py-2 rounded-full bg-surface/20 hover:bg-surface/30 text-on-brand font-semibold text-xs flex items-center gap-2 cursor-pointer backdrop-blur-xs"
         >
           <Download className="w-4 h-4" />
           <span>Save Photo</span>
-        </button>
+        </a>
       </div>
     </div>
   );

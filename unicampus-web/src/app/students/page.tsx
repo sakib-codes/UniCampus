@@ -10,25 +10,70 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  Mail,
+  Copy,
+  Check,
+  MessageSquare,
 } from "lucide-react";
+import { Modal } from "@/components/ui/Modal";
+import { Button } from "@/components/ui/Button";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import type { Department, Profile } from "@/types/admin";
 import {
   STUDENTS_DATA,
   STUDENT_FILTER_TABS,
   Student,
+  StudentAvatarTone,
 } from "@/components/students/studentsData";
 import { StudentsStatsStrip } from "@/components/students/StudentsStatsStrip";
 import { StudentPeerCard } from "@/components/students/StudentPeerCard";
 import { InvitePeerModal } from "@/components/students/InvitePeerModal";
+
+const AVATAR_TONES: StudentAvatarTone[] = [
+  "brand",
+  "info",
+  "success",
+  "warning",
+  "brand",
+];
 
 export default function StudentsPage() {
   const [activeFilter, setActiveFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+  const [selectedPeer, setSelectedPeer] = useState<Student | null>(null);
+  const [copiedPeerEmail, setCopiedPeerEmail] = useState(false);
+  const [liveProfiles, setLiveProfiles] = useState<Profile[]>([]);
+  const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
 
+  useEffect(() => {
+    const sync = () => {
+      setLiveProfiles(adminService.getProfiles());
+      setLiveDepartments(adminService.getDepartments());
+    };
+    queueMicrotask(sync);
+    void adminService.hydrateFromSupabase().then((hydrated) => {
+      if (hydrated) sync();
+    });
+    window.addEventListener("unicampus:profiles-updated", sync);
+    window.addEventListener("unicampus:departments-updated", sync);
+    return () => {
+      window.removeEventListener("unicampus:profiles-updated", sync);
+      window.removeEventListener("unicampus:departments-updated", sync);
+    };
+  }, []);
+
+  const activeStudent = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, liveDepartments),
+    [currentUser, isDemoMode, liveDepartments]
+  );
+
+  const selfUserId = currentUser?.id ?? "";
   const selfName = currentUser?.full_name?.trim() ?? "";
   const selfStudentId = currentUser?.student_id?.trim() ?? "";
 
@@ -47,28 +92,101 @@ export default function StudentsPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
+  const allStudentsSource = useMemo<Student[]>(() => {
+    if (isDemoMode) return STUDENTS_DATA;
+    const deptMap = new Map(liveDepartments.map((d) => [d.id, d]));
+    return liveProfiles
+      .filter(
+        (p) =>
+          p.role === "student" &&
+          p.is_approved &&
+          p.account_status !== "rejected" &&
+          p.account_status !== "suspended"
+      )
+      .map((p, idx) => {
+        const dept = deptMap.get(p.department_id);
+        const deptCode =
+          dept?.code ||
+          p.department_id?.replace(/^dept-/i, "").toUpperCase() ||
+          "GEN";
+        const semShort = p.semester_name
+          ? p.semester_name.replace(" Semester", " Sem")
+          : "1st Sem";
+        const tags = [
+          "Sec A",
+          p.program_name || dept?.name || "Undergraduate",
+          p.blood_group ? `Blood ${p.blood_group}` : "Verified Student",
+        ];
+        return {
+          id: p.id,
+          name: p.full_name,
+          studentId: p.student_id || `STU-${String(idx + 1).padStart(4, "0")}`,
+          semester: semShort,
+          section: "Sec A",
+          department: deptCode,
+          departmentName: p.department_name || dept?.name || deptCode,
+          email: p.email,
+          phone: p.phone,
+          programName: p.program_name,
+          skills: tags,
+          isActive: true,
+          activeStatusText: "Verified Peer",
+          avatarTone: AVATAR_TONES[idx % AVATAR_TONES.length],
+        };
+      });
+  }, [isDemoMode, liveDepartments, liveProfiles]);
+
   const peerRoster = useMemo(
     () =>
-      STUDENTS_DATA.filter((student) => {
+      allStudentsSource.filter((student) => {
         const matchesName =
           !!selfName && student.name.toLowerCase() === selfName.toLowerCase();
         const matchesId =
           !!selfStudentId && student.studentId === selfStudentId;
-        return !matchesName && !matchesId;
+        const matchesUserId =
+          !!selfUserId && student.id === selfUserId;
+        return !matchesName && !matchesId && !matchesUserId;
       }),
-    [selfName, selfStudentId]
+    [allStudentsSource, selfUserId, selfName, selfStudentId]
   );
+
+  const targetSemShort = useMemo(
+    () =>
+      isDemoMode
+        ? "6th Sem"
+        : (activeStudent.semester || "1st Semester").replace(" Semester", " Sem"),
+    [activeStudent.semester, isDemoMode]
+  );
+
+  const targetDeptCode = useMemo(
+    () => (isDemoMode ? "CSE" : activeStudent.departmentCode || "CSE"),
+    [activeStudent.departmentCode, isDemoMode]
+  );
+
+  const filterTabs = useMemo(() => {
+    if (isDemoMode) return STUDENT_FILTER_TABS;
+    return [
+      { id: "all", label: "All Peers" },
+      { id: "cse", label: `${targetDeptCode} Peers` },
+      { id: "sem6", label: activeStudent.semester || "1st Semester" },
+      { id: "active", label: "Active Only" },
+    ];
+  }, [activeStudent.semester, isDemoMode, targetDeptCode]);
 
   const stats = useMemo(() => {
     return {
       total: peerRoster.length,
       active: peerRoster.filter((s) => s.isActive).length,
       sixthSem: peerRoster.filter(
-        (s) => s.semester === "6th Sem" && s.department === "CSE"
+        (s) =>
+          s.semester === targetSemShort &&
+          s.department.toUpperCase() === targetDeptCode.toUpperCase()
       ).length,
-      depts: new Set(peerRoster.map((s) => s.department)).size,
+      depts:
+        new Set(peerRoster.map((s) => s.department)).size ||
+        (liveDepartments.length > 0 ? liveDepartments.length : 0),
     };
-  }, [peerRoster]);
+  }, [liveDepartments.length, peerRoster, targetDeptCode, targetSemShort]);
 
   const filteredStudents = useMemo(() => {
     return peerRoster.filter((student) => {
@@ -83,13 +201,15 @@ export default function StudentsPage() {
 
       if (!matchesSearch) return false;
 
-      if (activeFilter === "cse") return student.department === "CSE";
-      if (activeFilter === "sem6") return student.semester === "6th Sem";
+      if (activeFilter === "cse") {
+        return student.department.toUpperCase() === targetDeptCode.toUpperCase();
+      }
+      if (activeFilter === "sem6") return student.semester === targetSemShort;
       if (activeFilter === "active") return student.isActive;
 
       return true;
     });
-  }, [peerRoster, searchQuery, activeFilter]);
+  }, [peerRoster, searchQuery, activeFilter, targetDeptCode, targetSemShort]);
 
   const pageSize = 6;
   const totalPages = Math.ceil(filteredStudents.length / pageSize) || 1;
@@ -105,9 +225,8 @@ export default function StudentsPage() {
   }, []);
 
   const handleShowDetails = useCallback((student: Student) => {
-    alert(
-      `Student: ${student.name} (${student.studentId})\nDept: ${student.department} • ${student.semester} ${student.section}`
-    );
+    setCopiedPeerEmail(false);
+    setSelectedPeer(student);
   }, []);
 
   const handleExportCSV = useCallback(() => {
@@ -138,10 +257,10 @@ export default function StudentsPage() {
           <div className="flex flex-col gap-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-md bg-brand-soft text-brand border border-brand/25 text-xs font-sans font-semibold">
-                BATCH 2021-2025
+                {isDemoMode ? "BATCH 2021-2025" : activeStudent.batch.toUpperCase()}
               </span>
               <span className="text-xs text-fg-muted">
-                • Dept. of Computer Science &amp; Engineering
+                • {isDemoMode ? "Dept. of Computer Science & Engineering" : activeStudent.departmentName}
               </span>
             </div>
             <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-fg leading-tight">
@@ -213,7 +332,7 @@ export default function StudentsPage() {
           </div>
 
           <div className="w-full md:w-auto flex items-center overflow-x-auto p-1 rounded-xl bg-surface-2 border border-line gap-1">
-            {STUDENT_FILTER_TABS.map((tab) => {
+            {filterTabs.map((tab) => {
               const isActive = activeFilter === tab.id;
               return (
                 <button
@@ -341,6 +460,106 @@ export default function StudentsPage() {
         open={isInviteModalOpen}
         onClose={() => setIsInviteModalOpen(false)}
       />
+
+      {/* 7. MODAL: PEER PROFILE DOSSIER */}
+      <Modal
+        open={Boolean(selectedPeer)}
+        onClose={() => setSelectedPeer(null)}
+        size="sm"
+        title={selectedPeer ? selectedPeer.name : "Peer Profile"}
+        description={
+          selectedPeer
+            ? `${selectedPeer.departmentName || selectedPeer.department} • ${selectedPeer.semester}`
+            : ""
+        }
+      >
+        {selectedPeer && (
+          <div className="space-y-4 pt-1 text-xs">
+            <div className="p-3.5 rounded-xl bg-surface-2 border border-line space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-fg-muted">Student ID</span>
+                <span className="font-mono font-semibold text-brand">
+                  {selectedPeer.studentId}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-fg-muted">Department</span>
+                <span className="font-semibold text-fg">
+                  {selectedPeer.department}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-fg-muted">Semester &amp; Section</span>
+                <span className="font-semibold text-fg">
+                  {selectedPeer.semester} • {selectedPeer.section}
+                </span>
+              </div>
+              {selectedPeer.email && (
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-line">
+                  <span className="text-fg-muted flex items-center gap-1">
+                    <Mail className="w-3.5 h-3.5" /> Email
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(selectedPeer.email!);
+                      setCopiedPeerEmail(true);
+                    }}
+                    className="inline-flex items-center gap-1 font-medium text-fg hover:text-brand cursor-pointer"
+                  >
+                    <span className="truncate max-w-[180px]">{selectedPeer.email}</span>
+                    {copiedPeerEmail ? (
+                      <Check className="w-3.5 h-3.5 text-success" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-fg-muted" />
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {selectedPeer.skills.length > 0 && (
+              <div>
+                <span className="text-fg-muted font-semibold block mb-1.5">
+                  Academic &amp; Co-Curricular Tags
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedPeer.skills.map((tag, idx) => (
+                    <span
+                      key={idx}
+                      className="px-2.5 py-1 rounded-lg bg-surface-2 border border-line text-fg font-medium"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-line">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setSelectedPeer(null)}
+              >
+                Close
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                leftIcon={<MessageSquare className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  const targetName = selectedPeer.name;
+                  setSelectedPeer(null);
+                  handleMessagePeer(targetName);
+                }}
+              >
+                Message Peer
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

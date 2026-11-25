@@ -44,6 +44,27 @@ export function getSupabaseClient(): SupabaseClient | null {
 }
 
 /**
+ * Isolated non-persisting Supabase client used when an Admin provisions/invites
+ * a new user account so `auth.signUp` never overwrites the Admin's own session.
+ */
+export function createEphemeralAuthClient(): SupabaseClient | null {
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+  try {
+    return createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+        storageKey: "unicampus-ephemeral-invite-auth",
+      },
+      db: { schema: "public" },
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Server-side Supabase Client for Next.js API Routes / Server Actions.
  * Uses SUPABASE_SERVICE_ROLE_KEY when present (for trusted server mutations & atomic RPCs).
  */

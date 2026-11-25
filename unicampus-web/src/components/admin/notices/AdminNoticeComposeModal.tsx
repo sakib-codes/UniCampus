@@ -4,6 +4,7 @@ import { Select } from "@/components/ui/Select";
 
 import React from "react";
 import { X, Lock, Pin, Upload, Paperclip } from "lucide-react";
+import { Button, Modal } from "@/components/ui";
 import type { Notice, NoticeTargetRole, Department } from "@/types/admin";
 
 interface AdminNoticeComposeModalProps {
@@ -57,31 +58,25 @@ export function AdminNoticeComposeModal({
   adminDepartmentName,
   departments,
 }: AdminNoticeComposeModalProps) {
-  if (!open) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-      <div className="w-full max-w-xl rounded-2xl bg-surface border border-line shadow-xl p-6 max-h-[90dvh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-3.5 border-b border-line mb-5">
-          <div>
-            <h3 className="text-base font-semibold text-fg">
-              {editingNotice ? "Edit University Notice" : "Dispatch New Announcement"}
-            </h3>
-            <p className="text-xs text-fg-muted mt-0.5">
-              Publish to campus dashboards and push notification services
-            </p>
-          </div>
-          <button
-            type="button"
-            aria-label="Close modal"
-            onClick={onClose}
-            className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-fg-muted hover:text-fg rounded-lg hover:bg-surface-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form onSubmit={onSubmit} className="space-y-4">
+    <Modal
+      open={open}
+      onClose={onClose}
+      className="max-w-xl"
+      title={editingNotice ? "Edit University Notice" : "Dispatch New Announcement"}
+      description="Publish to campus dashboards and push notification services"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" form="admin-notice-compose-form" variant="primary" size="sm">
+            {editingNotice ? "Update Announcement" : "Publish Broadcast"}
+          </Button>
+        </>
+      }
+    >
+        <form id="admin-notice-compose-form" onSubmit={onSubmit} className="space-y-4">
           <div>
             <label
               htmlFor="admin-notice-title"
@@ -285,24 +280,7 @@ export function AdminNoticeComposeModal({
               </button>
             )}
           </div>
-
-          <div className="pt-4 flex justify-end gap-2.5 border-t border-line mt-5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="min-h-[40px] px-4 py-2 bg-canvas hover:bg-surface-2 text-fg border border-line rounded-xl font-semibold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="min-h-[40px] px-4 py-2 bg-brand text-on-brand hover:bg-brand-hover rounded-xl font-semibold text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              {editingNotice ? "Update Announcement" : "Publish Broadcast"}
-            </button>
-          </div>
         </form>
-      </div>
-    </div>
+    </Modal>
   );
 }

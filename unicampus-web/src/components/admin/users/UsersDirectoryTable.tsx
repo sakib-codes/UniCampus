@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Shield,
   GraduationCap,
@@ -17,7 +18,7 @@ import {
   FileSearch,
   Trash2,
 } from "lucide-react";
-import { Badge, Button } from "@/components/ui";
+import { Badge, Button, Collapse } from "@/components/ui";
 import type { UserRecord } from "./usersData";
 
 interface UserRowProps {
@@ -55,6 +56,11 @@ const UserTableRow = React.memo(function UserTableRow({
   onDelete,
   currentUserEmail,
 }: UserRowProps) {
+  const reduceMotion = useReducedMotion();
+  const isSelf =
+    Boolean(currentUserEmail) &&
+    user.email.toLowerCase() === (currentUserEmail || "").toLowerCase();
+
   return (
     <tr
       className={`transition-colors ${
@@ -208,131 +214,160 @@ const UserTableRow = React.memo(function UserTableRow({
           </button>
         </div>
 
-        {isPopoverOpen && (
-          <div
-            ref={popoverRef}
-            className={`absolute right-4 ${
-              openUpward ? "bottom-12" : "top-12"
-            } w-52 bg-surface border border-line rounded-xl shadow-lg p-1.5 z-50 text-left`}
-          >
-            <div className="px-2.5 py-1.5 text-xs font-sans text-fg-muted border-b border-line mb-1 flex items-center justify-between gap-2">
-              <span>User Actions</span>
-              <span className="font-mono text-xs text-brand truncate">
-                {user.id}
-              </span>
-            </div>
-
-            {user.status === "pending" && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onApprove?.(user)}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-success hover:bg-success-light text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
-                  <span>Approve Registration</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onReject?.(user)}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-danger hover:bg-danger-light text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <Ban className="w-3.5 h-3.5 text-danger shrink-0" />
-                  <span>Reject Registration</span>
-                </button>
-                <div className="my-1 border-t border-line" />
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onReview?.(user)}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-fg hover:bg-surface-2 hover:text-brand text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+        <AnimatePresence>
+          {isPopoverOpen && (
+            <motion.div
+              ref={popoverRef}
+              data-action-menu="true"
+              role="menu"
+              aria-label={`Actions for ${user.name}`}
+              initial={reduceMotion ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: openUpward ? 6 : -6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={
+                reduceMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, scale: 0.96, y: openUpward ? 4 : -4, transition: { duration: 0.12, ease: "easeIn" } }
+              }
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+              className={`absolute right-4 ${
+                openUpward ? "bottom-12 origin-bottom-right" : "top-12 origin-top-right"
+              } w-60 bg-surface border border-line rounded-2xl shadow-lg p-1.5 z-50 text-left`}
             >
-              <FileSearch className="w-3.5 h-3.5 text-brand shrink-0" />
-              <span className="font-medium">Review Registration Dossier</span>
-            </button>
+              <div className="px-2.5 py-2 text-xs font-sans text-fg-muted border-b border-line mb-1 flex items-center justify-between gap-2">
+                <span className="font-medium">User Actions</span>
+                <span className="font-mono text-xs text-brand font-semibold truncate">
+                  {user.id}
+                </span>
+              </div>
 
-            <button
-              type="button"
-              onClick={() => onEditRole(user)}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-fg hover:bg-surface-2 hover:text-brand text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              <Shield className="w-3.5 h-3.5 text-fg-muted shrink-0" />
-              <span className="font-medium">Edit Role &amp; Permissions</span>
-            </button>
+              {user.status === "pending" && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onApprove?.(user)}
+                    className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-success hover:bg-success-light text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+                    <span>Approve Registration</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onReject?.(user)}
+                    className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-danger hover:bg-danger-light text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <Ban className="w-3.5 h-3.5 text-danger shrink-0" />
+                    <span>Reject Registration</span>
+                  </button>
+                  <div className="my-1 border-t border-line" />
+                </>
+              )}
 
-            <button
-              type="button"
-              onClick={() => onResetPassword(user)}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-fg hover:bg-surface-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-fg-muted shrink-0" />
-              <span className="font-medium">Reset Password</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onImpersonate(user)}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-fg hover:bg-surface-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              <Eye className="w-3.5 h-3.5 text-fg-muted shrink-0" />
-              <span className="font-medium">Preview Role View</span>
-            </button>
-
-            {user.role === "student" && (
-              <>
-                <div className="my-1 border-t border-line" />
-                <button
-                  type="button"
-                  onClick={() => onToggleHold?.(user, "academic")}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-fg hover:bg-surface-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <AlertCircle className="w-3.5 h-3.5 text-warning shrink-0" />
-                  <span className="font-medium">
-                    {user.academic_hold ? "Lift Academic Hold" : "Place Academic Hold"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onToggleHold?.(user, "financial")}
-                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-fg hover:bg-surface-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <CreditCard className="w-3.5 h-3.5 text-warning shrink-0" />
-                  <span className="font-medium">
-                    {user.financial_hold ? "Lift Financial Hold" : "Place Financial Hold"}
-                  </span>
-                </button>
-              </>
-            )}
-
-            <div className="my-1 border-t border-line" />
-
-            <button
-              type="button"
-              onClick={() => onSuspendToggle(user)}
-              className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-warning hover:bg-warning-light text-xs transition-colors font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              <Ban className="w-3.5 h-3.5 text-warning shrink-0" />
-              <span>
-                {user.status === "suspended"
-                  ? "Unsuspend Account"
-                  : "Suspend Account"}
-              </span>
-            </button>
-
-            {onDelete && user.email.toLowerCase() !== (currentUserEmail || "").toLowerCase() && (
               <button
                 type="button"
-                onClick={() => onDelete(user)}
-                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-danger hover:bg-danger-light text-xs transition-colors font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                role="menuitem"
+                onClick={() => onReview?.(user)}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-fg hover:bg-surface-2 hover:text-brand text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
-                <Trash2 className="w-3.5 h-3.5 text-danger shrink-0" />
-                <span>Delete Account</span>
+                <FileSearch className="w-3.5 h-3.5 text-brand shrink-0" />
+                <span className="font-medium">Review Registration Dossier</span>
               </button>
-            )}
-          </div>
-        )}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onEditRole(user)}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-fg hover:bg-surface-2 hover:text-brand text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <Shield className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+                <span className="font-medium">Edit Role &amp; Academic ID</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => onResetPassword(user)}
+                className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-fg hover:bg-surface-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+                <span className="font-medium">Reset Password</span>
+              </button>
+
+              {!isSelf && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => onImpersonate(user)}
+                  className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-fg hover:bg-surface-2 hover:text-brand text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  <Eye className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+                  <span className="font-medium">Preview Role View</span>
+                </button>
+              )}
+
+              {user.role === "student" && (
+                <>
+                  <div className="my-1 border-t border-line" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onToggleHold?.(user, "academic")}
+                    className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-fg hover:bg-surface-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 text-warning shrink-0" />
+                    <span className="font-medium">
+                      {user.academic_hold ? "Lift Academic Hold" : "Place Academic Hold"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onToggleHold?.(user, "financial")}
+                    className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-fg hover:bg-surface-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <CreditCard className="w-3.5 h-3.5 text-warning shrink-0" />
+                    <span className="font-medium">
+                      {user.financial_hold ? "Lift Financial Hold" : "Place Financial Hold"}
+                    </span>
+                  </button>
+                </>
+              )}
+
+              {!isSelf && (
+                <>
+                  <div className="my-1 border-t border-line" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => onSuspendToggle(user)}
+                    className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-warning hover:bg-warning-light text-xs transition-colors font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <Ban className="w-3.5 h-3.5 text-warning shrink-0" />
+                    <span>
+                      {user.status === "suspended"
+                        ? "Unsuspend Account"
+                        : "Suspend Account"}
+                    </span>
+                  </button>
+
+                  {onDelete && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => onDelete(user)}
+                      className="w-full min-h-[36px] flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-danger hover:bg-danger-light text-xs transition-colors font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-danger shrink-0" />
+                      <span>Delete Account</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </td>
     </tr>
   );
@@ -345,12 +380,19 @@ const UserMobileCard = React.memo(function UserMobileCard({
   onTogglePopover,
   onEditRole,
   onResetPassword,
+  onImpersonate,
   onSuspendToggle,
   onToggleHold,
   onApprove,
   onReject,
   onReview,
-}: Omit<UserRowProps, "openUpward" | "onImpersonate">) {
+  onDelete,
+  currentUserEmail,
+}: Omit<UserRowProps, "openUpward">) {
+  const isSelf =
+    Boolean(currentUserEmail) &&
+    user.email.toLowerCase() === (currentUserEmail || "").toLowerCase();
+
   return (
     <div className="p-4 space-y-3 relative">
       <div className="flex items-start justify-between gap-3">
@@ -436,18 +478,27 @@ const UserMobileCard = React.memo(function UserMobileCard({
         <span className="font-sans shrink-0">{user.lastLogin}</span>
       </div>
 
-      {isPopoverOpen && (
+      <Collapse open={isPopoverOpen} suppressStackMargin spacingClassName="pt-2">
         <div
           ref={popoverRef}
-          className="mt-2 p-1.5 rounded-xl bg-surface-2 border border-line grid grid-cols-1 gap-1"
+          data-action-menu="true"
+          className="p-1.5 rounded-xl bg-surface-2 border border-line grid grid-cols-1 gap-1"
         >
+          <button
+            type="button"
+            onClick={() => onReview?.(user)}
+            className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-fg hover:bg-surface text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <FileSearch className="w-3.5 h-3.5 text-brand shrink-0" />
+            <span>Review Registration Dossier</span>
+          </button>
           <button
             type="button"
             onClick={() => onEditRole(user)}
             className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-fg hover:bg-surface text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           >
             <Shield className="w-3.5 h-3.5 text-fg-muted shrink-0" />
-            <span>Edit Role &amp; Permissions</span>
+            <span>Edit Role &amp; Academic ID</span>
           </button>
           <button
             type="button"
@@ -457,6 +508,16 @@ const UserMobileCard = React.memo(function UserMobileCard({
             <KeyRound className="w-3.5 h-3.5 text-fg-muted shrink-0" />
             <span>Reset Password</span>
           </button>
+          {!isSelf && (
+            <button
+              type="button"
+              onClick={() => onImpersonate(user)}
+              className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-fg hover:bg-surface text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <Eye className="w-3.5 h-3.5 text-fg-muted shrink-0" />
+              <span>Preview Role View</span>
+            </button>
+          )}
 
           {user.role === "student" && (
             <>
@@ -483,20 +544,34 @@ const UserMobileCard = React.memo(function UserMobileCard({
             </>
           )}
 
-          <button
-            type="button"
-            onClick={() => onSuspendToggle(user)}
-            className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-danger hover:bg-danger-light text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-          >
-            <Ban className="w-3.5 h-3.5 text-danger shrink-0" />
-            <span>
-              {user.status === "suspended"
-                ? "Reactivate Account"
-                : "Suspend Account"}
-            </span>
-          </button>
+          {!isSelf && (
+            <>
+              <button
+                type="button"
+                onClick={() => onSuspendToggle(user)}
+                className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-warning hover:bg-warning-light text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <Ban className="w-3.5 h-3.5 text-warning shrink-0" />
+                <span>
+                  {user.status === "suspended"
+                    ? "Unsuspend Account"
+                    : "Suspend Account"}
+                </span>
+              </button>
+              {onDelete && (
+                <button
+                  type="button"
+                  onClick={() => onDelete(user)}
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2 rounded-lg text-danger hover:bg-danger-light text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-danger shrink-0" />
+                  <span>Delete Account</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
-      )}
+      </Collapse>
     </div>
   );
 });
@@ -645,11 +720,14 @@ export function UsersDirectoryTable({
               onTogglePopover={onTogglePopover}
               onEditRole={onEditRole}
               onResetPassword={onResetPassword}
+              onImpersonate={onImpersonate}
               onSuspendToggle={onSuspendToggle}
               onToggleHold={onToggleHold}
               onApprove={onApprove}
               onReject={onReject}
               onReview={onReview}
+              onDelete={onDelete}
+              currentUserEmail={currentUserEmail}
             />
           ))
         )}

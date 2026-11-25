@@ -1,22 +1,41 @@
+import type { GradingScale } from "@/types/admin";
+import { calculateGradeByScale } from "@/lib/gradingEngine";
+
 export interface StudentMarkEntry {
   id: string;
   studentId: string;
   name: string;
   rankBadge?: string;
   crBadge?: string;
-  attendance: number; // Max 10
-  quiz: number;       // Max 10
-  midterm: number;    // Max 25
-  lab: number;        // Max 15
-  final: number;      // Max 40
+  attendance: number; // Max 10 (UGC 4.00)
+  quiz: number;       // Max 10 (UGC 4.00)
+  midterm: number;    // Max 25 (UGC 4.00)
+  lab: number;        // Max 15 (UGC 4.00)
+  final: number;      // Max 40 (UGC 4.00)
+  classTest?: number; // Max 10 (BD Board 5.00)
+  mcq?: number;       // Max 30 (BD Board 5.00)
+  cq?: number;        // Max 50 (BD Board 5.00)
+  practical?: number; // Max 10 (BD Board 5.00)
   total: number;      // Max 100
   gpa: number;
   letterGrade: string;
   isFocused?: boolean;
 }
 
-export type ScoreField = "attendance" | "quiz" | "midterm" | "lab" | "final";
-export type EditableScoreField = "quiz" | "midterm" | "lab" | "final";
+export type BdScoreField = "classTest" | "mcq" | "cq" | "practical";
+export type ScoreField =
+  | "attendance"
+  | "quiz"
+  | "midterm"
+  | "lab"
+  | "final"
+  | BdScoreField;
+export type EditableScoreField =
+  | "quiz"
+  | "midterm"
+  | "lab"
+  | "final"
+  | BdScoreField;
 
 export const COURSE_OPTIONS = [
   "CSE-3101 • Design & Analysis of Algorithms",
@@ -38,6 +57,19 @@ export const LIMITS = {
   lab: 15,
   final: 40,
 } as const;
+
+// Bangladesh National Education Board 5.00 GPA score limits (10 + 30 + 50 + 10 = 100)
+export const BD_BOARD_LIMITS = {
+  classTest: 10,
+  mcq: 30,
+  cq: 50,
+  practical: 10,
+} as const;
+
+export const ALL_SCORE_LIMITS: Record<ScoreField, number> = {
+  ...LIMITS,
+  ...BD_BOARD_LIMITS,
+};
 
 export const INITIAL_ROWS: StudentMarkEntry[] = [
   {
@@ -175,8 +207,15 @@ export const INITIAL_ROWS: StudentMarkEntry[] = [
   },
 ];
 
-// Helper to compute Letter Grade and GPA based on standard university schema
-export function calculateGrade(total: number): { gpa: number; letter: string } {
+// Helper to compute Letter Grade and GPA based on active scale (BD Board 5.00 vs UGC 4.00)
+export function calculateGrade(
+  total: number,
+  scale: GradingScale = "cgpa_4"
+): { gpa: number; letter: string } {
+  if (scale === "gpa_5") {
+    const res = calculateGradeByScale(total, "gpa_5");
+    return { gpa: res.gpa, letter: res.letterGrade };
+  }
   if (total >= 90) return { gpa: 4.0, letter: "A+" };
   if (total >= 80) return { gpa: 3.75, letter: "A" };
   if (total >= 75) return { gpa: 3.5, letter: "A-" };
@@ -196,9 +235,11 @@ export function getGradeBadge(grade: string): string {
       return "bg-brand-soft text-brand border border-brand/30";
     case "B+":
     case "B":
+    case "B-":
       return "bg-warning-light text-warning border border-warning/30";
     case "C":
     case "C+":
+    case "D":
       return "bg-surface-2 text-fg-muted border border-line";
     case "F":
       return "bg-danger-light text-danger border border-danger/30";

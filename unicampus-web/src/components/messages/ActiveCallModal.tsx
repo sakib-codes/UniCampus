@@ -1,7 +1,8 @@
 "use client";
 
 import React, { memo, useState, useEffect, useRef } from "react";
-import { Mic, MicOff, Monitor, PhoneOff, Video, VideoOff, X } from "lucide-react";
+import { Mic, MicOff, Monitor, PhoneOff, Video, VideoOff } from "lucide-react";
+import { Modal } from "@/components/ui";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
 import { Conversation, formatTimer } from "./types";
 
@@ -25,7 +26,7 @@ export const ActiveCallModal = memo(function ActiveCallModal({
 
   useEffect(() => {
     if (activeCallType) {
-      setCallDuration(0);
+      queueMicrotask(() => setCallDuration(0));
       callTimerRef.current = setInterval(() => {
         setCallDuration((prev) => prev + 1);
       }, 1000);
@@ -37,31 +38,24 @@ export const ActiveCallModal = memo(function ActiveCallModal({
     };
   }, [activeCallType]);
 
-  if (!activeCallType) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-      <div className="w-full max-w-xl rounded-2xl bg-surface border border-line overflow-hidden text-center relative shadow-2xl flex flex-col">
-        {/* Top Bar */}
-        <div className="p-4 flex items-center justify-between z-10">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-success-light text-success text-xs font-sans font-semibold tabular-nums">
-            <span className="w-2 h-2 rounded-full bg-success" />
-            <span>
-              Messenger {activeCallType === "video" ? "Video Call" : "Audio Call"} •{" "}
-              {formatTimer(callDuration)}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-fg-muted hover:text-fg p-1 rounded-full cursor-pointer"
-            title="End call dialog"
-            aria-label="End call dialog"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+    <Modal
+      open={Boolean(activeCallType)}
+      onClose={onClose}
+      className="max-w-xl"
+      bodyClassName="p-0 overflow-hidden text-center"
+      title={
+        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-success-light text-success text-xs font-sans font-semibold tabular-nums">
+          <span className="w-2 h-2 rounded-full bg-success" />
+          <span>
+            Messenger {activeCallType === "video" ? "Video Call" : "Audio Call"} •{" "}
+            {formatTimer(callDuration)}
+          </span>
+        </span>
+      }
+    >
+      {activeCallType && (
+        <div className="flex flex-col">
 
         {/* Video or Audio Viewport */}
         {activeCallType === "video" ? (
@@ -178,8 +172,9 @@ export const ActiveCallModal = memo(function ActiveCallModal({
             <PhoneOff className="w-6 h-6" />
           </button>
         </div>
-      </div>
-    </div>
+        </div>
+      )}
+    </Modal>
   );
 });
 

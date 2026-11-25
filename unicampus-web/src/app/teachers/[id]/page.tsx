@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Avatar } from "@/components/ui";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -20,6 +20,9 @@ import {
 } from "lucide-react";
 import { getFacultyById, FACULTY_MEMBERS, FacultyStatus } from "@/lib/facultyData";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { adminService } from "@/lib/services/adminService";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import type { Department, Profile, Subject } from "@/types/admin";
 
 function getFacultyInitials(fullName: string): string {
   const cleaned = fullName
@@ -41,11 +44,62 @@ function getFacultyInitials(fullName: string): string {
 export default function TeacherProfilePage() {
   const params = useParams();
   const rawId = (params?.id as string) || "1";
-  
-  // Find member from shared directory data (with fallback to first member)
-  const teacher = getFacultyById(rawId) || FACULTY_MEMBERS[0];
+  const { isDemoMode } = useAdminAuth();
+
+  const [liveProfiles, setLiveProfiles] = useState<Profile[]>([]);
+  const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
+  const [liveSubjects, setLiveSubjects] = useState<Subject[]>([]);
+
+  useEffect(() => {
+    const sync = () => {
+      setLiveProfiles(adminService.getProfiles());
+      setLiveDepartments(adminService.getDepartments());
+      setLiveSubjects(adminService.getSubjects());
+    };
+    queueMicrotask(sync);
+    void adminService.hydrateFromSupabase().then((hydrated) => {
+      if (hydrated) sync();
+    });
+    window.addEventListener("unicampus:profiles-updated", sync);
+    window.addEventListener("unicampus:departments-updated", sync);
+    return () => {
+      window.removeEventListener("unicampus:profiles-updated", sync);
+      window.removeEventListener("unicampus:departments-updated", sync);
+    };
+  }, []);
+
+  const teacher = useMemo(
+    () =>
+      getFacultyById(rawId, {
+        isDemoMode,
+        profiles: liveProfiles,
+        departments: liveDepartments,
+        subjects: liveSubjects,
+      }) || (isDemoMode ? FACULTY_MEMBERS[0] : undefined),
+    [isDemoMode, liveDepartments, liveProfiles, liveSubjects, rawId]
+  );
 
   const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  if (!teacher) {
+    return (
+      <div className="w-full space-y-6 pb-20">
+        <Link
+          href="/teachers"
+          className="inline-flex items-center gap-2 text-xs font-semibold text-fg-muted hover:text-brand transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" aria-hidden="true" /> Back to Faculty &amp; Leadership Directory
+        </Link>
+        <div className="p-12 rounded-2xl bg-surface border border-line text-center space-y-2">
+          <GraduationCap className="w-10 h-10 text-fg-muted mx-auto" />
+          <h2 className="text-base font-semibold text-fg">Faculty profile not found</h2>
+          <p className="text-xs text-fg-muted">
+            This faculty member is not currently listed in the active directory.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const copyToClipboard = (text: string, fieldId: string) => {
     navigator.clipboard.writeText(text);

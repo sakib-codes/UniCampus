@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -16,6 +16,11 @@ import {
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
+import { isSchoolOrCollegeTier } from "@/lib/programTerminology";
 import type { PortalRole } from "@/lib/navigation";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
 
@@ -26,10 +31,30 @@ interface AccountMenuProps {
 
 export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
   const router = useRouter();
-  const { currentUser, isSuperAdmin, isDeptAdmin, logout } = useAdminAuth();
+  const { currentUser, isSuperAdmin, isDeptAdmin, isDemoMode, logout } = useAdminAuth();
   const [open, setOpen] = useState(false);
+  const [syncTick, setSyncTick] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
+
+  useEffect(() => {
+    const bump = () => setSyncTick((t) => t + 1);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    return () => window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+  }, []);
+
+  const isSchoolOnlyMode = useMemo(() => {
+    void syncTick;
+    try {
+      const enabled = adminService.getEnabledPrograms();
+      return (
+        enabled.length > 0 &&
+        enabled.every((p) => isSchoolOrCollegeTier(p.tier_category))
+      );
+    } catch {
+      return false;
+    }
+  }, [syncTick]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -51,21 +76,33 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
     };
   }, []);
 
-  const defaultName =
-    role === "admin"
-      ? "Syed Tariqul Islam"
+  const defaultName = !isDemoMode
+    ? role === "admin"
+      ? "Administrator"
       : role === "teacher"
-      ? CANONICAL_FACULTY.name
-      : CANONICAL_STUDENT.name;
+      ? "Faculty Member"
+      : "Student"
+    : role === "admin"
+    ? "Syed Tariqul Islam"
+    : role === "teacher"
+    ? CANONICAL_FACULTY.name
+    : CANONICAL_STUDENT.name;
 
-  const defaultEmail =
-    role === "admin"
-      ? "admin@unicampus.edu"
-      : role === "teacher"
-      ? CANONICAL_FACULTY.email
-      : CANONICAL_STUDENT.email;
+  const defaultEmail = !isDemoMode
+    ? ""
+    : role === "admin"
+    ? "admin@unicampus.edu"
+    : role === "teacher"
+    ? CANONICAL_FACULTY.email
+    : CANONICAL_STUDENT.email;
 
-  const displayName = currentUser?.full_name || defaultName;
+  const rawDisplayName = currentUser?.full_name || defaultName;
+  const displayName =
+    role === "admin" &&
+    isSchoolOnlyMode &&
+    rawDisplayName.toLowerCase() === "university admin"
+      ? "School Admin"
+      : rawDisplayName;
   const displayEmail = currentUser?.email || defaultEmail;
 
   const roleBadge =
@@ -74,9 +111,9 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
         ? "Admin"
         : "Department Admin"
       : role === "teacher"
-      ? `${currentUser?.department_name || "CSE"} Faculty`
-      : `${currentUser?.semester_name || "6th Sem"} • ${
-          currentUser?.department_name || "CSE"
+      ? `${currentUser?.department_name || (isDemoMode ? "CSE" : "Academic")} Faculty`
+      : `${currentUser?.semester_name || (isDemoMode ? "6th Sem" : "Enrolled")} • ${
+          currentUser?.department_name || (isDemoMode ? "CSE" : "Department")
         }`;
 
   const links =

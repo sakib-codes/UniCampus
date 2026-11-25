@@ -1,7 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { CheckCircle2, Landmark, RotateCcw, Save, ShieldCheck, Wallet, CreditCard } from "lucide-react";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 
 export interface PayoutPreferences {
   channel: "bank" | "bkash" | "sslcommerz";
@@ -40,28 +42,46 @@ export function PayoutPreferencesForm({
   onSaved,
   onShowToast,
 }: PayoutPreferencesFormProps) {
-  const [initialPrefs, setInitialPrefs] = useState<PayoutPreferences>(DEFAULT_PREFERENCES);
-  const [formData, setFormData] = useState<PayoutPreferences>(DEFAULT_PREFERENCES);
+  const { currentUser } = useAdminAuth();
+  const storageKey = useMemo(
+    () => `unicampus_faculty_payout_pref_${currentUser?.id || "FAC-1042"}`,
+    [currentUser?.id]
+  );
+  const baseDefaults = useMemo<PayoutPreferences>(
+    () => ({
+      ...DEFAULT_PREFERENCES,
+      accountHolder: currentUser?.full_name || DEFAULT_PREFERENCES.accountHolder,
+    }),
+    [currentUser?.full_name]
+  );
+
+  const [initialPrefs, setInitialPrefs] = useState<PayoutPreferences>(baseDefaults);
+  const [formData, setFormData] = useState<PayoutPreferences>(baseDefaults);
   const [isSaved, setIsSaved] = useState(false);
 
-  // Load from local storage
+  // Load from local storage scoped to signed-in faculty
   useEffect(() => {
     if (typeof window !== "undefined") {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY);
+        const raw = localStorage.getItem(storageKey) || localStorage.getItem(STORAGE_KEY);
         if (raw) {
-          const parsed = JSON.parse(raw);
+          const parsed = { ...baseDefaults, ...JSON.parse(raw) } as PayoutPreferences;
           queueMicrotask(() => {
             setInitialPrefs(parsed);
             setFormData(parsed);
             onSaved(parsed);
           });
+          return;
         }
       } catch (e) {
         console.error("Failed to parse faculty payout preferences:", e);
       }
+      queueMicrotask(() => {
+        setInitialPrefs(baseDefaults);
+        setFormData(baseDefaults);
+      });
     }
-  }, [onSaved]);
+  }, [onSaved, storageKey, baseDefaults]);
 
   // Dirty state checking
   const isDirty = JSON.stringify(initialPrefs) !== JSON.stringify(formData);
@@ -69,11 +89,20 @@ export function PayoutPreferencesForm({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(formData));
+      localStorage.setItem(storageKey, JSON.stringify(formData));
       setInitialPrefs(formData);
       setIsSaved(true);
       onSaved(formData);
-      onShowToast("Payout account preferences saved and updated successfully.");
+      if (currentUser?.id && supabaseSyncBridge.isLive()) {
+        void supabaseSyncBridge.updateExtendedProfile(currentUser.id, {
+          payout_preferences: formData as unknown as Record<string, unknown>,
+        });
+      }
+      onShowToast(
+        supabaseSyncBridge.isLive()
+          ? "Payout account preferences saved and synced to Supabase."
+          : "Payout account preferences saved and updated successfully."
+      );
       setTimeout(() => setIsSaved(false), 3000);
     } catch (e) {
       console.error("Failed to save payout preferences:", e);

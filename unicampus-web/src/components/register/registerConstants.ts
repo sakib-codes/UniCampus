@@ -1,4 +1,4 @@
-import type { OrdinalSemesterName } from "@/types/admin";
+import type { AcademicTermName, ProgramTierCategory } from "@/types/admin";
 
 export const BD_EDUCATION_BOARDS = [
   "Dhaka",
@@ -22,6 +22,12 @@ export const BD_ACADEMIC_GROUPS = [
   "Technical / Diploma",
 ] as const;
 
+export const SCHOOL_ACADEMIC_GROUPS = [
+  "Science",
+  "Business Studies",
+  "Humanities",
+] as const;
+
 export const BLOOD_GROUPS = [
   "A+",
   "A-",
@@ -43,6 +49,13 @@ export const RELIGIONS = [
   "Other",
 ] as const;
 
+export const SCHOOL_TEACHER_DESIGNATIONS = [
+  "Assistant Teacher",
+  "Class Teacher",
+  "Senior Teacher",
+  "Head Teacher",
+] as const;
+
 export const FACULTY_DESIGNATIONS = [
   "Lecturer",
   "Senior Lecturer",
@@ -51,11 +64,41 @@ export const FACULTY_DESIGNATIONS = [
   "Professor",
 ] as const;
 
+export const ALL_TEACHER_DESIGNATIONS = [
+  ...SCHOOL_TEACHER_DESIGNATIONS,
+  ...FACULTY_DESIGNATIONS,
+] as const;
+
+export function getDesignationsForTier(
+  tier?: ProgramTierCategory | null,
+  includeAllFallback: boolean = true
+): readonly string[] {
+  if (tier === "primary" || tier === "secondary") {
+    return includeAllFallback
+      ? [...SCHOOL_TEACHER_DESIGNATIONS, ...FACULTY_DESIGNATIONS]
+      : SCHOOL_TEACHER_DESIGNATIONS;
+  }
+  if (tier === "higher_secondary") {
+    return [
+      "Lecturer",
+      "Senior Lecturer",
+      "Assistant Professor",
+      "Associate Professor",
+      "Professor",
+      ...SCHOOL_TEACHER_DESIGNATIONS,
+    ];
+  }
+  return includeAllFallback
+    ? [...FACULTY_DESIGNATIONS, ...SCHOOL_TEACHER_DESIGNATIONS]
+    : FACULTY_DESIGNATIONS;
+}
+
 export const HIGHEST_DEGREES = [
   "Ph.D.",
   "M.Phil.",
   "M.Sc. / M.A. / MBA",
   "B.Sc. / B.A. / BBA",
+  "B.Ed. / M.Ed.",
 ] as const;
 
 export const DEPARTMENT_PROGRAMS: Record<string, readonly string[]> = {
@@ -83,13 +126,34 @@ export const DEPARTMENT_PROGRAMS: Record<string, readonly string[]> = {
   ],
 };
 
-export function getProgramsForDepartment(deptCode?: string, deptName?: string): string[] {
+export function getProgramsForDepartment(
+  deptCode?: string,
+  deptName?: string,
+  tier?: ProgramTierCategory | null
+): string[] {
   const code = (deptCode || "").toUpperCase().trim();
-  if (DEPARTMENT_PROGRAMS[code]) {
-    return [...DEPARTMENT_PROGRAMS[code]];
+  const base = DEPARTMENT_PROGRAMS[code]
+    ? [...DEPARTMENT_PROGRAMS[code]]
+    : [
+        `Bachelor (Hons.) in ${deptName?.trim() || "General Studies"}`,
+        `Master's in ${deptName?.trim() || "General Studies"}`,
+      ];
+
+  if (tier === "postgraduate") {
+    const postgradOnly = base.filter((p) =>
+      /^(M\.|MBA|EMBA|Master)/i.test(p.trim())
+    );
+    if (postgradOnly.length > 0) return postgradOnly;
+    return [`Master's in ${deptName?.trim() || "General Studies"}`];
   }
-  const cleanName = deptName?.trim() || "General Studies";
-  return [`Bachelor (Hons.) in ${cleanName}`, `Master's in ${cleanName}`];
+  if (tier === "undergraduate") {
+    const undergradOnly = base.filter(
+      (p) => !/^(M\.|MBA|EMBA|Master)/i.test(p.trim())
+    );
+    if (undergradOnly.length > 0) return undergradOnly;
+    return [`Bachelor (Hons.) in ${deptName?.trim() || "General Studies"}`];
+  }
+  return base;
 }
 
 export const ADMISSION_PAYMENT_METHODS = [
@@ -118,9 +182,16 @@ export interface StudentRegistrationForm {
   motherPhone: string;
   presentAddress: string;
   permanentAddress: string;
+  // Program & Academic Placement
+  programId: string;
   deptId: string;
   programName: string;
-  semesterName: OrdinalSemesterName;
+  academicGroup: string;
+  semesterName: AcademicTermName;
+  // Optional Previous School / Transfer Certificate (Primary & Secondary)
+  previousSchoolName: string;
+  previousClass: string;
+  transferCertFilename: string;
   // JSC
   jscBoard: string;
   jscYear: string;
@@ -144,6 +215,13 @@ export interface StudentRegistrationForm {
   hscRegNo: string;
   hscGpa: string;
   hscMarksheetName: string;
+  // Undergraduate Dossier (MSc / Postgraduate)
+  undergradDegree: string;
+  undergradUniversity: string;
+  undergradDepartment: string;
+  undergradYear: string;
+  undergradCgpa: string;
+  undergradTranscriptName: string;
   // Admission Fee Payment Verification
   paymentMethod: "bKash" | "Nagad" | "Rocket" | "Bank Deposit / Pay Slip";
   paymentTrxId: string;
@@ -167,6 +245,7 @@ export interface TeacherRegistrationForm {
   nidNumber: string;
   presentAddress: string;
   permanentAddress: string;
+  programId: string;
   deptId: string;
   designation: string;
   employmentType: "Full-Time" | "Adjunct" | "Visiting";
@@ -203,9 +282,14 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   motherPhone: "",
   presentAddress: "",
   permanentAddress: "",
+  programId: "",
   deptId: "dept-cse",
   programName: "B.Sc. in Computer Science & Engineering",
+  academicGroup: "Science",
   semesterName: "1st Semester",
+  previousSchoolName: "",
+  previousClass: "",
+  transferCertFilename: "",
   jscBoard: "Dhaka",
   jscYear: "2019",
   jscGpa: "",
@@ -226,6 +310,12 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   hscRegNo: "",
   hscGpa: "",
   hscMarksheetName: "",
+  undergradDegree: "",
+  undergradUniversity: "",
+  undergradDepartment: "",
+  undergradYear: "2025",
+  undergradCgpa: "",
+  undergradTranscriptName: "",
   paymentMethod: "bKash",
   paymentTrxId: "",
   paymentAmount: "15000",
@@ -248,6 +338,7 @@ export const INITIAL_TEACHER_FORM: TeacherRegistrationForm = {
   nidNumber: "",
   presentAddress: "",
   permanentAddress: "",
+  programId: "",
   deptId: "dept-cse",
   designation: "Lecturer",
   employmentType: "Full-Time",

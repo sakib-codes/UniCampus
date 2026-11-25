@@ -28,9 +28,16 @@ import {
 import { SemesterDuesTab } from "@/components/admin/finance/SemesterDuesTab";
 import { TeacherPayrollTab } from "@/components/admin/finance/TeacherPayrollTab";
 import { GatewayConfigPanel } from "@/components/admin/finance/GatewayConfigPanel";
+import { MonthlyBatchFeeModal } from "@/components/admin/finance/MonthlyBatchFeeModal";
 import { SuperAdminGate } from "@/components/admin/SuperAdminGate";
 
-const MONTH_CYCLES = ["August 2026", "September 2026", "October 2026", "November 2026"];
+const MONTH_CYCLES = [
+  "August 2026",
+  "September 2026",
+  "October 2026",
+  "November 2026",
+  "December 2026",
+];
 
 const formatTransactionType = (type: string) => {
   switch (type) {
@@ -60,6 +67,7 @@ export default function AdminFinancePage() {
 
   // Global Viewing Receipt Modal
   const [viewingReceipt, setViewingReceipt] = useState<PaymentTransaction | null>(null);
+  const [monthlyBatchOpen, setMonthlyBatchOpen] = useState(false);
 
   // Semester Dues Breakdown States
   const [activeDeptTab, setActiveDeptTab] = useState<string>("dept-cse");
@@ -85,6 +93,7 @@ export default function AdminFinancePage() {
   }, [currentUser, effectiveDeptId, isDeptAdmin]);
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
     queueMicrotask(() => {
       loadData();
       if (typeof window !== "undefined") {
@@ -281,6 +290,31 @@ export default function AdminFinancePage() {
     [showToast]
   );
 
+  const handleGeneratePayroll = useCallback(
+    (month: string) => {
+      const { updatedWages, createdCount } = adminService.generateMonthlyPayroll(
+        month,
+        currentUser?.full_name || "Admin"
+      );
+      setWages(updatedWages);
+      if (createdCount === 0) {
+        const facultyCount = adminService
+          .getProfiles()
+          .filter((p) => p.role === "teacher" && p.account_status !== "rejected").length;
+        showToast(
+          facultyCount === 0
+            ? "No active faculty profiles found yet. Register or invite teachers first."
+            : `All ${facultyCount} active faculty members already have ${month} payroll vouchers.`
+        );
+      } else {
+        showToast(
+          `Generated ${createdCount} faculty payroll ${createdCount === 1 ? "voucher" : "vouchers"} for ${month}.`
+        );
+      }
+    },
+    [currentUser?.full_name, showToast]
+  );
+
   const handleToggleSemester = useCallback((semName: OrdinalSemesterName) => {
     setExpandedSemester((prev) => (prev === semName ? null : semName));
   }, []);
@@ -289,12 +323,39 @@ export default function AdminFinancePage() {
     (channel: string) => {
       if (!reminderModalSemester) return;
       const count = overdueStudentsInSelectedSemester.length;
+      adminService.createNotice({
+        title: `Tuition & Semester Dues Reminder — ${reminderModalSemester}`,
+        body: `Dear ${currentDeptObj?.code || ""} Students (${reminderModalSemester}), please clear your pending semester tuition and fee balances via bKash, SSLCommerz, or university bank counters to avoid registration holds.`,
+        category: "Finance",
+        target_role: "student",
+        department_id: currentDeptObj?.id || null,
+        department_name: currentDeptObj?.name || "Campus Wide",
+        attachments: [],
+        pinned: false,
+        author_name: currentUser?.full_name || "Finance & Accounts Office",
+      });
+      adminService.logAction({
+        category: "Finance",
+        title: "Payment Reminders Dispatched",
+        description: `Published official dues notice & ${channel.toUpperCase()} alert for ${count} pending ${reminderModalSemester} accounts.`,
+        actor_name: currentUser?.full_name || "Finance Office",
+        department_id: currentDeptObj?.id || null,
+        department_name: currentDeptObj?.name,
+      });
       setReminderModalSemester(null);
       showToast(
-        `Sent due payment reminders via ${channel.toUpperCase()} to ${count} students in ${reminderModalSemester}.`
+        `Published payment reminder notice & ${channel.toUpperCase()} alert for ${count} students in ${reminderModalSemester}.`
       );
     },
-    [overdueStudentsInSelectedSemester.length, reminderModalSemester, showToast]
+    [
+      currentDeptObj?.code,
+      currentDeptObj?.id,
+      currentDeptObj?.name,
+      currentUser?.full_name,
+      overdueStudentsInSelectedSemester.length,
+      reminderModalSemester,
+      showToast,
+    ]
   );
 
   return (
@@ -321,6 +382,14 @@ export default function AdminFinancePage() {
             Institutional ledger for student tuition collections, digital gateway reconciliation, semester dues clearance, and faculty payroll.
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => setMonthlyBatchOpen(true)}
+          className="h-11 px-4 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+        >
+          <Receipt className="w-4 h-4" />
+          <span>Generate Monthly Bills</span>
+        </button>
       </div>
 
       {/* 5 Core Tabs Segmented Dock */}
@@ -460,6 +529,7 @@ export default function AdminFinancePage() {
           }}
           onDisburseSingle={handleDisburseSingle}
           onDisburseBulk={handleDisburseBulk}
+          onGeneratePayroll={handleGeneratePayroll}
         />
       )}
 
@@ -485,6 +555,15 @@ export default function AdminFinancePage() {
         open={Boolean(viewingReceipt)}
         onClose={() => setViewingReceipt(null)}
         onCopy={copyToClipboard}
+      />
+
+      <MonthlyBatchFeeModal
+        open={monthlyBatchOpen}
+        onClose={() => setMonthlyBatchOpen(false)}
+        onComplete={(summary) => {
+          loadData();
+          showToast(summary);
+        }}
       />
     </div>
   );

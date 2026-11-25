@@ -10,7 +10,7 @@ import {
   Percent,
   ShieldCheck,
   Smartphone,
-  Sparkles,
+  KeyRound,
   Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
@@ -183,7 +183,7 @@ export function PaymentMethodsGuideTab() {
           className="w-full p-4 bg-brand-soft/40 border-b border-brand/20 flex items-center justify-between text-left cursor-pointer hover:bg-brand-soft/60 transition-colors"
         >
           <div className="flex items-center gap-2.5">
-            <Sparkles className="w-4 h-4 text-brand" />
+            <KeyRound className="w-4 h-4 text-brand" />
             <div>
               <h4 className="text-sm font-semibold text-fg">
                 Sandbox Test Credentials &amp; Verification Keys

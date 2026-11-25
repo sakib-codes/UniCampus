@@ -1,12 +1,16 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { CheckCircle2, CreditCard, AlertCircle } from "lucide-react";
-import { CANONICAL_STUDENT, ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { resolveProgramTerminology } from "@/lib/programTerminology";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { studentPaymentService } from "@/lib/services/studentPaymentService";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { PaymentTransaction, Profile, SemesterInvoice } from "@/types/admin";
 import { Tabs, TabPanel, TabOption } from "@/components/ui/Tabs";
+import { Collapse } from "@/components/ui/Collapse";
 import { Button } from "@/components/ui/Button";
 import { PaymentKpiStrip } from "@/components/payments/PaymentKpiStrip";
 import { SemesterFeesTab } from "@/components/payments/SemesterFeesTab";
@@ -17,23 +21,87 @@ import { OfficialReceiptModal } from "@/components/payments/OfficialReceiptModal
 
 type PaymentTabKey = "semesters" | "history" | "guide";
 
-const PAYMENT_TABS: readonly TabOption<PaymentTabKey>[] = [
-  { id: "semesters", label: "Semester-Wise Fees & Dues" },
-  { id: "history", label: "Payment History & Receipts" },
-  { id: "guide", label: "Payment Methods & Sandbox Guide" },
-] as const;
-
 export default function PaymentsPage() {
+  const { currentUser, isDemoMode } = useAdminAuth();
   const [activeTab, setActiveTab] = useState<PaymentTabKey>("semesters");
   const [invoices, setInvoices] = useState<SemesterInvoice[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [studentProfile, setStudentProfile] = useState<Profile | null>(() => {
-    const student = adminService.getProfiles().find(
-      (p) => p.student_id === CANONICAL_STUDENT.studentId || p.id === "user-stud-1"
+  const [profileTick, setProfileTick] = useState(0);
+
+  const departments = useMemo(() => {
+    void profileTick;
+    return adminService.getDepartments();
+  }, [profileTick]);
+
+  const programs = useMemo(() => {
+    void profileTick;
+    return adminService.getPrograms();
+  }, [profileTick]);
+
+  const subjects = useMemo(() => {
+    void profileTick;
+    return adminService.getSubjects();
+  }, [profileTick]);
+
+  const student = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, departments, programs, subjects),
+    [currentUser, isDemoMode, departments, programs, subjects]
+  );
+
+  const activeDepartment = useMemo(
+    () => departments.find((d) => d.id === student.departmentId),
+    [departments, student.departmentId]
+  );
+
+  const activeProgram = useMemo(
+    () =>
+      programs.find(
+        (p) => p.id === student.programId || p.slug === student.programSlug
+      ) || null,
+    [programs, student.programId, student.programSlug]
+  );
+
+  const terminology = useMemo(
+    () => resolveProgramTerminology(activeProgram),
+    [activeProgram]
+  );
+
+  const billingModel = student.billingModel;
+
+  const paymentTabs = useMemo<readonly TabOption<PaymentTabKey>[]>(() => {
+    const primaryLabel =
+      billingModel === "monthly"
+        ? "Monthly Tuition & Fees"
+        : billingModel === "per_credit"
+          ? "Per-Credit Tuition & Dues"
+          : "Semester-Wise Fees & Dues";
+    return [
+      { id: "semesters", label: primaryLabel },
+      { id: "history", label: "Payment History & Receipts" },
+      { id: "guide", label: "Payment Methods & Sandbox Guide" },
+    ];
+  }, [billingModel]);
+
+  const billingModelBadge =
+    billingModel === "monthly"
+      ? "Monthly Tuition Model"
+      : billingModel === "per_credit"
+        ? "Per-Credit Billing"
+        : "Fixed Term Billing";
+
+  const studentProfile = useMemo<Profile | null>(() => {
+    void profileTick;
+    const profiles = adminService.getProfiles();
+    return (
+      profiles.find(
+        (p) =>
+          (currentUser?.id && p.id === currentUser.id) ||
+          (student.studentId && p.student_id === student.studentId) ||
+          (isDemoMode && (p.student_id === CANONICAL_STUDENT.studentId || p.id === "user-stud-1"))
+      ) || currentUser || null
     );
-    return student || null;
-  });
+  }, [profileTick, currentUser, student.studentId, isDemoMode]);
 
   // Gateway Modal State
   const [isGatewayOpen, setIsGatewayOpen] = useState(false);
@@ -51,13 +119,47 @@ export default function PaymentsPage() {
     useState<SemesterInvoice | null>(null);
 
   const loadPaymentData = useCallback(() => {
-    const invs = studentPaymentService.getInvoices();
-    const txns = studentPaymentService.getStudentTransactions();
+    const queryStudent = {
+      id: student.id,
+      studentId: student.studentId,
+      name: student.name,
+      departmentName: student.departmentName,
+      semesterName: student.semester,
+      billingModel: student.billingModel,
+      monthlyTuitionFee:
+        activeDepartment?.monthly_tuition_fee ??
+        activeProgram?.default_tuition_amount ??
+        null,
+      perCreditRate:
+        activeDepartment?.per_credit_rate ??
+        activeProgram?.per_credit_rate ??
+        null,
+      baseTermFee:
+        activeDepartment?.base_term_fee ??
+        activeProgram?.base_term_fee ??
+        null,
+    };
+    const invs = studentPaymentService.getInvoices(queryStudent);
+    const txns = studentPaymentService.getStudentTransactions(queryStudent);
     setInvoices(invs);
     setTransactions(txns);
-  }, []);
+  }, [
+    activeDepartment?.base_term_fee,
+    activeDepartment?.monthly_tuition_fee,
+    activeDepartment?.per_credit_rate,
+    activeProgram?.base_term_fee,
+    activeProgram?.default_tuition_amount,
+    activeProgram?.per_credit_rate,
+    student.billingModel,
+    student.departmentName,
+    student.id,
+    student.name,
+    student.semester,
+    student.studentId,
+  ]);
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
     queueMicrotask(() => {
       loadPaymentData();
 
@@ -82,17 +184,18 @@ export default function PaymentsPage() {
       loadPaymentData();
     };
     const handleProfilesUpdated = () => {
-      const student = adminService.getProfiles().find(
-        (p) => p.student_id === CANONICAL_STUDENT.studentId || p.id === "user-stud-1"
-      );
-      if (student) setStudentProfile(student);
+      setProfileTick((t) => t + 1);
     };
     window.addEventListener("unicampus:finance-updated", handleFinanceUpdated);
     window.addEventListener("unicampus:profiles-updated", handleProfilesUpdated);
+    window.addEventListener("unicampus:departments-updated", handleProfilesUpdated);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, handleProfilesUpdated);
     window.addEventListener("storage", handleProfilesUpdated);
     return () => {
       window.removeEventListener("unicampus:finance-updated", handleFinanceUpdated);
       window.removeEventListener("unicampus:profiles-updated", handleProfilesUpdated);
+      window.removeEventListener("unicampus:departments-updated", handleProfilesUpdated);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, handleProfilesUpdated);
       window.removeEventListener("storage", handleProfilesUpdated);
     };
   }, [loadPaymentData]);
@@ -163,7 +266,7 @@ export default function PaymentsPage() {
           receipt_number: `REC-${invoice.invoice_no.slice(-6)}`,
           user_name: invoice.student_name,
           student_id: invoice.student_id,
-          user_id: CANONICAL_STUDENT.id,
+          user_id: student.id,
           department_name: invoice.department_name,
           semester_name: invoice.semester_name,
           type: "student_fee",
@@ -177,7 +280,7 @@ export default function PaymentsPage() {
         setIsReceiptOpen(true);
       }
     },
-    [transactions]
+        [transactions, student.id]
   );
 
   // View Receipt directly from transaction row
@@ -208,37 +311,47 @@ export default function PaymentsPage() {
       )}
 
       {/* Financial Hold Notice */}
-      {studentProfile?.financial_hold && (
-        <div className="p-4 rounded-2xl bg-danger-light border border-danger/30 flex items-start gap-3.5 text-xs">
-          <div className="w-8 h-8 rounded-xl bg-danger text-on-brand flex items-center justify-center shrink-0 mt-0.5">
-            <AlertCircle className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-danger text-sm">
-                Active Financial Hold on Student Ledger
-              </span>
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-danger/10 text-danger border border-danger/25 uppercase">
-                Restriction Enforced
-              </span>
+      <Collapse open={Boolean(studentProfile?.financial_hold)} suppressStackMargin spacingClassName="pb-2">
+        {studentProfile && (
+          <div className="p-4 rounded-2xl bg-danger-light border border-danger/30 flex items-start gap-3.5 text-xs">
+            <div className="w-8 h-8 rounded-xl bg-danger text-on-brand flex items-center justify-center shrink-0 mt-0.5">
+              <AlertCircle className="w-4 h-4" />
             </div>
-            <p className="text-fg-muted font-sans mt-1 leading-relaxed">
-              {studentProfile.hold_reason ||
-                "Your account is under financial hold due to outstanding semester tuition dues. Completing payment for the current term will automatically clear this hold immediately."}
-            </p>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-danger text-sm">
+                  Active Financial Hold on Student Ledger
+                </span>
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-danger/10 text-danger border border-danger/25 uppercase">
+                  Restriction Enforced
+                </span>
+              </div>
+              <p className="text-fg-muted font-sans mt-1 leading-relaxed">
+                {studentProfile.hold_reason ||
+                  "Your account is under financial hold due to outstanding semester tuition dues. Completing payment for the current term will automatically clear this hold immediately."}
+              </p>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </Collapse>
 
       {/* 1. Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[28px] font-semibold text-fg tracking-tight">
-            Tuition &amp; Fee Payments
-          </h1>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-2xl sm:text-[28px] font-semibold text-fg tracking-tight">
+              {billingModel === "monthly"
+                ? "Monthly Tuition & Fee Payments"
+                : "Tuition & Fee Payments"}
+            </h1>
+            <span className="px-2.5 py-0.5 rounded-full bg-brand-soft text-brand border border-brand/25 text-xs font-semibold">
+              {billingModelBadge}
+            </span>
+          </div>
           <p className="text-xs sm:text-sm text-fg-muted mt-1">
-            {CANONICAL_STUDENT.name} • {CANONICAL_STUDENT.studentId} • Dept. of{" "}
-            {CANONICAL_STUDENT.departmentName} • {ACTIVE_TERM}
+            {student.name} • {terminology.studentIdLabel}:{" "}
+            <span className="font-mono text-fg">{student.studentId}</span> •{" "}
+            {student.departmentName} • {student.semester || ACTIVE_TERM}
           </p>
         </div>
 
@@ -270,7 +383,7 @@ export default function PaymentsPage() {
       {/* 3. Segmented Navigation Tabs */}
       <div className="pt-2">
         <Tabs
-          tabs={PAYMENT_TABS}
+          tabs={paymentTabs}
           value={activeTab}
           onChange={(tab) => setActiveTab(tab)}
           variant="segmented"
@@ -307,6 +420,15 @@ export default function PaymentsPage() {
           invoice={gatewayInvoice}
           payableAmount={gatewayAmount}
           initialGateway={gatewayInitialChannel}
+          payer={{
+            id: student.id,
+            studentId: student.studentId,
+            name: student.name,
+            email: student.email,
+            departmentName: student.departmentName,
+            departmentId: student.departmentId,
+            semesterName: student.semester,
+          }}
           onSuccess={handlePaymentSuccess}
         />
       )}
@@ -317,6 +439,9 @@ export default function PaymentsPage() {
           onClose={() => setIsReceiptOpen(false)}
           transaction={activeReceiptTransaction}
           invoice={activeReceiptInvoice}
+          studentIdLabel={terminology.studentIdLabel}
+          termLabel={terminology.termLabel}
+          unitLabel={terminology.unitLabel}
         />
       )}
     </div>

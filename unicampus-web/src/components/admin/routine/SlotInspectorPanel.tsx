@@ -17,10 +17,28 @@ import { Badge, Button, Select } from "@/components/ui";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { COURSE_OPTIONS, type SlotData } from "./adminRoutineData";
 
+export interface RoutineCourseOption {
+  code: string;
+  title: string;
+  instructor: string;
+  instructorDept: string;
+  initials: string;
+  teacherId?: string | null;
+}
+
+export interface RoutineFacultyOption {
+  id: string;
+  name: string;
+  deptName: string;
+}
+
 interface SlotInspectorPanelProps {
   activeSlot: SlotData | null;
   conflictInfo?: { hasConflict: boolean; message: string; conflicts: string[] };
+  courseOptions?: RoutineCourseOption[];
+  facultyOptions?: RoutineFacultyOption[];
   onCourseChange: (newCode: string) => void;
+  onInstructorChange?: (facultyNameOrId: string) => void;
   onSectionChange: (newSection: string) => void;
   onUpdateSlot: () => void;
   onUnassignSlot: () => void;
@@ -31,13 +49,18 @@ interface SlotInspectorPanelProps {
 export function SlotInspectorPanel({
   activeSlot,
   conflictInfo,
+  courseOptions,
+  facultyOptions = [],
   onCourseChange,
+  onInstructorChange,
   onSectionChange,
   onUpdateSlot,
   onUnassignSlot,
   onSyncSlot,
   onReassignClick,
 }: SlotInspectorPanelProps) {
+  const effectiveCourses: RoutineCourseOption[] =
+    courseOptions && courseOptions.length > 0 ? courseOptions : COURSE_OPTIONS;
   return (
     <div className="w-full lg:max-w-[330px] xl:max-w-[340px] min-w-0 shrink-0 bg-surface rounded-2xl border border-line p-5 flex flex-col justify-between">
       {!activeSlot ? (
@@ -93,7 +116,7 @@ export function SlotInspectorPanel({
                   onChange={onCourseChange}
                   ariaLabel="Assigned course"
                   size="md"
-                  options={COURSE_OPTIONS.map((course) => ({
+                  options={effectiveCourses.map((course) => ({
                     value: course.code,
                     label: `${course.code} • ${course.title}`,
                   }))}
@@ -177,9 +200,34 @@ export function SlotInspectorPanel({
                       onClick={() => onReassignClick(activeSlot.courseCode)}
                       className="text-xs text-brand hover:underline font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded px-1"
                     >
-                      Reassign
+                      Cycle Faculty
                     </button>
                   </div>
+                  {facultyOptions.length > 0 && onInstructorChange && (
+                    <div className="pt-1">
+                      <Select
+                        ariaLabel="Assign Lead Instructor"
+                        value={
+                          facultyOptions.find(
+                            (f) => f.name === activeSlot.instructor
+                          )?.id || ""
+                        }
+                        onChange={onInstructorChange}
+                        size="sm"
+                        variant="surface"
+                        options={[
+                          {
+                            value: "",
+                            label: activeSlot.instructor || "Select faculty...",
+                          },
+                          ...facultyOptions.map((f) => ({
+                            value: f.id,
+                            label: `${f.name} (${f.deptName})`,
+                          })),
+                        ]}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {conflictInfo?.hasConflict && (

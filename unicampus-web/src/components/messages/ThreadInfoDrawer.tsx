@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
+import { Collapse } from "@/components/ui/Collapse";
 import {
   Conversation,
   MessengerTheme,
@@ -264,7 +265,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
               )}
             </button>
 
-            {expandedSection === "info" && (
+            <Collapse open={expandedSection === "info"}>
               <div className="p-3.5 space-y-3 bg-surface text-xs">
                 {activeConv.consultationHours && (
                   <div>
@@ -303,7 +304,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
                   </div>
                 )}
               </div>
-            )}
+            </Collapse>
           </div>
 
           {/* Accordion 2: Messenger Customization */}
@@ -325,7 +326,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
               )}
             </button>
 
-            {expandedSection === "customize" && (
+            <Collapse open={expandedSection === "customize"}>
               <div className="p-3.5 space-y-4 bg-surface">
                 {/* Theme Selector */}
                 <div>
@@ -398,7 +399,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
                   </div>
                 </div>
               </div>
-            )}
+            </Collapse>
           </div>
 
           {/* Accordion 3: Shared Files & Documents */}
@@ -420,7 +421,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
               )}
             </button>
 
-            {expandedSection === "files" && (
+            <Collapse open={expandedSection === "files"}>
               <div className="p-3 bg-surface space-y-2">
                 {!activeConv.sharedFiles ||
                 activeConv.sharedFiles.length === 0 ? (
@@ -449,7 +450,18 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
 
                       <button
                         type="button"
-                        onClick={() => alert(`Downloading ${file.name}...`)}
+                        onClick={() => {
+                          const blob = new Blob(
+                            [`UniCampus Shared Attachment: ${file.name}\nDate: ${file.date}\nSize: ${file.size}`],
+                            { type: "text/plain;charset=utf-8" }
+                          );
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = file.name;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
                         className="p-1.5 rounded-lg text-fg-muted hover:text-brand hover:bg-surface transition-colors cursor-pointer shrink-0"
                         title="Download document"
                         aria-label={`Download document ${file.name}`}
@@ -460,7 +472,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
                   ))
                 )}
               </div>
-            )}
+            </Collapse>
           </div>
 
           {/* Accordion 4: Shared Photos Gallery */}
@@ -482,7 +494,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
               )}
             </button>
 
-            {expandedSection === "photos" && (
+            <Collapse open={expandedSection === "photos"}>
               <div className="p-3 bg-surface">
                 {!activeConv.sharedPhotos ||
                 activeConv.sharedPhotos.length === 0 ? (
@@ -511,7 +523,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
                   </div>
                 )}
               </div>
-            )}
+            </Collapse>
           </div>
 
           {/* Accordion 5: Privacy & Verification */}
@@ -533,7 +545,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
               )}
             </button>
 
-            {expandedSection === "privacy" && (
+            <Collapse open={expandedSection === "privacy"}>
               <div className="p-3.5 space-y-3 bg-surface text-xs">
                 <div className="flex items-start gap-2.5 text-fg-muted">
                   <ShieldCheck className="w-4 h-4 text-success shrink-0 mt-0.5" />
@@ -549,16 +561,20 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
                   </span>
                   <button
                     type="button"
-                    onClick={() =>
-                      alert("Report submitted to Campus Integrity Desk.")
-                    }
+                    onClick={() => {
+                      window.dispatchEvent(
+                        new CustomEvent("unicampus:messenger-toast", {
+                          detail: `Integrity report logged for ${activeConv.name} and forwarded to Campus Integrity Desk.`,
+                        })
+                      );
+                    }}
                     className="text-xs text-danger hover:underline font-semibold cursor-pointer"
                   >
                     Report
                   </button>
                 </div>
               </div>
-            )}
+            </Collapse>
           </div>
         </div>
       </aside>

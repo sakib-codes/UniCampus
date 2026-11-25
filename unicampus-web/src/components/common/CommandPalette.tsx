@@ -1,11 +1,27 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { executeThemeTransition } from "@/lib/themeTransition";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  readAdminSettings,
+} from "@/lib/adminSettings";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { BUILT_IN_ACADEMIC_PROGRAMS } from "@/lib/academicPrograms";
+import {
+  DEFAULT_INSTITUTION_BRANDING,
+  getInstitutionBranding,
+  getStudentNavLabels,
+} from "@/lib/programTerminology";
+import { hasAnyOpenOrHybridAdvising } from "@/lib/navigation";
 import {
   Search,
   Home,
@@ -15,6 +31,7 @@ import {
   GraduationCap,
   User,
   Settings,
+  Layers,
   LayoutDashboard,
   Sun,
   Moon,
@@ -30,6 +47,8 @@ import {
   BarChart3,
   BookOpen,
 } from "lucide-react";
+
+const emptySubscribe = () => () => {};
 
 interface CommandItem {
   id: string;
@@ -50,11 +69,107 @@ interface CommandPaletteProps {
 export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
   const router = useRouter();
   const { resolvedTheme, setTheme } = useTheme();
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [syncTick, setSyncTick] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+
+  useEffect(() => {
+    const bump = () => setSyncTick((t) => t + 1);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+
+  const adaptiveMeta = useMemo(() => {
+    void syncTick;
+    if (!mounted) {
+      return {
+        branding: DEFAULT_INSTITUTION_BRANDING,
+        studentAdvisingEnabled: true,
+        studentAdvisingLabel: "Course Advising & Pre-Registration",
+        studentFacultyLabel: "Faculty Directory",
+        teacherAdvisingEnabled: true,
+      };
+    }
+    const branding = getInstitutionBranding(readAdminSettings());
+    try {
+      const programs = adminService.getPrograms();
+      const departments = adminService.getDepartments();
+      const subjects = adminService.getSubjects();
+      const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+
+      const student = resolveStudentIdentity(
+        currentUser,
+        isDemoMode,
+        departments,
+        programs,
+        subjects
+      );
+      const program =
+        programPool.find(
+          (p) => p.id === student.programId || p.slug === student.programSlug
+        ) ?? null;
+      const dept =
+        departments.find(
+          (d) =>
+            d.id === student.departmentId ||
+            d.code.toLowerCase() === student.departmentCode.toLowerCase()
+        ) ?? null;
+      const isClosedInDemo =
+        isDemoMode &&
+        (dept?.credit_mode === "closed" ||
+          ((!dept?.credit_mode || dept.credit_mode === "inherit") &&
+            program?.default_credit_mode === "closed"));
+      const studentAdvisingEnabled = isDemoMode
+        ? !isClosedInDemo
+        : student.effectiveAdvisingState.advisingEnabled;
+      const labels = getStudentNavLabels({
+        program,
+        advisingEnabled: studentAdvisingEnabled,
+      });
+
+      const teacherAdvisingEnabled = hasAnyOpenOrHybridAdvising(
+        programs,
+        departments,
+        subjects,
+        isDemoMode
+      );
+
+      return {
+        branding,
+        studentAdvisingEnabled,
+        studentAdvisingLabel: studentAdvisingEnabled
+          ? "Course Advising & Pre-Registration"
+          : labels.advisingLabel,
+        studentFacultyLabel:
+          labels.facultyLabel === "Teachers" ? "Teachers Directory" : "Faculty Directory",
+        teacherAdvisingEnabled,
+      };
+    } catch {
+      return {
+        branding,
+        studentAdvisingEnabled: true,
+        studentAdvisingLabel: "Course Advising & Pre-Registration",
+        studentFacultyLabel: "Faculty Directory",
+        teacherAdvisingEnabled: true,
+      };
+    }
+  }, [mounted, syncTick, currentUser, isDemoMode]);
 
   const isDark = resolvedTheme === "dark";
 
@@ -87,16 +202,18 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     },
     {
       id: "nav-advising",
-      title: "Course Advising & Pre-Registration",
-      subtitle: "Select 4th Year · 7th Semester courses, resolve clashes & submit",
+      title: adaptiveMeta.studentAdvisingLabel,
+      subtitle: adaptiveMeta.studentAdvisingEnabled
+        ? "Select term courses, resolve clashes & submit for advisor review"
+        : "View auto-enrolled fixed curriculum courses and syllabus slip",
       category: "Academic",
       icon: BookOpen,
-      badge: "Advising",
+      badge: adaptiveMeta.studentAdvisingEnabled ? "Advising" : "Fixed",
       action: () => {
         router.push("/advising");
         onClose();
       },
-      keywords: ["advising", "registration", "courses", "preregistration", "credits", "electives", "curriculum"],
+      keywords: ["advising", "registration", "courses", "subjects", "preregistration", "credits", "electives", "curriculum"],
     },
     {
       id: "nav-notices",
@@ -126,8 +243,8 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     },
     {
       id: "nav-teachers",
-      title: "Faculty Directory",
-      subtitle: "Find professors, consultation hours & emails",
+      title: adaptiveMeta.studentFacultyLabel,
+      subtitle: "Find instructors, consultation hours & contact details",
       category: "Navigation",
       icon: Users,
       action: () => {
@@ -258,6 +375,19 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       keywords: ["admin", "superadmin", "management", "overview"],
     },
     {
+      id: "admin-programs",
+      title: "Programs & Institution Presets",
+      subtitle: "Enable/disable School, HSC, BSc/MSc tiers & credit policies",
+      category: "Admin",
+      icon: Layers,
+      badge: "Admin",
+      action: () => {
+        router.push("/admin/programs");
+        onClose();
+      },
+      keywords: ["programs", "presets", "school", "hsc", "ssc", "primary", "credit", "modular"],
+    },
+    {
       id: "admin-users",
       title: "Admin User Management",
       subtitle: "Verify pending faculty and student accounts",
@@ -381,6 +511,23 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       },
       keywords: ["grades", "marks", "exam", "gradebook", "gpa", "quiz"],
     },
+    ...(adaptiveMeta.teacherAdvisingEnabled
+      ? [
+          {
+            id: "faculty-advising",
+            title: "Course Advising Approvals",
+            subtitle: "Review and approve student Open/Hybrid advising plans",
+            category: "Faculty" as const,
+            icon: BookOpen,
+            badge: "Advising",
+            action: () => {
+              router.push("/teacher/advising");
+              onClose();
+            },
+            keywords: ["advising", "approvals", "credits", "advisee", "enrollment"],
+          },
+        ]
+      : []),
     {
       id: "faculty-routine",
       title: "Assigned Courses & Schedule",
@@ -692,7 +839,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
           </div>
           <div className="flex items-center gap-1.5">
             <Command className="w-3.5 h-3.5 text-brand" />
-            <span className="font-medium text-fg-muted">UniCampus Command</span>
+            <span className="font-medium text-fg-muted">{adaptiveMeta.branding.name} Command</span>
           </div>
         </div>
       </motion.div>

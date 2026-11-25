@@ -11,12 +11,14 @@ interface RoutineDailyListProps {
   selectedDay: string;
   activeDaySlots: ScheduleSlot[];
   onOpenSwapModal: () => void;
+  onNotify?: (message: string) => void;
 }
 
 export function RoutineDailyList({
   selectedDay,
   activeDaySlots,
   onOpenSwapModal,
+  onNotify,
 }: RoutineDailyListProps) {
   return (
     <div className="lg:col-span-8 space-y-3">
@@ -26,7 +28,7 @@ export function RoutineDailyList({
         </div>
       ) : (
         activeDaySlots.map((slot, index) => (
-          <DailySlotCard key={slot.id} slot={slot} index={index} />
+          <DailySlotCard key={slot.id} slot={slot} index={index} onNotify={onNotify} />
         ))
       )}
 

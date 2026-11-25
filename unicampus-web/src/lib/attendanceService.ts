@@ -16,6 +16,9 @@ import {
   CANONICAL_FACULTY,
   CANONICAL_STUDENT,
 } from "@/lib/canonicalCampus";
+import { adminService } from "@/lib/services/adminService";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 
 export type AttendanceStatus = "present" | "late" | "absent" | "unscanned";
 export type CheckInMethod = "QR" | "PIN" | "MANUAL" | "--";
@@ -251,21 +254,76 @@ export function saveActiveSession(session: ActiveAttendanceSession) {
   } catch {
     // ignore quota errors
   }
+  if (supabaseSyncBridge.isLive()) {
+    void supabaseSyncBridge.upsertActiveAttendanceSession(session, getRoster());
+  }
+}
+
+function buildLiveRosterFromProfiles(): StudentRosterRecord[] {
+  const profiles = adminService
+    .getProfiles()
+    .filter(
+      (p) =>
+        p.role === "student" &&
+        p.is_approved &&
+        p.account_status !== "rejected" &&
+        p.account_status !== "suspended"
+    );
+  return profiles.map((p, idx) => {
+    const initials =
+      p.full_name
+        .split(/\s+/)
+        .map((w) => w[0])
+        .slice(0, 2)
+        .join("")
+        .toUpperCase() || "ST";
+    return {
+      id: p.id,
+      name: p.full_name,
+      studentId: p.student_id || `STU-${String(idx + 1).padStart(4, "0")}`,
+      avatarText: initials,
+      avatarBg: idx % 2 === 0 ? "bg-brand/20" : "bg-surface-2",
+      avatarTextCol: idx % 2 === 0 ? "text-brand" : "text-fg",
+      rankBadge: p.semester_name ? `Section A • ${p.semester_name}` : "Section A",
+      checkInTime: "--:--:--",
+      checkInMethod: "--",
+      status: "unscanned",
+    };
+  });
 }
 
 /**
- * Get roster from storage or initialize with default
+ * Get roster from storage or initialize with live Supabase students (or demo default)
  */
 export function getRoster(): StudentRosterRecord[] {
-  if (typeof window === "undefined") return DEFAULT_INITIAL_ROSTER;
+  const isLive = supabaseSyncBridge.isLive();
+  if (typeof window === "undefined") {
+    return isLive ? [] : DEFAULT_INITIAL_ROSTER;
+  }
   try {
     const raw = localStorage.getItem(STORAGE_ROSTER_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      const parsed = JSON.parse(raw) as StudentRosterRecord[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        // In live mode, discard legacy demo roster if it contains canonical demo ID 211-15-4424 and no live profile matches
+        const hasDemoLeak =
+          isLive &&
+          parsed.some((r) => r.studentId === CANONICAL_STUDENT.studentId) &&
+          !adminService.getProfiles().some((p) => p.student_id === CANONICAL_STUDENT.studentId);
+        if (!hasDemoLeak) return parsed;
+      }
     }
   } catch {
     // fallback
+  }
+  if (isLive) {
+    const liveRoster = buildLiveRosterFromProfiles();
+    if (liveRoster.length > 0) {
+      try {
+        localStorage.setItem(STORAGE_ROSTER_KEY, JSON.stringify(liveRoster));
+      } catch {}
+    }
+    return liveRoster;
   }
   saveRoster(DEFAULT_INITIAL_ROSTER);
   return DEFAULT_INITIAL_ROSTER;
@@ -281,6 +339,40 @@ export function saveRoster(roster: StudentRosterRecord[]) {
   } catch {
     // ignore quota
   }
+  if (supabaseSyncBridge.isLive()) {
+    try {
+      const rawSession = localStorage.getItem(STORAGE_SESSION_KEY);
+      if (rawSession) {
+        const parsedSession = JSON.parse(rawSession) as ActiveAttendanceSession;
+        void supabaseSyncBridge.upsertActiveAttendanceSession(parsedSession, roster);
+      }
+    } catch {}
+  }
+}
+
+/**
+ * Hydrate live attendance session & roster from Supabase Postgres
+ */
+export async function hydrateAttendanceFromSupabase(): Promise<{
+  session: ActiveAttendanceSession;
+  roster: StudentRosterRecord[];
+} | null> {
+  if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) return null;
+  const remote = await supabaseSyncBridge.fetchActiveAttendanceSession();
+  if (!remote) return null;
+  const session = remote.session as unknown as ActiveAttendanceSession;
+  const remoteRoster = (remote.roster as StudentRosterRecord[]) || [];
+  const mergedRoster =
+    remoteRoster.length > 0 ? remoteRoster : buildLiveRosterFromProfiles();
+
+  try {
+    localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
+    if (mergedRoster.length > 0) {
+      localStorage.setItem(STORAGE_ROSTER_KEY, JSON.stringify(mergedRoster));
+    }
+  } catch {}
+
+  return { session, roster: mergedRoster };
 }
 
 /**
@@ -489,6 +581,38 @@ export function subscribeToAttendance(callback: (event: AttendanceEvent) => void
     window.addEventListener("storage", handleStorageEvent);
   }
 
+  let realtimeChannel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>["channel"]> | null =
+    null;
+  if (typeof window !== "undefined" && supabaseSyncBridge.isLive()) {
+    const client = getSupabaseClient();
+    if (client) {
+      realtimeChannel = client
+        .channel(`unicampus-attendance-live-${Date.now()}`)
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "attendance_sessions" },
+          () => {
+            void hydrateAttendanceFromSupabase().then((res) => {
+              if (!res) return;
+              callback({
+                type: "SESSION_UPDATE",
+                session: res.session,
+                roster: res.roster,
+                timestamp: Date.now(),
+              });
+              callback({
+                type: "STATUS_CHANGED",
+                roster: res.roster,
+                session: res.session,
+                timestamp: Date.now(),
+              });
+            });
+          }
+        )
+        .subscribe();
+    }
+  }
+
   return () => {
     if (channel) {
       channel.removeEventListener("message", handleChannelMsg);
@@ -496,6 +620,10 @@ export function subscribeToAttendance(callback: (event: AttendanceEvent) => void
     if (typeof window !== "undefined") {
       window.removeEventListener("unicampus:attendance", handleCustomEvent);
       window.removeEventListener("storage", handleStorageEvent);
+    }
+    if (realtimeChannel) {
+      const client = getSupabaseClient();
+      if (client) void client.removeChannel(realtimeChannel);
     }
   };
 }

@@ -1,23 +1,27 @@
 "use client";
 
+import Link from "next/link";
 import { useTheme } from "next-themes";
 import { useEffect, useState, useMemo, useRef, useSyncExternalStore } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Switch } from "@/components/common/Switch";
 import { executeThemeTransition } from "@/lib/themeTransition";
 import {
-  ADMIN_SETTINGS_STORAGE_KEY,
-  ADMIN_SETTINGS_UPDATED_EVENT,
   ALL_WEEKDAYS,
   DEFAULT_ADMIN_SETTINGS,
   WEEKDAY_FULL_NAMES,
   applyAdminDensity,
   clampSessionTimeout,
+  hydrateAdminSettingsFromSupabase,
   readAdminSettings,
+  saveAdminSettings,
   syncAdminDensityFromStorage,
   type AdminSettingsData,
   type WeekdayShort,
 } from "@/lib/adminSettings";
+import { INSTITUTION_PRESETS } from "@/lib/academicPrograms";
+import { adminService } from "@/lib/services/adminService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
   Monitor,
   Moon,
@@ -35,12 +39,27 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Hash,
+  Building2,
+  Upload,
+  Trash2,
+  Layers,
+  ArrowUpRight,
+  Loader2,
 } from "lucide-react";
 import { Button, PageHeader, Toast } from "@/components/ui";
+import { AcademicIdFormatsPanel } from "@/components/admin/settings/AcademicIdFormatsPanel";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { SuperAdminGate } from "@/components/admin/SuperAdminGate";
 
-type SettingsTab = "appearance" | "security" | "database" | "api" | "maintenance";
+type SettingsTab =
+  | "branding"
+  | "appearance"
+  | "id_formats"
+  | "security"
+  | "database"
+  | "api"
+  | "maintenance";
 
 const emptySubscribe = () => () => {};
 
@@ -67,14 +86,65 @@ export default function AdminSettingsPage() {
   const [showAnonKey, setShowAnonKey] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Hydrate from localStorage without blank flash, and revert unsaved density previews on unmount
+  // Branding logo upload state
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const [enabledProgramCount, setEnabledProgramCount] = useState(0);
+
+  const handleLogoFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setToastMessage("Logo image must be under 2 MB.");
+      e.target.value = "";
+      return;
+    }
+
+    setIsUploadingLogo(true);
+    try {
+      const uploadedUrl = await supabaseSyncBridge.uploadInstitutionLogo(file);
+      if (uploadedUrl) {
+        setSettings((prev) => ({ ...prev, institutionLogoUrl: uploadedUrl }));
+        setToastMessage(
+          "Institution logo uploaded. Click Save Changes to publish across portals."
+        );
+      } else {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") {
+            setSettings((prev) => ({
+              ...prev,
+              institutionLogoUrl: reader.result as string,
+            }));
+            setToastMessage(
+              "Logo preview ready. Click Save Changes to apply locally."
+            );
+          }
+        };
+        reader.readAsDataURL(file);
+      }
+    } finally {
+      setIsUploadingLogo(false);
+      e.target.value = "";
+    }
+  };
+
+  // Hydrate from localStorage + live Supabase without blank flash, and revert unsaved density previews on unmount
   useEffect(() => {
     const merged = readAdminSettings();
     queueMicrotask(() => {
       setSettings(merged);
       setSavedSettings(merged);
+      setEnabledProgramCount(adminService.getEnabledPrograms().length);
     });
     applyAdminDensity(merged.highDensityTable);
+
+    void hydrateAdminSettingsFromSupabase().then((remoteMerged) => {
+      setSettings(remoteMerged);
+      setSavedSettings(remoteMerged);
+    });
 
     return () => {
       if (copyTimerRef.current) {
@@ -92,18 +162,21 @@ export default function AdminSettingsPage() {
   );
 
   const handleSave = () => {
-    const normalized: AdminSettingsData = {
-      ...settings,
-      sessionTimeoutMinutes: clampSessionTimeout(settings.sessionTimeoutMinutes),
-    };
-    try {
-      localStorage.setItem(ADMIN_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
-    } catch {}
+    const normalized = saveAdminSettings(
+      settings,
+      currentUser?.full_name || "Admin"
+    );
     setSettings(normalized);
     setSavedSettings(normalized);
-    applyAdminDensity(normalized.highDensityTable);
-    window.dispatchEvent(new Event(ADMIN_SETTINGS_UPDATED_EVENT));
-    setToastMessage("Settings saved successfully.");
+    adminService.logAction({
+      category: "Access",
+      title: "System Settings Updated",
+      description: `Saved global institutional settings (Maintenance: ${
+        normalized.maintenanceMode ? "Active" : "Off"
+      }, Holidays: ${normalized.weeklyHolidays.join(", ") || "None"}).`,
+      actor_name: currentUser?.full_name || "Admin",
+    });
+    setToastMessage("System settings saved and synced across portals.");
   };
 
   const handleReset = () => {
@@ -127,7 +200,9 @@ export default function AdminSettingsPage() {
   };
 
   const tabs = [
+    { id: "branding", label: "Institution & Branding", icon: Building2, statusDot: null },
     { id: "appearance", label: "Appearance & Theme", icon: Monitor, statusDot: null },
+    { id: "id_formats", label: "Academic ID Formats", icon: Hash, statusDot: null },
     { id: "security", label: "Security & Auth Gate", icon: ShieldCheck, statusDot: null },
     { id: "database", label: "Database & Storage", icon: Database, statusDot: null },
     { id: "api", label: "API Keys & Webhooks", icon: Key, statusDot: null },
@@ -209,6 +284,259 @@ export default function AdminSettingsPage() {
                 transition={{ duration: 0.18, ease: "easeOut" }}
                 className="space-y-6"
               >
+                {/* TAB 0: INSTITUTION & BRANDING */}
+                {activeTab === "branding" && (
+                  <div className="space-y-6">
+                    {/* Institution Identity Fields */}
+                    <div className="p-6 space-y-5 rounded-2xl bg-surface border border-line">
+                      <div>
+                        <h3 className="text-sm font-semibold flex items-center gap-2 text-fg">
+                          <Building2 className="w-4 h-4 text-brand" aria-hidden="true" />
+                          White-Label Institution Identity
+                        </h3>
+                        <p className="text-xs text-fg-muted mt-1">
+                          Customize your school, college, or university identity across Sidebar, Login, Registration, ID Cards, Receipts, and Notice Circulars.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div className="sm:col-span-2 space-y-1.5">
+                          <label
+                            htmlFor="branding-inst-name"
+                            className="block text-xs font-semibold text-fg-muted"
+                          >
+                            Institution Full Name
+                          </label>
+                          <input
+                            id="branding-inst-name"
+                            type="text"
+                            value={settings.institutionName}
+                            onChange={(e) =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                institutionName: e.target.value,
+                              }))
+                            }
+                            placeholder="e.g. Dhaka Model School & College"
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="branding-inst-short"
+                            className="block text-xs font-semibold text-fg-muted"
+                          >
+                            Short Acronym
+                          </label>
+                          <input
+                            id="branding-inst-short"
+                            type="text"
+                            maxLength={8}
+                            value={settings.institutionShortName}
+                            onChange={(e) =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                institutionShortName: e.target.value.toUpperCase(),
+                              }))
+                            }
+                            placeholder="e.g. DMSC"
+                            className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-sm font-mono text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="branding-inst-tagline"
+                          className="block text-xs font-semibold text-fg-muted"
+                        >
+                          Portal Tagline / Subtitle
+                        </label>
+                        <input
+                          id="branding-inst-tagline"
+                          type="text"
+                          value={settings.institutionTagline}
+                          onChange={(e) =>
+                            setSettings((prev) => ({
+                              ...prev,
+                              institutionTagline: e.target.value,
+                            }))
+                          }
+                          placeholder="e.g. Unified Campus ERP"
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Logo Upload + Live Sidebar Preview */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      {/* Logo Uploader */}
+                      <div className="p-6 space-y-4 rounded-2xl bg-surface border border-line flex flex-col justify-between">
+                        <div className="space-y-3">
+                          <div>
+                            <h3 className="text-sm font-semibold text-fg">
+                              Institution Crest / Logo
+                            </h3>
+                            <p className="text-xs text-fg-muted mt-0.5">
+                              PNG, SVG, JPG, or WebP (max 2 MB). Square transparent logos look sharpest.
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-4 p-4 rounded-xl bg-surface-2 border border-line">
+                            <div className="w-14 h-14 rounded-xl bg-brand-soft border border-brand/30 flex items-center justify-center overflow-hidden shrink-0">
+                              {settings.institutionLogoUrl ? (
+                                /* eslint-disable-next-line @next/next/no-img-element */
+                                <img
+                                  src={settings.institutionLogoUrl}
+                                  alt={settings.institutionName || "Institution logo"}
+                                  className="w-full h-full object-contain p-1"
+                                />
+                              ) : (
+                                <span className="text-base font-mono font-semibold text-brand">
+                                  {(settings.institutionShortName || "UC").slice(0, 3)}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="text-xs font-semibold text-fg truncate">
+                                {settings.institutionLogoUrl
+                                  ? "Custom logo active"
+                                  : "Using monogram emblem"}
+                              </div>
+                              <p className="text-[11px] text-fg-muted">
+                                Synced to Supabase Storage &amp; rendered across all portals.
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                          <input
+                            ref={logoInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                            onChange={handleLogoFileChange}
+                            className="hidden"
+                          />
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={isUploadingLogo}
+                            leftIcon={
+                              isUploadingLogo ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Upload className="w-4 h-4" />
+                              )
+                            }
+                            onClick={() => logoInputRef.current?.click()}
+                          >
+                            {isUploadingLogo ? "Uploading..." : "Upload Logo"}
+                          </Button>
+                          {settings.institutionLogoUrl && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              leftIcon={<Trash2 className="w-4 h-4" />}
+                              onClick={() =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  institutionLogoUrl: null,
+                                }))
+                              }
+                            >
+                              Remove
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Live Sidebar Preview */}
+                      <div className="p-6 space-y-4 rounded-2xl bg-surface border border-line flex flex-col justify-between">
+                        <div className="space-y-3">
+                          <div>
+                            <h3 className="text-sm font-semibold text-fg">
+                              Live Sidebar Preview
+                            </h3>
+                            <p className="text-xs text-fg-muted mt-0.5">
+                              Real-time preview of how your brand header appears in the navigation rail.
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl bg-canvas border border-line p-4 space-y-3">
+                            <div className="flex items-center gap-3 p-3 rounded-xl bg-surface border border-line">
+                              <div className="w-10 h-10 rounded-xl bg-brand text-on-brand flex items-center justify-center overflow-hidden shrink-0">
+                                {settings.institutionLogoUrl ? (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={settings.institutionLogoUrl}
+                                    alt="Sidebar logo preview"
+                                    className="w-full h-full object-contain bg-surface p-0.5"
+                                  />
+                                ) : (
+                                  <span className="text-xs font-mono font-semibold">
+                                    {(settings.institutionShortName || "UC").slice(0, 3)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold text-fg truncate">
+                                  {settings.institutionName.trim() || "UniCampus"}
+                                </div>
+                                <div className="text-[11px] text-fg-muted truncate">
+                                  {settings.institutionTagline.trim() || "Unified Campus ERP"}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5 px-1">
+                              <div className="h-7 rounded-lg bg-brand-soft border border-brand/25 px-3 flex items-center text-xs font-semibold text-brand">
+                                Dashboard Overview
+                              </div>
+                              <div className="h-7 rounded-lg bg-surface-2 px-3 flex items-center text-xs text-fg-muted">
+                                Academic Programs &amp; Units
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-line flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-fg flex items-center gap-1.5">
+                              <Layers className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
+                              <span className="truncate">
+                                {INSTITUTION_PRESETS[settings.institutionPreset]?.label || "University"}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-fg-muted tabular-nums">
+                              {enabledProgramCount} active{" "}
+                              {enabledProgramCount === 1 ? "program" : "programs"} configured
+                            </p>
+                          </div>
+                          <Link
+                            href="/admin/programs"
+                            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-brand-soft hover:bg-brand/15 text-brand border border-brand/30 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                          >
+                            <span>Manage Programs</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 1B: ACADEMIC ID FORMATS */}
+                {activeTab === "id_formats" && (
+                  <AcademicIdFormatsPanel
+                    settings={settings}
+                    onChange={setSettings}
+                    onNotify={setToastMessage}
+                  />
+                )}
+
                 {/* TAB 1: APPEARANCE */}
                 {activeTab === "appearance" && (
                   <div className="space-y-6">

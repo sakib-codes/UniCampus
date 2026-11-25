@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import {
   ChevronDown,
-  ChevronUp,
   CreditCard,
   FileText,
   Receipt,
@@ -11,6 +10,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { Collapse } from "@/components/ui/Collapse";
 import { SemesterInvoice } from "@/types/admin";
 
 export interface SemesterFeesTabProps {
@@ -157,17 +157,17 @@ export function SemesterFeesTab({
                 </div>
 
                 <div className="w-8 h-8 rounded-xl bg-surface-2 border border-line flex items-center justify-center text-fg-muted shrink-0">
-                  {isExpanded ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
-                  )}
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform duration-200 ${
+                      isExpanded ? "rotate-180 text-brand" : ""
+                    }`}
+                  />
                 </div>
               </div>
             </div>
 
             {/* Accordion Expanded Content */}
-            {isExpanded && (
+            <Collapse open={isExpanded}>
               <div className="border-t border-line p-5 bg-surface-2/20 space-y-6">
                 {/* Itemized Fee Breakdown Table */}
                 <div>
@@ -359,7 +359,7 @@ export function SemesterFeesTab({
                   </div>
                 )}
               </div>
-            )}
+            </Collapse>
           </div>
         );
       })}

@@ -1,23 +1,35 @@
 "use client";
 
 import React, { useState } from "react";
-import { motion } from "framer-motion";
-import { Upload, FileCheck2, CheckCircle2 } from "lucide-react";
+import { motion, useReducedMotion } from "framer-motion";
+import { Upload, FileCheck2, CheckCircle2, GraduationCap, Info } from "lucide-react";
 import { Select } from "@/components/ui/Select";
-import type { Department, OrdinalSemesterName } from "@/types/admin";
+import { Collapse } from "@/components/ui/Collapse";
+import { Badge } from "@/components/ui/Badge";
+import type {
+  AcademicProgram,
+  AcademicTermName,
+  Department,
+} from "@/types/admin";
 import {
   clampProgramSemesters,
   formatProgramDuration,
   formatYearSemester,
   getAcademicYearsForCount,
   getSemestersForCount,
+  isOrdinalSemester,
 } from "@/lib/canonicalCampus";
+import {
+  isSchoolOrCollegeTier,
+  resolveProgramTerminology,
+} from "@/lib/programTerminology";
 import {
   ADMISSION_PAYMENT_METHODS,
   BD_ACADEMIC_GROUPS,
   BD_EDUCATION_BOARDS,
   BLOOD_GROUPS,
   GENDERS,
+  SCHOOL_ACADEMIC_GROUPS,
   getProgramsForDepartment,
   type StudentRegistrationForm,
 } from "./registerConstants";
@@ -30,6 +42,9 @@ interface StudentStepsProps {
     value: StudentRegistrationForm[K]
   ) => void;
   departments: Department[];
+  enabledPrograms: AcademicProgram[];
+  selectedProgram?: AcademicProgram;
+  onSelectProgram: (programId: string) => void;
   hideEmailField?: boolean;
 }
 
@@ -37,15 +52,35 @@ const INPUT_CLASS =
   "w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-surface border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors";
 const LABEL_CLASS = "text-xs font-semibold text-fg block mb-1.5";
 
-type ExamTab = "SSC" | "HSC" | "JSC";
+type ExamTab = "SSC" | "HSC" | "UNDERGRAD" | "JSC";
+
+export function filterDepartmentsForProgram(
+  departments: Department[],
+  program?: AcademicProgram
+): Department[] {
+  if (!program) return departments;
+  const direct = departments.filter((d) => d.program_id === program.id);
+  if (direct.length > 0) return direct;
+  if (
+    program.tier_category === "undergraduate" ||
+    program.tier_category === "postgraduate"
+  ) {
+    return departments.filter((d) => !d.program_id);
+  }
+  return [];
+}
 
 export function StudentRegistrationSteps({
   step,
   form,
   onChange,
   departments,
+  enabledPrograms,
+  selectedProgram,
+  onSelectProgram,
   hideEmailField = false,
 }: StudentStepsProps) {
+  const prefersReducedMotion = useReducedMotion();
   const [sameAddress, setSameAddress] = useState(
     !form.permanentAddress || form.permanentAddress === form.presentAddress
   );
@@ -175,7 +210,7 @@ export function StudentRegistrationSteps({
                 key={bg}
                 type="button"
                 onClick={() => onChange("bloodGroup", bg)}
-                className={`min-h-[40px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                className={`min-h-[44px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                   form.bloodGroup === bg
                     ? "bg-brand-soft border-brand text-brand"
                     : "bg-surface border-line text-fg-muted hover:text-fg"
@@ -190,7 +225,9 @@ export function StudentRegistrationSteps({
         <div className="space-y-2.5 pt-1">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor="stud-id-doc" className="text-xs font-semibold text-fg">
-              {form.idDocumentType === "NID" ? "National ID (NID) Number *" : "Birth Certificate Number *"}
+              {form.idDocumentType === "NID"
+                ? "National ID (NID) Number *"
+                : "Birth Certificate Number *"}
             </label>
             <div className="inline-flex rounded-lg bg-surface-2 p-0.5 border border-line">
               {(["Birth Certificate", "NID"] as const).map((docType) => (
@@ -198,7 +235,7 @@ export function StudentRegistrationSteps({
                   key={docType}
                   type="button"
                   onClick={() => onChange("idDocumentType", docType)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`min-h-[32px] px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                     form.idDocumentType === docType
                       ? "bg-surface text-fg shadow-2xs"
                       : "text-fg-muted hover:text-fg"
@@ -308,7 +345,7 @@ export function StudentRegistrationSteps({
           />
         </div>
 
-        <label className="inline-flex items-center gap-2 text-xs text-fg-muted cursor-pointer select-none">
+        <label className="inline-flex items-center gap-2 text-xs text-fg-muted cursor-pointer select-none min-h-[36px]">
           <input
             type="checkbox"
             checked={sameAddress}
@@ -317,12 +354,12 @@ export function StudentRegistrationSteps({
               setSameAddress(checked);
               if (checked) onChange("permanentAddress", form.presentAddress);
             }}
-            className="w-4 h-4 rounded text-brand border-line focus:ring-brand cursor-pointer"
+            className="w-4 h-4 rounded accent-[var(--brand)] border-line cursor-pointer"
           />
           <span>Permanent address is the same as present address</span>
         </label>
 
-        {!sameAddress && (
+        <Collapse open={!sameAddress} suppressStackMargin spacingClassName="pt-2">
           <div>
             <label htmlFor="stud-perm-addr" className={LABEL_CLASS}>
               Permanent Address
@@ -336,111 +373,296 @@ export function StudentRegistrationSteps({
               className={INPUT_CLASS}
             />
           </div>
-        )}
+        </Collapse>
       </div>
     );
   }
 
-  // Step 4: Department, Program & Dynamic Semester Track
+  // Step 4: Dynamic Program, Unit/Group & Class/Year/Semester Selection
   if (step === 4) {
-    const activeDept = departments.find((d) => d.id === form.deptId) || departments[0];
-    const availablePrograms = getProgramsForDepartment(activeDept?.code, activeDept?.name);
-    const activeSemCount = clampProgramSemesters(activeDept?.total_semesters);
-    const activeDeptSemesters = getSemestersForCount(activeSemCount);
-    const activeAcademicYears = getAcademicYearsForCount(activeSemCount);
+    const program = selectedProgram || enabledPrograms[0];
+    const terms = resolveProgramTerminology(program);
+    const programDepts = filterDepartmentsForProgram(departments, program);
+    const activeDept =
+      programDepts.find((d) => d.id === form.deptId) || programDepts[0];
+    const isSchoolOrHsc = isSchoolOrCollegeTier(program?.tier_category);
+    const isSecondary = program?.tier_category === "secondary";
+    const isHsc = program?.tier_category === "higher_secondary";
+    const isClass9Or10 =
+      isSecondary &&
+      (form.semesterName === "Class 9" || form.semesterName === "Class 10");
+
+    const programTermLabels =
+      program?.term_labels && program.term_labels.length > 0
+        ? program.term_labels
+        : getSemestersForCount(activeDept?.total_semesters);
+
+    const allOrdinal =
+      program?.term_type === "semester" &&
+      programTermLabels.every((t) => isOrdinalSemester(t));
+
+    const availableDegreePrograms = !isSchoolOrHsc
+      ? getProgramsForDepartment(
+          activeDept?.code,
+          activeDept?.name,
+          program?.tier_category
+        )
+      : [];
+
+    const activeSemCount =
+      program?.tier_category === "postgraduate"
+        ? Math.min(programTermLabels.length, clampProgramSemesters(activeDept?.total_semesters))
+        : clampProgramSemesters(
+            activeDept?.total_semesters ?? programTermLabels.length
+          );
+    const activeAcademicYears = allOrdinal
+      ? getAcademicYearsForCount(activeSemCount)
+      : [];
+
+    const handleGroupChange = (nextGroup: string) => {
+      onChange("academicGroup", nextGroup);
+      // Auto-match a department/group unit under this program if one matches the chosen group
+      const lower = nextGroup.toLowerCase();
+      const matched = programDepts.find(
+        (d) =>
+          d.name.toLowerCase().includes(lower) ||
+          d.code.toLowerCase().includes(lower.slice(0, 3))
+      );
+      if (matched) {
+        onChange("deptId", matched.id);
+      }
+    };
 
     return (
       <div className="space-y-4">
-        <div>
-          <label htmlFor="stud-dept" className={LABEL_CLASS}>
-            Academic Department *
-          </label>
-          <Select
-            id="stud-dept"
-            size="lg"
-            variant="surface"
-            value={form.deptId}
-            disabled={departments.length === 0}
-            onChange={(nextDeptId) => {
-              onChange("deptId", nextDeptId);
-              const nextDept = departments.find((d) => d.id === nextDeptId);
-              const nextPrograms = getProgramsForDepartment(nextDept?.code, nextDept?.name);
-              onChange("programName", nextPrograms[0] || "");
-              const nextSems = getSemestersForCount(nextDept?.total_semesters);
-              if (!nextSems.includes(form.semesterName as (typeof nextSems)[number])) {
-                onChange("semesterName", nextSems[0] as OrdinalSemesterName);
-              }
-            }}
-            placeholder="No departments available yet — ask Admin to create one"
-            options={
-              departments.length === 0
-                ? [{ value: "", label: "No departments available yet — ask Admin to create one" }]
-                : departments.map((d) => ({ value: d.id, label: `${d.name} (${d.code})` }))
-            }
-          />
-        </div>
-
-        <div>
-          <label htmlFor="stud-program" className={LABEL_CLASS}>
-            Program Applying / Admitted To *
-          </label>
-          <Select
-            id="stud-program"
-            size="lg"
-            variant="surface"
-            value={availablePrograms.includes(form.programName) ? form.programName : availablePrograms[0] || ""}
-            onChange={(v) => onChange("programName", v)}
-            options={availablePrograms.map((prog) => ({ value: prog, label: prog }))}
-          />
-        </div>
-
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-fg">
-              Admission Year &amp; Semester *
+        {/* Enabled Academic Program Selector (auto-selected badge if only 1 enabled) */}
+        {enabledPrograms.length > 1 ? (
+          <div>
+            <label htmlFor="stud-academic-program" className={LABEL_CLASS}>
+              Academic Program / Level *
+            </label>
+            <Select
+              id="stud-academic-program"
+              size="lg"
+              variant="surface"
+              value={program?.id || ""}
+              onChange={(nextProgramId) => onSelectProgram(nextProgramId)}
+              options={enabledPrograms.map((p) => ({
+                value: p.id,
+                label: p.name,
+              }))}
+            />
+          </div>
+        ) : program ? (
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-brand-soft/60 border border-brand/25 text-xs">
+            <span className="inline-flex items-center gap-2 font-semibold text-fg truncate">
+              <GraduationCap className="w-4 h-4 text-brand shrink-0" />
+              <span className="truncate">{program.name}</span>
             </span>
-            <span className="text-xs font-medium text-brand">
+            <Badge variant="brand">{program.short_label}</Badge>
+          </div>
+        ) : null}
+
+        {/* University / Custom Semester Programs: Department + Degree Program */}
+        {!isSchoolOrHsc ? (
+          <>
+            <div>
+              <label htmlFor="stud-dept" className={LABEL_CLASS}>
+                {terms.unitLabel} *
+              </label>
+              <Select
+                id="stud-dept"
+                size="lg"
+                variant="surface"
+                value={activeDept?.id || ""}
+                disabled={programDepts.length === 0}
+                onChange={(nextDeptId) => {
+                  onChange("deptId", nextDeptId);
+                  const nextDept = programDepts.find((d) => d.id === nextDeptId);
+                  const nextPrograms = getProgramsForDepartment(
+                    nextDept?.code,
+                    nextDept?.name,
+                    program?.tier_category
+                  );
+                  onChange("programName", nextPrograms[0] || program?.name || "");
+                  const nextSems =
+                    program?.tier_category === "postgraduate"
+                      ? programTermLabels
+                      : getSemestersForCount(nextDept?.total_semesters);
+                  if (!nextSems.includes(form.semesterName)) {
+                    onChange("semesterName", nextSems[0] as AcademicTermName);
+                  }
+                }}
+                placeholder="No academic units available yet"
+                options={
+                  programDepts.length === 0
+                    ? [{ value: "", label: "No academic units available yet" }]
+                    : programDepts.map((d) => ({
+                        value: d.id,
+                        label: `${d.name} (${d.code})`,
+                      }))
+                }
+              />
+            </div>
+
+            {availableDegreePrograms.length > 0 && (
+              <div>
+                <label htmlFor="stud-program" className={LABEL_CLASS}>
+                  Degree Track *
+                </label>
+                <Select
+                  id="stud-program"
+                  size="lg"
+                  variant="surface"
+                  value={
+                    availableDegreePrograms.includes(form.programName)
+                      ? form.programName
+                      : availableDegreePrograms[0] || ""
+                  }
+                  onChange={(v) => onChange("programName", v)}
+                  options={availableDegreePrograms.map((prog) => ({
+                    value: prog,
+                    label: prog,
+                  }))}
+                />
+              </div>
+            )}
+          </>
+        ) : (
+          /* School / HSC Wing or Group Unit selector when multiple units exist and not using Group dropdown */
+          programDepts.length > 1 &&
+          !isHsc && (
+            <div>
+              <label htmlFor="stud-wing" className={LABEL_CLASS}>
+                {terms.unitLabel} *
+              </label>
+              <Select
+                id="stud-wing"
+                size="lg"
+                variant="surface"
+                value={activeDept?.id || ""}
+                onChange={(v) => onChange("deptId", v)}
+                options={programDepts.map((d) => ({
+                  value: d.id,
+                  label: `${d.name} (${d.code})`,
+                }))}
+              />
+            </div>
+          )
+        )}
+
+        {/* Class / Year / Semester Selector */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-fg">
+              {program?.term_type === "class"
+                ? "Select Admission Class *"
+                : program?.term_type === "year"
+                  ? "Select HSC Year *"
+                  : `Admission ${terms.termLabel} *`}
+            </span>
+            <span className="text-xs font-medium text-brand truncate">
               {formatYearSemester(form.semesterName)}
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {activeAcademicYears.map((yr) => (
-              <div
-                key={yr.year}
-                className="p-2.5 rounded-xl bg-surface-2 border border-line space-y-2"
-              >
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-                  {yr.label}
+          {allOrdinal && activeAcademicYears.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {activeAcademicYears.map((yr) => (
+                <div
+                  key={yr.year}
+                  className="p-2.5 rounded-xl bg-surface-2 border border-line space-y-2"
+                >
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
+                    {yr.label}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {yr.semesters.map((sem) => {
+                      const active = form.semesterName === sem;
+                      return (
+                        <button
+                          key={sem}
+                          type="button"
+                          onClick={() =>
+                            onChange("semesterName", sem as AcademicTermName)
+                          }
+                          className={`min-h-[44px] px-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? "bg-brand text-on-brand border-brand"
+                              : "bg-surface text-fg border-line hover:border-brand/50"
+                          }`}
+                        >
+                          {sem.replace(" Semester", " Sem")}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {yr.semesters.map((sem) => {
-                    const active = form.semesterName === sem;
-                    return (
-                      <button
-                        key={sem}
-                        type="button"
-                        onClick={() => onChange("semesterName", sem as OrdinalSemesterName)}
-                        className={`min-h-[38px] px-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                          active
-                            ? "bg-brand text-on-brand border-brand"
-                            : "bg-surface text-fg border-line hover:border-brand/50"
-                        }`}
-                      >
-                        {sem.replace(" Semester", " Sem")}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <div
+              className={`grid gap-2 ${
+                programTermLabels.length <= 2
+                  ? "grid-cols-2"
+                  : programTermLabels.length <= 6
+                    ? "grid-cols-2 sm:grid-cols-3"
+                    : "grid-cols-2 sm:grid-cols-4"
+              }`}
+            >
+              {programTermLabels.map((termLabel) => {
+                const active = form.semesterName === termLabel;
+                return (
+                  <button
+                    key={termLabel}
+                    type="button"
+                    onClick={() => onChange("semesterName", termLabel)}
+                    className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? "bg-brand text-on-brand border-brand"
+                        : "bg-surface text-fg border-line hover:border-brand/50"
+                    }`}
+                  >
+                    {termLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <p className="text-[11px] text-fg-muted">
-            {activeDept?.code ? `${activeDept.code} uses` : "This department uses"} a{" "}
-            {formatProgramDuration(activeSemCount)} structure ({activeDeptSemesters[0]} to{" "}
-            {activeDeptSemesters[activeDeptSemesters.length - 1]}).
-          </p>
+          {/* Academic Group Selector for HSC or Secondary Class 9–10 */}
+          <Collapse
+            open={isHsc || isClass9Or10}
+            suppressStackMargin
+            spacingClassName="pt-3"
+          >
+            <div>
+              <label htmlFor="stud-academic-group" className={LABEL_CLASS}>
+                Academic Group ({isHsc ? "HSC" : "SSC Class 9–10"}) *
+              </label>
+              <Select
+                id="stud-academic-group"
+                size="lg"
+                variant="surface"
+                value={form.academicGroup || "Science"}
+                onChange={handleGroupChange}
+                options={SCHOOL_ACADEMIC_GROUPS.map((g) => ({
+                  value: g,
+                  label: g,
+                }))}
+              />
+            </div>
+          </Collapse>
+
+          {allOrdinal && (
+            <p className="text-[11px] text-fg-muted">
+              {activeDept?.code ? `${activeDept.code} uses` : "This program uses"} a{" "}
+              {formatProgramDuration(activeSemCount)} structure (
+              {programTermLabels[0]} to{" "}
+              {programTermLabels[Math.min(activeSemCount, programTermLabels.length) - 1]}
+              ).
+            </p>
+          )}
         </div>
       </div>
     );
@@ -475,7 +697,7 @@ export function StudentRegistrationSteps({
                 key={method}
                 type="button"
                 onClick={() => onChange("paymentMethod", method)}
-                className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                   form.paymentMethod === method
                     ? "bg-brand-soft border-brand text-brand"
                     : "bg-surface border-line text-fg-muted hover:text-fg"
@@ -536,7 +758,7 @@ export function StudentRegistrationSteps({
           <span className={LABEL_CLASS}>
             Admission Pay Slip Screenshot / PDF *
           </span>
-          <label className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
             <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
               {form.paymentSlipName ? (
                 <>
@@ -576,51 +798,187 @@ export function StudentRegistrationSteps({
     );
   }
 
-  // Step 5: Board Exam Credentials (Clean Tabbed Switcher: SSC | HSC | JSC)
-  const sscDone = Boolean(form.sscRoll.trim() && form.sscRegNo.trim() && form.sscGpa.trim());
-  const hscDone = Boolean(form.hscRoll.trim() && form.hscRegNo.trim() && form.hscGpa.trim());
+  // Step 5: Dynamic Prior Academic Credentials (adapts strictly to program.required_prior_exams)
+  const requiredExams = selectedProgram?.required_prior_exams ?? ["SSC", "HSC"];
+
+  // Case 1: Primary / Secondary (required_prior_exams = []) — skip SSC/HSC tabs completely!
+  if (requiredExams.length === 0) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-brand-soft/50 border border-brand/20 text-xs text-fg">
+          <Info className="w-4 h-4 text-brand shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-semibold">
+              No public board exam results required
+            </p>
+            <p className="text-fg-muted">
+              For {selectedProgram?.short_label || "this program"}, SSC/HSC board credentials are skipped. You may optionally share previous school or transfer details below.
+            </p>
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="prev-school" className={LABEL_CLASS}>
+            Previous School / Institution <span className="text-fg-muted font-normal">(Optional)</span>
+          </label>
+          <input
+            id="prev-school"
+            type="text"
+            value={form.previousSchoolName}
+            onChange={(e) => onChange("previousSchoolName", e.target.value)}
+            placeholder="e.g. Ideal School & College, Motijheel"
+            className={INPUT_CLASS}
+          />
+        </div>
+
+        <div>
+          <label htmlFor="prev-class" className={LABEL_CLASS}>
+            Last Completed Class / Grade <span className="text-fg-muted font-normal">(Optional)</span>
+          </label>
+          <input
+            id="prev-class"
+            type="text"
+            value={form.previousClass}
+            onChange={(e) => onChange("previousClass", e.target.value)}
+            placeholder="e.g. Class 5 or KG"
+            className={INPUT_CLASS}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <span className={LABEL_CLASS}>
+            Transfer Certificate / Progress Report{" "}
+            <span className="text-fg-muted font-normal">(Optional)</span>
+          </span>
+          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+            <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
+              {form.transferCertFilename ? (
+                <>
+                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
+                  <span className="truncate">{form.transferCertFilename}</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="w-4 h-4 text-brand shrink-0" />
+                  <span>Upload Transfer Certificate or Report Card (PDF/JPG)</span>
+                </>
+              )}
+            </span>
+            <span className="text-[11px] font-semibold text-brand shrink-0">
+              {form.transferCertFilename ? "Change" : "Browse"}
+            </span>
+            <input
+              type="file"
+              accept=".pdf,image/*"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onChange("transferCertFilename", file.name);
+              }}
+              className="hidden"
+            />
+          </label>
+        </div>
+      </div>
+    );
+  }
+
+  const requiresSsc = requiredExams.includes("SSC");
+  const requiresHsc = requiredExams.includes("HSC");
+  const requiresUndergrad = requiredExams.includes("UNDERGRAD");
+  const includeOptionalJsc =
+    requiredExams.includes("JSC") ||
+    (requiresSsc && requiresHsc && !requiresUndergrad);
+
+  const sscDone = Boolean(
+    form.sscRoll.trim() && form.sscRegNo.trim() && form.sscGpa.trim()
+  );
+  const hscDone = Boolean(
+    form.hscRoll.trim() && form.hscRegNo.trim() && form.hscGpa.trim()
+  );
+  const ugDone = Boolean(
+    form.undergradDegree.trim() &&
+      form.undergradUniversity.trim() &&
+      form.undergradYear.trim() &&
+      form.undergradCgpa.trim()
+  );
   const jscDone = Boolean(form.jscGpa.trim() || form.jscRoll.trim());
+
+  const tabs: { id: ExamTab; label: string; done: boolean }[] = [];
+  if (requiresSsc) tabs.push({ id: "SSC", label: "SSC *", done: sscDone });
+  if (requiresHsc) tabs.push({ id: "HSC", label: "HSC *", done: hscDone });
+  if (requiresUndergrad)
+    tabs.push({ id: "UNDERGRAD", label: "Undergrad *", done: ugDone });
+  if (includeOptionalJsc)
+    tabs.push({
+      id: "JSC",
+      label: requiredExams.includes("JSC") ? "JSC *" : "JSC (Opt.)",
+      done: jscDone,
+    });
+
+  const currentTab: ExamTab = tabs.some((t) => t.id === activeExamTab)
+    ? activeExamTab
+    : tabs[0]?.id || "SSC";
 
   return (
     <div className="space-y-4">
-      {/* Spring-Animated Segmented Exam Tab Switcher */}
-      <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-surface-2 border border-line">
-        {(
-          [
-            { id: "SSC" as const, label: "SSC *", done: sscDone },
-            { id: "HSC" as const, label: "HSC *", done: hscDone },
-            { id: "JSC" as const, label: "JSC (Opt.)", done: jscDone },
-          ] as const
-        ).map((tab) => {
-          const active = activeExamTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveExamTab(tab.id)}
-              className={`relative h-8 px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
-                active ? "text-fg" : "text-fg-muted hover:text-fg"
-              }`}
-            >
-              {active && (
-                <motion.div
-                  layoutId="reg-student-exam-tab"
-                  transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.7 }}
-                  className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
-                />
-              )}
-              <span>{tab.label}</span>
-              {tab.done && <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />}
-            </button>
-          );
-        })}
-      </div>
+      {/* Segmented Exam Tab Switcher (only shown when 2+ tabs exist) */}
+      {tabs.length > 1 ? (
+        <div
+          className={`grid gap-1.5 p-1 rounded-xl bg-surface-2 border border-line ${
+            tabs.length === 2 ? "grid-cols-2" : "grid-cols-3"
+          }`}
+        >
+          {tabs.map((tab) => {
+            const active = currentTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveExamTab(tab.id)}
+                className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
+                  active ? "text-fg" : "text-fg-muted hover:text-fg"
+                }`}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="reg-student-exam-tab"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 460, damping: 30, mass: 0.7 }
+                    }
+                    className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
+                  />
+                )}
+                <span>{tab.label}</span>
+                {tab.done && (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-xs">
+          <span className="font-semibold text-fg">
+            Required: {tabs[0]?.label.replace(" *", "")} Board Credentials
+          </span>
+          {tabs[0]?.done && (
+            <span className="inline-flex items-center gap-1 text-success font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Complete
+            </span>
+          )}
+        </div>
+      )}
 
-      {activeExamTab === "SSC" && (
+      {currentTab === "SSC" && (
         <div className="space-y-3.5">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="ssc-board" className={LABEL_CLASS}>Board *</label>
+              <label htmlFor="ssc-board" className={LABEL_CLASS}>
+                Board *
+              </label>
               <Select
                 id="ssc-board"
                 size="lg"
@@ -631,7 +989,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="ssc-group" className={LABEL_CLASS}>Group *</label>
+              <label htmlFor="ssc-group" className={LABEL_CLASS}>
+                Group *
+              </label>
               <Select
                 id="ssc-group"
                 size="lg"
@@ -642,7 +1002,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div className="col-span-2 sm:col-span-1">
-              <label htmlFor="ssc-year" className={LABEL_CLASS}>Passing Year *</label>
+              <label htmlFor="ssc-year" className={LABEL_CLASS}>
+                Passing Year *
+              </label>
               <input
                 id="ssc-year"
                 type="text"
@@ -656,7 +1018,9 @@ export function StudentRegistrationSteps({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="ssc-roll" className={LABEL_CLASS}>SSC Roll No. *</label>
+              <label htmlFor="ssc-roll" className={LABEL_CLASS}>
+                SSC Roll No. *
+              </label>
               <input
                 id="ssc-roll"
                 type="text"
@@ -667,7 +1031,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="ssc-reg" className={LABEL_CLASS}>Registration No. *</label>
+              <label htmlFor="ssc-reg" className={LABEL_CLASS}>
+                Registration No. *
+              </label>
               <input
                 id="ssc-reg"
                 type="text"
@@ -678,7 +1044,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="ssc-gpa" className={LABEL_CLASS}>GPA (Out of 5.00) *</label>
+              <label htmlFor="ssc-gpa" className={LABEL_CLASS}>
+                GPA (Out of 5.00) *
+              </label>
               <input
                 id="ssc-gpa"
                 type="text"
@@ -690,7 +1058,7 @@ export function StudentRegistrationSteps({
             </div>
           </div>
 
-          <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
             <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
               {form.sscMarksheetName ? (
                 <>
@@ -718,7 +1086,7 @@ export function StudentRegistrationSteps({
             />
           </label>
 
-          {sscDone && !hscDone && (
+          {requiresHsc && sscDone && !hscDone && (
             <button
               type="button"
               onClick={() => setActiveExamTab("HSC")}
@@ -730,11 +1098,13 @@ export function StudentRegistrationSteps({
         </div>
       )}
 
-      {activeExamTab === "HSC" && (
+      {currentTab === "HSC" && (
         <div className="space-y-3.5">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="hsc-board" className={LABEL_CLASS}>Board *</label>
+              <label htmlFor="hsc-board" className={LABEL_CLASS}>
+                Board *
+              </label>
               <Select
                 id="hsc-board"
                 size="lg"
@@ -745,7 +1115,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="hsc-group" className={LABEL_CLASS}>Group *</label>
+              <label htmlFor="hsc-group" className={LABEL_CLASS}>
+                Group *
+              </label>
               <Select
                 id="hsc-group"
                 size="lg"
@@ -756,7 +1128,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div className="col-span-2 sm:col-span-1">
-              <label htmlFor="hsc-year" className={LABEL_CLASS}>Passing Year *</label>
+              <label htmlFor="hsc-year" className={LABEL_CLASS}>
+                Passing Year *
+              </label>
               <input
                 id="hsc-year"
                 type="text"
@@ -770,7 +1144,9 @@ export function StudentRegistrationSteps({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="hsc-roll" className={LABEL_CLASS}>HSC Roll No. *</label>
+              <label htmlFor="hsc-roll" className={LABEL_CLASS}>
+                HSC Roll No. *
+              </label>
               <input
                 id="hsc-roll"
                 type="text"
@@ -781,7 +1157,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="hsc-reg" className={LABEL_CLASS}>Registration No. *</label>
+              <label htmlFor="hsc-reg" className={LABEL_CLASS}>
+                Registration No. *
+              </label>
               <input
                 id="hsc-reg"
                 type="text"
@@ -792,7 +1170,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="hsc-gpa" className={LABEL_CLASS}>GPA (Out of 5.00) *</label>
+              <label htmlFor="hsc-gpa" className={LABEL_CLASS}>
+                GPA (Out of 5.00) *
+              </label>
               <input
                 id="hsc-gpa"
                 type="text"
@@ -804,7 +1184,7 @@ export function StudentRegistrationSteps({
             </div>
           </div>
 
-          <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
             <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
               {form.hscMarksheetName ? (
                 <>
@@ -831,17 +1211,118 @@ export function StudentRegistrationSteps({
               className="hidden"
             />
           </label>
+
+          {requiresUndergrad && hscDone && !ugDone && (
+            <button
+              type="button"
+              onClick={() => setActiveExamTab("UNDERGRAD")}
+              className="text-xs font-semibold text-brand hover:underline cursor-pointer"
+            >
+              HSC complete &rarr; Fill Undergraduate degree next
+            </button>
+          )}
         </div>
       )}
 
-      {activeExamTab === "JSC" && (
+      {currentTab === "UNDERGRAD" && (
+        <div className="space-y-3.5">
+          <div>
+            <label htmlFor="stud-ug-degree" className={LABEL_CLASS}>
+              Undergraduate Degree *
+            </label>
+            <input
+              id="stud-ug-degree"
+              type="text"
+              value={form.undergradDegree}
+              onChange={(e) => onChange("undergradDegree", e.target.value)}
+              placeholder="e.g. B.Sc. in Computer Science & Engineering"
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="stud-ug-uni" className={LABEL_CLASS}>
+              University / Institution *
+            </label>
+            <input
+              id="stud-ug-uni"
+              type="text"
+              value={form.undergradUniversity}
+              onChange={(e) => onChange("undergradUniversity", e.target.value)}
+              placeholder="e.g. University of Dhaka / BUET"
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="stud-ug-year" className={LABEL_CLASS}>
+                Passing Year *
+              </label>
+              <input
+                id="stud-ug-year"
+                type="text"
+                value={form.undergradYear}
+                onChange={(e) => onChange("undergradYear", e.target.value)}
+                placeholder="2025"
+                className={`${INPUT_CLASS} font-mono`}
+              />
+            </div>
+            <div>
+              <label htmlFor="stud-ug-cgpa" className={LABEL_CLASS}>
+                CGPA (Out of 4.00) *
+              </label>
+              <input
+                id="stud-ug-cgpa"
+                type="text"
+                value={form.undergradCgpa}
+                onChange={(e) => onChange("undergradCgpa", e.target.value)}
+                placeholder="3.65"
+                className={`${INPUT_CLASS} font-mono`}
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+            <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
+              {form.undergradTranscriptName ? (
+                <>
+                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
+                  <span className="truncate">{form.undergradTranscriptName}</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="w-4 h-4 text-brand shrink-0" />
+                  <span>Upload Undergraduate Transcript / Certificate (PDF/JPG)</span>
+                </>
+              )}
+            </span>
+            <span className="text-[11px] font-semibold text-brand shrink-0">
+              {form.undergradTranscriptName ? "Change" : "Browse"}
+            </span>
+            <input
+              type="file"
+              accept=".pdf,image/*"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onChange("undergradTranscriptName", file.name);
+              }}
+              className="hidden"
+            />
+          </label>
+        </div>
+      )}
+
+      {currentTab === "JSC" && (
         <div className="space-y-3.5">
           <p className="text-xs text-fg-muted">
             Optional — provide JSC / JDC details if applicable to your cohort.
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="jsc-board" className={LABEL_CLASS}>Board</label>
+              <label htmlFor="jsc-board" className={LABEL_CLASS}>
+                Board
+              </label>
               <Select
                 id="jsc-board"
                 size="lg"
@@ -852,7 +1333,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="jsc-year" className={LABEL_CLASS}>Passing Year</label>
+              <label htmlFor="jsc-year" className={LABEL_CLASS}>
+                Passing Year
+              </label>
               <input
                 id="jsc-year"
                 type="text"
@@ -863,7 +1346,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="jsc-roll" className={LABEL_CLASS}>JSC Roll No.</label>
+              <label htmlFor="jsc-roll" className={LABEL_CLASS}>
+                JSC Roll No.
+              </label>
               <input
                 id="jsc-roll"
                 type="text"
@@ -874,7 +1359,9 @@ export function StudentRegistrationSteps({
               />
             </div>
             <div>
-              <label htmlFor="jsc-gpa" className={LABEL_CLASS}>JSC GPA</label>
+              <label htmlFor="jsc-gpa" className={LABEL_CLASS}>
+                JSC GPA
+              </label>
               <input
                 id="jsc-gpa"
                 type="text"

@@ -5,14 +5,19 @@ import { CheckCircle2, Download, Printer, ShieldCheck } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
+import { resolveInstitutionTerminology } from "@/lib/programTerminology";
+import { adminService } from "@/lib/services/adminService";
 import { PaymentTransaction, SemesterInvoice } from "@/types/admin";
-import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 
 export interface OfficialReceiptModalProps {
   open: boolean;
   onClose: () => void;
   transaction: PaymentTransaction | null;
   invoice?: SemesterInvoice | null;
+  studentIdLabel?: string;
+  termLabel?: string;
+  unitLabel?: string;
 }
 
 export function OfficialReceiptModal({
@@ -20,10 +25,30 @@ export function OfficialReceiptModal({
   onClose,
   transaction,
   invoice,
+  studentIdLabel,
+  termLabel,
+  unitLabel,
 }: OfficialReceiptModalProps) {
   const receiptRef = useRef<HTMLDivElement>(null);
+  const branding = useInstitutionBranding();
 
-  if (!transaction) return null;
+  if (!transaction) {
+    return (
+      <Modal
+        open={false}
+        onClose={onClose}
+        size="lg"
+        title={`Official ${branding.shortName} Payment Receipt`}
+      >
+        {null}
+      </Modal>
+    );
+  }
+
+  const fallbackTerms = resolveInstitutionTerminology(adminService.getPrograms());
+  const resolvedIdLabel = studentIdLabel || fallbackTerms.studentIdLabel;
+  const resolvedTermLabel = termLabel || fallbackTerms.termLabel;
+  const resolvedUnitLabel = unitLabel || fallbackTerms.unitLabel;
 
   const handlePrint = () => {
     if (typeof window !== "undefined") {
@@ -35,8 +60,8 @@ export function OfficialReceiptModal({
     if (typeof window === "undefined") return;
     const content = `
 ============================================================
-UNICAMPUS UNIVERSITY OF SCIENCE & TECHNOLOGY
-Office of the Controller of Accounts & Finance
+${branding.name.toUpperCase()}
+${branding.tagline}
 OFFICIAL TUITION & FEE PAYMENT RECEIPT
 ============================================================
 Receipt Number  : ${transaction.receipt_number}
@@ -46,17 +71,17 @@ Payment Gateway : ${transaction.payment_method}
 Payment Status  : ${transaction.status}
 
 STUDENT INFORMATION:
-Student Name    : ${transaction.user_name || CANONICAL_STUDENT.name}
-Student ID      : ${transaction.student_id || CANONICAL_STUDENT.studentId}
-Department      : ${transaction.department_name || CANONICAL_STUDENT.departmentName}
-Semester        : ${transaction.semester_name || invoice?.semester_name || "6th Semester"}
+Student Name    : ${transaction.user_name || invoice?.student_name || "Student"}
+${resolvedIdLabel.padEnd(15, " ")} : ${transaction.student_id || invoice?.student_id || "Pending ID"}
+${resolvedUnitLabel.padEnd(15, " ")} : ${transaction.department_name || invoice?.department_name || "Academic Unit"}
+${resolvedTermLabel.padEnd(15, " ")} : ${transaction.semester_name || invoice?.semester_name || "Active Term"}
 
 FINANCIAL DETAILS:
 Amount Paid     : BDT ৳${transaction.amount.toLocaleString()}
-Payment Type    : ${transaction.type === "student_fee" ? "Semester Tuition & Fees" : transaction.type}
+Payment Type    : ${transaction.type === "student_fee" ? "Tuition & Academic Fees" : transaction.type}
 
 VERIFICATION:
-Verified by UniCampus Central Financial ERP & Digital Ledger
+Verified by ${branding.name} Financial ERP & Digital Ledger
 Authorized Signatory: Office of the Controller of Accounts & Finance
 ============================================================
     `.trim();
@@ -87,10 +112,12 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
       title={
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-5 h-5 text-brand" />
-          <span className="font-semibold text-fg">Official University Payment Receipt</span>
+          <span className="font-semibold text-fg">
+            Official {branding.shortName} Payment Receipt
+          </span>
         </div>
       }
-      description="Digitally signed and archived in the UniCampus university accounts ledger."
+      description={`Digitally signed and archived in the ${branding.name} accounts ledger.`}
       footer={
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 w-full print:hidden">
           <div className="flex items-center gap-2 text-xs text-fg-muted">
@@ -127,17 +154,28 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
       >
         {/* Printable Letterhead */}
         <div className="border-b border-line pb-5 text-center">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-brand/10 text-brand font-bold text-xl mb-2">
-            UC
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-brand-soft text-brand font-semibold text-lg mb-2 overflow-hidden border border-brand/20">
+            {branding.logoUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={branding.logoUrl}
+                alt={branding.name}
+                className="w-full h-full object-contain p-1.5"
+              />
+            ) : (
+              <span>{branding.shortName}</span>
+            )}
           </div>
           <h2 className="text-lg font-semibold tracking-tight text-fg uppercase">
-            UniCampus University of Science &amp; Technology
+            {branding.name}
           </h2>
           <p className="text-xs text-fg-muted uppercase tracking-wider mt-0.5">
-            Office of the Controller of Accounts &amp; Finance • Digital Billing Division
+            {branding.tagline} • Accounts &amp; Finance Division
           </p>
           <div className="inline-block mt-2 px-3 py-1 rounded-full bg-surface-2 border border-line text-xs font-medium text-fg">
-            Official Semester Payment Receipt
+            {invoice?.billing_model === "monthly"
+              ? "Official Monthly Tuition Receipt"
+              : `Official ${resolvedTermLabel} Payment Receipt`}
           </div>
         </div>
 
@@ -180,19 +218,19 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
           <div className="space-y-1">
             <p className="text-xs text-fg-muted">Student Name</p>
             <p className="text-sm font-semibold text-fg">
-              {transaction.user_name || CANONICAL_STUDENT.name}
+              {transaction.user_name || invoice?.student_name || "Student"}
             </p>
             <p className="text-xs text-fg-muted font-mono">
-              Student ID: {transaction.student_id || CANONICAL_STUDENT.studentId}
+              {resolvedIdLabel}: {transaction.student_id || invoice?.student_id || "Pending ID"}
             </p>
           </div>
           <div className="space-y-1 sm:text-right">
-            <p className="text-xs text-fg-muted">Academic Department</p>
+            <p className="text-xs text-fg-muted">{resolvedUnitLabel}</p>
             <p className="text-sm font-semibold text-fg">
-              {transaction.department_name || CANONICAL_STUDENT.departmentName}
+              {transaction.department_name || invoice?.department_name || "Academic Unit"}
             </p>
             <p className="text-xs text-fg-muted">
-              Semester: {transaction.semester_name || invoice?.semester_name || "6th Semester"}
+              {resolvedTermLabel}: {transaction.semester_name || invoice?.semester_name || "Active Term"}
             </p>
           </div>
         </div>
@@ -201,7 +239,7 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
         <div className="border border-line rounded-2xl overflow-hidden bg-surface">
           <div className="bg-surface-2 px-4 py-2.5 border-b border-line flex items-center justify-between text-xs font-semibold text-fg">
             <span>Fee Itemization Breakdown</span>
-            <span>Category</span>
+            <span>Amount</span>
           </div>
           <div className="divide-y divide-line text-xs">
             {lineItems.map((item) => (
@@ -221,7 +259,7 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
           </div>
           <div className="bg-surface-2 px-4 py-3 border-t border-line flex items-center justify-between text-sm">
             <span className="font-semibold text-fg">Amount Paid This Transaction</span>
-            <span className="tabular-nums font-bold text-base text-success">
+            <span className="tabular-nums font-semibold text-base text-success">
               ৳{transaction.amount.toLocaleString()}
             </span>
           </div>
@@ -230,8 +268,8 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
         {/* Verification Stamp & Signatory */}
         <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-4 border-t border-line">
           <div className="flex items-center gap-3">
-            <div className="w-16 h-16 rounded-2xl border-2 border-brand/30 bg-brand/5 flex flex-col items-center justify-center text-[9px] uppercase tracking-wider text-brand font-bold text-center leading-tight p-1 select-none">
-              <span>UniCampus</span>
+            <div className="w-16 h-16 rounded-2xl border-2 border-brand/30 bg-brand-soft flex flex-col items-center justify-center text-[9px] uppercase tracking-wider text-brand font-semibold text-center leading-tight p-1 select-none">
+              <span className="truncate max-w-full">{branding.shortName}</span>
               <span>Finance</span>
               <span className="text-[7px] text-success">✓ Cleared</span>
             </div>
@@ -249,7 +287,7 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
             <p className="italic font-serif text-fg-subtle mt-1 text-sm">
               S. T. Islam
             </p>
-            <p className="text-[11px]">UniCampus Financial Controller</p>
+            <p className="text-[11px]">{branding.shortName} Financial Controller</p>
           </div>
         </div>
       </div>

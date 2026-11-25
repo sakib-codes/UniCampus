@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Bell,
   BookOpen,
@@ -14,7 +14,9 @@ import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Button } from "@/components/ui/Button";
 import { Tabs, TabPanel, TabOption } from "@/components/ui/Tabs";
 import { Toast } from "@/components/ui/Toast";
-import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
   GeneralTab,
   TeachingTab,
@@ -25,33 +27,44 @@ import {
 } from "@/components/settings";
 
 export default function SettingsPage() {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   const isTeacher = currentUser?.role === "teacher";
   const isAdmin = currentUser?.role === "admin";
+  const departments = useMemo(() => adminService.getDepartments(), []);
+  const student = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
+    [currentUser, isDemoMode, departments]
+  );
+  const faculty = useMemo(
+    () => resolveFacultyIdentity(currentUser, isDemoMode, departments),
+    [currentUser, isDemoMode, departments]
+  );
 
-  const resolvedName =
-    currentUser?.full_name ||
-    (isTeacher ? CANONICAL_FACULTY.name : CANONICAL_STUDENT.name);
-  const resolvedEmail =
-    currentUser?.email ||
-    (isTeacher ? CANONICAL_FACULTY.email : CANONICAL_STUDENT.email);
-  const resolvedDepartment =
-    currentUser?.department_name ||
-    (isTeacher
-      ? CANONICAL_FACULTY.departmentName
-      : CANONICAL_STUDENT.departmentName);
-  const resolvedPhone = isTeacher
-    ? CANONICAL_FACULTY.phone
-    : CANONICAL_STUDENT.phone;
+  const resolvedName = isTeacher
+    ? faculty.name
+    : isAdmin
+    ? currentUser?.full_name || "Administrator"
+    : student.name;
+  const resolvedEmail = isTeacher
+    ? faculty.email
+    : isAdmin
+    ? currentUser?.email || ""
+    : student.email;
+  const resolvedDepartment = isTeacher
+    ? faculty.departmentName
+    : isAdmin
+    ? currentUser?.department_name || "Central Administration"
+    : student.departmentName;
+  const resolvedPhone = isTeacher ? faculty.phone : student.phone;
   const resolvedEmergency = isTeacher
-    ? "Next of Kin: +880 1711-223344"
-    : `Father: ${CANONICAL_STUDENT.emergencyPhone}`;
+    ? currentUser?.emergency_phone || "Next of Kin: Not provided"
+    : student.emergencyPhone;
 
   const initialForm = useMemo<SettingsFormState>(
     () => ({
       displayName: resolvedName,
       phone: resolvedPhone,
-      officeRoom: CANONICAL_FACULTY.office,
+      officeRoom: faculty.office,
       campus: "permanent",
       emergencyContact: resolvedEmergency,
       defaultAvailability: "In Office",
@@ -71,12 +84,44 @@ export default function SettingsPage() {
       routineUpdates: true,
       twoFactor: true,
     }),
-    [resolvedName, resolvedPhone, resolvedEmergency]
+    [resolvedName, resolvedPhone, resolvedEmergency, faculty.office]
   );
 
   const [savedSnapshot, setSavedSnapshot] = useState<SettingsFormState>(initialForm);
   const [form, setForm] = useState<SettingsFormState>(initialForm);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+
+  const settingsStorageKey = useMemo(
+    () => `unicampus:user-settings:${currentUser?.id || "default"}`,
+    [currentUser?.id]
+  );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(settingsStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<SettingsFormState>;
+        const merged: SettingsFormState = {
+          ...initialForm,
+          ...parsed,
+          displayName: parsed.displayName || initialForm.displayName,
+          phone: parsed.phone || initialForm.phone,
+          emergencyContact: parsed.emergencyContact || initialForm.emergencyContact,
+        };
+        queueMicrotask(() => {
+          setForm(merged);
+          setSavedSnapshot(merged);
+        });
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    queueMicrotask(() => {
+      setForm(initialForm);
+      setSavedSnapshot(initialForm);
+    });
+  }, [initialForm, settingsStorageKey]);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -101,7 +146,30 @@ export default function SettingsPage() {
 
   const handleSave = () => {
     setSavedSnapshot(form);
-    setToast({ open: true, message: "Preferences saved" });
+    try {
+      localStorage.setItem(settingsStorageKey, JSON.stringify(form));
+    } catch {
+      // ignore storage errors
+    }
+    if (currentUser?.id) {
+      adminService.updateProfile(
+        currentUser.id,
+        {
+          full_name: form.displayName.trim() || currentUser.full_name,
+          phone: form.phone.trim() || currentUser.phone,
+          emergency_phone: form.emergencyContact.trim() || currentUser.emergency_phone,
+        },
+        form.displayName.trim() || currentUser.full_name
+      );
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        void supabaseSyncBridge.updateSelfProfile(currentUser.id, {
+          full_name: form.displayName.trim() || currentUser.full_name,
+          phone: form.phone.trim() || currentUser.phone,
+          emergency_phone: form.emergencyContact.trim() || currentUser.emergency_phone,
+        });
+      }
+    }
+    setToast({ open: true, message: "Preferences saved and synced to your profile." });
   };
 
   const handleDiscard = () => {
@@ -117,7 +185,7 @@ export default function SettingsPage() {
   }, []);
 
   const handlePasswordSubmit = useCallback(
-    (e: React.FormEvent) => {
+    async (e: React.FormEvent) => {
       e.preventDefault();
       if (!currentPassword || !newPassword || newPassword !== confirmPassword) {
         setToast({
@@ -126,12 +194,29 @@ export default function SettingsPage() {
         });
         return;
       }
+      if (newPassword.length < 6) {
+        setToast({
+          open: true,
+          message: "New password must be at least 6 characters.",
+        });
+        return;
+      }
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        const res = await supabaseSyncBridge.updateUserPassword(newPassword);
+        if (!res.ok) {
+          setToast({
+            open: true,
+            message: res.error || "Could not update password on Supabase Auth.",
+          });
+          return;
+        }
+      }
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       setToast({ open: true, message: "Account password updated successfully." });
     },
-    [currentPassword, newPassword, confirmPassword]
+    [currentPassword, newPassword, confirmPassword, isDemoMode]
   );
 
   const handleSignOutOtherSessions = useCallback(() => {
@@ -240,8 +325,10 @@ export default function SettingsPage() {
             isAdmin={isAdmin}
             resolvedEmail={resolvedEmail}
             resolvedDepartment={resolvedDepartment}
-            teacherCode={currentUser?.teacher_code}
-            studentId={currentUser?.student_id}
+            teacherCode={faculty.facultyCode}
+            studentId={student.studentId}
+            designation={faculty.designation}
+            batch={student.batch}
             onUpdateField={updateField}
             onNotifyPhotoSync={handleNotifyPhotoSync}
           />

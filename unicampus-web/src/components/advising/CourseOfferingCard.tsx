@@ -6,6 +6,7 @@ import {
   X, 
   AlertCircle, 
   Clock, 
+  Lock,
   MapPin, 
   CheckCircle2 
 } from "lucide-react";
@@ -45,12 +46,20 @@ export function CourseOfferingCard({
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-mono text-xs font-bold text-brand bg-brand-soft px-2.5 py-0.5 rounded-md">
+            <span className="font-mono text-xs font-semibold text-brand bg-brand-soft px-2.5 py-0.5 rounded-md">
               {course.code}
             </span>
             <Badge variant={course.type === "Lab" ? "neutral" : "brand"}>
               {course.credits.toFixed(1)} Credits • {course.type}
             </Badge>
+            {course.isLocked ? (
+              <Badge variant="neutral">
+                <Lock className="w-3 h-3" />
+                <span>Locked Core</span>
+              </Badge>
+            ) : (
+              <Badge variant="success">Open Credit</Badge>
+            )}
             <span className="text-xs text-fg-muted font-medium">
               {course.category}
             </span>
@@ -66,14 +75,26 @@ export function CourseOfferingCard({
 
         {/* Action Button */}
         <div className="shrink-0 pt-0.5">
-          {isSelected ? (
+          {course.isLocked ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled
+              title="Required by fixed curriculum and cannot be dropped"
+              className="text-xs text-fg-muted min-h-[44px]"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Locked</span>
+            </Button>
+          ) : isSelected ? (
             <Button
               type="button"
               variant="secondary"
               size="sm"
               onClick={() => onToggleAdd(course.code, activeSectionId)}
               disabled={disabled}
-              className="text-danger hover:bg-danger-light hover:border-danger/30 text-xs"
+              className="text-danger hover:bg-danger-light hover:border-danger/30 text-xs min-h-[44px]"
             >
               <X className="w-3.5 h-3.5" />
               <span>Remove</span>
@@ -85,7 +106,7 @@ export function CourseOfferingCard({
               size="sm"
               onClick={() => onToggleAdd(course.code, activeSectionId)}
               disabled={disabled || !course.prereqMet}
-              className="text-xs font-semibold"
+              className="text-xs font-semibold min-h-[44px]"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Add to Plan</span>

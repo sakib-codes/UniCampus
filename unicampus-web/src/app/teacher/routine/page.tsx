@@ -1,9 +1,12 @@
 "use client";
 
-import { useState, useMemo, memo } from "react";
+import { useEffect, useState, useMemo, memo } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Calendar, Clock, MapPin, Printer } from "lucide-react";
-import { ACTIVE_TERM, CANONICAL_FACULTY } from "@/lib/canonicalCampus";
+import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { adminService } from "@/lib/services/adminService";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { teacherService, TeacherTimetableSlot } from "@/lib/services/teacherService";
 import { Tabs, Badge, EmptyState, type BadgeVariant } from "@/components/ui";
 
@@ -93,9 +96,42 @@ const RoutineSlotCard = memo(function RoutineSlotCard({
 });
 
 export default function TeacherRoutinePage() {
+  const { currentUser, isDemoMode } = useAdminAuth();
   const [activeDay, setActiveDay] = useState<string>("All Days");
+  const [routineTick, setRoutineTick] = useState(0);
   const shouldReduceMotion = useReducedMotion();
-  const slots: TeacherTimetableSlot[] = useMemo(() => teacherService.getRoutine(), []);
+
+  useEffect(() => {
+    void adminService.hydrateFromSupabase();
+    const bump = () => setRoutineTick((v) => v + 1);
+    window.addEventListener("unicampus:routines-updated", bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener("unicampus:routines-updated", bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("storage", bump);
+    };
+  }, []);
+
+  const faculty = useMemo(() => {
+    void routineTick;
+    return resolveFacultyIdentity(
+      currentUser,
+      isDemoMode,
+      adminService.getDepartments(),
+      adminService.getSubjects()
+    );
+  }, [routineTick, currentUser, isDemoMode]);
+
+  const slots: TeacherTimetableSlot[] = useMemo(() => {
+    void routineTick;
+    return teacherService.getRoutine({
+      id: faculty.id,
+      name: faculty.name,
+      courseCodes: faculty.courses,
+    });
+  }, [routineTick, faculty.id, faculty.name, faculty.courses]);
 
   const workloadSummary = useMemo(() => {
     let theory = 0;
@@ -143,7 +179,7 @@ export default function TeacherRoutinePage() {
             Teaching Timetable &amp; Office Hours
           </h1>
           <p className="text-[13px] text-fg-muted mt-1">
-            {CANONICAL_FACULTY.name} • {CANONICAL_FACULTY.office} • {ACTIVE_TERM} lecture, lab, and advising schedule
+            {faculty.name} • {faculty.office} • {ACTIVE_TERM} lecture, lab, and advising schedule
           </p>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-sans tabular-nums text-fg-muted mt-2">
             <span className="font-medium text-fg">{workloadSummary.total} sessions</span>
@@ -202,7 +238,7 @@ export default function TeacherRoutinePage() {
               <EmptyState
                 icon={<Calendar className="w-5 h-5" />}
                 title="No teaching sessions scheduled"
-                description={`No weekly sessions are configured for ${CANONICAL_FACULTY.name} in ${ACTIVE_TERM}.`}
+                description={`No weekly sessions are configured for ${faculty.name} in ${ACTIVE_TERM}.`}
               />
             </div>
           ) : (
@@ -232,7 +268,7 @@ export default function TeacherRoutinePage() {
             <EmptyState
               icon={<Calendar className="w-5 h-5" />}
               title={`No sessions scheduled for ${activeDay}`}
-              description={`Select another day or switch to All Days to view ${CANONICAL_FACULTY.name}'s ${ACTIVE_TERM} timetable.`}
+              description={`Select another day or switch to All Days to view ${faculty.name}'s ${ACTIVE_TERM} timetable.`}
             />
           </div>
         ) : (
