@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Search, X } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { adminService } from "@/lib/services/adminService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import type { Notice } from "@/types/admin";
 import {
   OFFICIAL_NOTICES,
@@ -58,11 +59,28 @@ function mapAdminNoticeToNoticeItem(notice: Notice): NoticeItem {
     ? "10:00 AM"
     : d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
 
-  let attachmentName: string | undefined;
-  if (notice.attachments && notice.attachments.length > 0) {
-    const first = notice.attachments[0];
-    attachmentName = first.includes("::") ? first.split("::")[0] : first.split("/").pop();
+  const parsedAttachments: { name: string; url: string }[] = [];
+  if (Array.isArray(notice.attachments)) {
+    for (const rawAtt of notice.attachments) {
+      if (typeof rawAtt !== "string" || !rawAtt.trim()) continue;
+      const trimmed = rawAtt.trim();
+      if (trimmed.includes("::")) {
+        const [rawName, ...rest] = trimmed.split("::");
+        const url = rest.join("::").trim();
+        if (!url || url.startsWith("blob:")) continue;
+        parsedAttachments.push({
+          name: rawName.trim() || url.split("/").pop() || "Attachment",
+          url,
+        });
+      } else if (!trimmed.startsWith("blob:") && /^https?:\/\/|^\//.test(trimmed)) {
+        parsedAttachments.push({
+          name: trimmed.split("/").pop()?.split("?")[0] || "Attachment",
+          url: trimmed,
+        });
+      }
+    }
   }
+  const attachmentName = parsedAttachments[0]?.name;
 
   const paragraphs = notice.body.split("\n\n").map((p) => p.trim()).filter(Boolean);
 
@@ -85,6 +103,7 @@ function mapAdminNoticeToNoticeItem(notice: Notice): NoticeItem {
     targetAudience: notice.target_role === "all" ? "All Campus" : "Undergraduate Scholars",
     pinnedUrgent: notice.pinned,
     attachmentName,
+    attachments: parsedAttachments.length > 0 ? parsedAttachments : undefined,
     sha256: `sha256-${notice.id.slice(0, 8)}`,
   };
 }
@@ -102,11 +121,14 @@ type CategoryTab =
   | "URGENT"
   | "SAVED";
 
+const NOTICE_BOOKMARKS_STORAGE_KEY = "unicampus_notice_bookmarks_v1";
+
 export function NoticeboardContent({
   initialNoticeId,
 }: NoticeboardContentProps) {
   const searchParams = useSearchParams();
   const rawId = initialNoticeId || searchParams.get("id") || undefined;
+  const isLive = supabaseSyncBridge.isLive();
 
   const [adminNotices, setAdminNotices] = useState<Notice[]>([]);
 
@@ -123,6 +145,7 @@ export function NoticeboardContent({
   }, []);
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
     queueMicrotask(() => {
       loadAdminNotices();
     });
@@ -140,24 +163,27 @@ export function NoticeboardContent({
 
   const allNotices: NoticeItem[] = useMemo(() => {
     const mappedAdmin = adminNotices.map(mapAdminNoticeToNoticeItem);
+    if (isLive) {
+      return mappedAdmin;
+    }
     const officialFiltered = OFFICIAL_NOTICES.filter(
       (off) => !mappedAdmin.some((adm) => adm.id === off.id)
     );
     return [...mappedAdmin, ...officialFiltered];
-  }, [adminNotices]);
+  }, [adminNotices, isLive]);
 
-  const defaultResolved = useMemo(
-    () => {
-      if (rawId) {
-        const found = allNotices.find((n) => n.id === rawId);
-        if (found) return found;
-      }
-      return resolveNoticeById(rawId);
-    },
-    [rawId, allNotices]
-  );
+  const defaultResolved = useMemo<NoticeItem | null>(() => {
+    if (rawId) {
+      const found = allNotices.find((n) => n.id === rawId);
+      if (found) return found;
+    }
+    if (allNotices.length > 0) {
+      return allNotices[0];
+    }
+    return isLive ? null : resolveNoticeById(rawId);
+  }, [rawId, allNotices, isLive]);
 
-  const [selectedId, setSelectedId] = useState<string>(defaultResolved.id);
+  const [selectedId, setSelectedId] = useState<string>(defaultResolved?.id || "");
   const [mobileView, setMobileView] = useState<"list" | "reader">(
     rawId ? "reader" : "list"
   );
@@ -165,37 +191,61 @@ export function NoticeboardContent({
   const [searchQuery, setSearchQuery] = useState("");
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
 
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        const raw = localStorage.getItem(NOTICE_BOOKMARKS_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setBookmarkedIds(parsed.filter((id): id is string => typeof id === "string"));
+        }
+      } catch {
+        // ignore storage errors
+      }
+    });
+  }, []);
+
   // Update selected notice if initialNoticeId prop changes
   React.useEffect(() => {
     if (initialNoticeId) {
       queueMicrotask(() => {
         const found = allNotices.find((n) => n.id === initialNoticeId);
-        const resolved = found || resolveNoticeById(initialNoticeId);
-        setSelectedId(resolved.id);
+        const resolved = found || (isLive ? allNotices[0] ?? null : resolveNoticeById(initialNoticeId));
+        setSelectedId(resolved?.id || "");
         setMobileView("reader");
       });
     }
-  }, [initialNoticeId, allNotices]);
+  }, [initialNoticeId, allNotices, isLive]);
 
   // Active notice item
-  const activeNotice: NoticeItem = useMemo(() => {
+  const activeNotice: NoticeItem | null = useMemo(() => {
     return (
       allNotices.find((n) => n.id === selectedId) ||
-      resolveNoticeById(selectedId)
+      allNotices[0] ||
+      (isLive ? null : resolveNoticeById(selectedId))
     );
-  }, [allNotices, selectedId]);
+  }, [allNotices, selectedId, isLive]);
 
   const isBookmarked = useMemo(() => {
+    if (!activeNotice) return false;
     return bookmarkedIds.includes(activeNotice.id);
-  }, [bookmarkedIds, activeNotice.id]);
+  }, [bookmarkedIds, activeNotice]);
 
   const toggleBookmark = useCallback(() => {
-    setBookmarkedIds((prev) =>
-      prev.includes(activeNotice.id)
+    if (!activeNotice) return;
+    setBookmarkedIds((prev) => {
+      const next = prev.includes(activeNotice.id)
         ? prev.filter((id) => id !== activeNotice.id)
-        : [...prev, activeNotice.id]
-    );
-  }, [activeNotice.id]);
+        : [...prev, activeNotice.id];
+      try {
+        localStorage.setItem(NOTICE_BOOKMARKS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+  }, [activeNotice]);
 
   // Filter and sort notices
   const filteredNotices = useMemo(() => {
@@ -412,7 +462,7 @@ export function NoticeboardContent({
                 <NoticeInboxRow
                   key={notice.id}
                   notice={notice}
-                  isSelected={notice.id === activeNotice.id}
+                  isSelected={activeNotice ? notice.id === activeNotice.id : false}
                   onClick={() => handleSelectNotice(notice.id)}
                 />
               ))
@@ -426,12 +476,21 @@ export function NoticeboardContent({
             mobileView === "list" ? "hidden lg:flex" : "flex"
           }`}
         >
-          <NoticeCircularCanvas
-            activeNotice={activeNotice}
-            isBookmarked={isBookmarked}
-            onToggleBookmark={toggleBookmark}
-            onBackToList={() => setMobileView("list")}
-          />
+          {activeNotice ? (
+            <NoticeCircularCanvas
+              activeNotice={activeNotice}
+              isBookmarked={isBookmarked}
+              onToggleBookmark={toggleBookmark}
+              onBackToList={() => setMobileView("list")}
+            />
+          ) : (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <EmptyState
+                title="No official circulars published yet"
+                description="Official campus and departmental notices published by administration will appear here."
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

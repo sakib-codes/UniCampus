@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { Select } from "@/components/ui/Select";
-import { Toast } from "@/components/ui/Toast";
+import { Toast, type ToastTone } from "@/components/ui/Toast";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { adminService } from "@/lib/services/adminService";
@@ -17,6 +17,7 @@ import {
   MATERIALS_UPDATED_EVENT,
   materialsService,
 } from "@/lib/services/materialsService";
+import { resolveStorageAccessUrl } from "@/lib/supabase/client";
 import {
   COURSE_FILTER_OPTIONS,
   TYPE_FILTER_OPTIONS,
@@ -27,10 +28,42 @@ import { MaterialsStatsStrip } from "@/components/materials/MaterialsStatsStrip"
 import { CourseResourceGroup } from "@/components/materials/CourseResourceGroup";
 import { MaterialPreviewModal } from "@/components/materials/MaterialPreviewModal";
 
+function parseFileSizeMb(rawSize: string): number {
+  const match = rawSize.trim().match(/^([\d.]+)\s*(B|KB|MB|GB)$/i);
+  if (!match) return 0;
+  const val = parseFloat(match[1]);
+  if (!Number.isFinite(val)) return 0;
+  const unit = match[2].toUpperCase();
+  if (unit === "GB") return val * 1024;
+  if (unit === "MB") return val;
+  if (unit === "KB") return val / 1024;
+  return val / (1024 * 1024);
+}
+
+function formatTotalSizeLabel(totalMb: number): string {
+  if (totalMb <= 0) return "0 MB";
+  if (totalMb >= 1024) return `${(totalMb / 1024).toFixed(2)} GB`;
+  if (totalMb < 1) return `${Math.round(totalMb * 1024)} KB`;
+  return `${totalMb.toFixed(1)} MB`;
+}
+
+function parseMaterialTimestamp(uploadedAt: string): number {
+  const lower = uploadedAt.trim().toLowerCase();
+  if (!lower || lower === "just now" || lower.includes("today") || lower.includes("h ago")) {
+    return Date.now();
+  }
+  const parsed = Date.parse(uploadedAt);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
 export default function StudentMaterialsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
   const [materialsTick, setMaterialsTick] = useState(0);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone: ToastTone;
+  }>({ open: false, message: "", tone: "success" });
   const [selectedCourse, setSelectedCourse] = useState("all");
   const [selectedType, setSelectedType] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -40,16 +73,46 @@ export default function StudentMaterialsPage() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncSuccess, setSyncSuccess] = useState(false);
   const [savedItemsOnly, setSavedItemsOnly] = useState(false);
-  const [savedItemIds, setSavedItemIds] = useState<string[]>([
-    "mat-alg-1",
-    "mat-se-2",
-  ]);
+  const [nowMs, setNowMs] = useState<number>(0);
+  const savedStorageKey = useMemo(
+    () => `unicampus:saved-materials:${currentUser?.id || "default"}`,
+    [currentUser?.id]
+  );
+  const [savedItemIds, setSavedItemIds] = useState<string[]>(() =>
+    isDemoMode ? ["mat-alg-1", "mat-se-2"] : []
+  );
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const bump = () => setMaterialsTick((v) => v + 1);
+    try {
+      const raw = localStorage.getItem(savedStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          queueMicrotask(() => {
+            setSavedItemIds(
+              parsed.filter((id): id is string => typeof id === "string")
+            );
+          });
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    queueMicrotask(() => {
+      setSavedItemIds(isDemoMode ? ["mat-alg-1", "mat-se-2"] : []);
+    });
+  }, [isDemoMode, savedStorageKey]);
+
+  useEffect(() => {
+    const bump = () => {
+      setNowMs(Date.now());
+      setMaterialsTick((v) => v + 1);
+    };
+    queueMicrotask(() => setNowMs(Date.now()));
     void adminService.hydrateFromSupabase().then((h) => {
       if (h) bump();
     });
@@ -144,47 +207,128 @@ export default function StudentMaterialsPage() {
     }).filter(Boolean) as CourseGroup[];
   }, [activeGroups, selectedCourse, selectedType, searchQuery, savedItemsOnly, savedItemIds]);
 
-  const handleDownload = useCallback((item: MaterialItem) => {
-    setDownloadingId(item.id);
-    materialsService.recordDownload(item.id);
-    if (item.fileUrl) {
-      window.open(item.fileUrl, "_blank", "noopener,noreferrer");
-      setTimeout(() => setDownloadingId(null), 800);
-      return;
+  const statsProps = useMemo(() => {
+    const allItems = activeGroups.flatMap((g) => g.items);
+    const totalFiles = allItems.length;
+    const courseCount = activeGroups.length;
+    const totalDownloads = allItems.reduce((sum, i) => sum + (i.downloads || 0), 0);
+    const totalMb = allItems.reduce((sum, i) => sum + parseFileSizeMb(i.fileSize), 0);
+    const sevenDaysAgo = nowMs > 0 ? nowMs - 7 * 24 * 60 * 60 * 1000 : Number.POSITIVE_INFINITY;
+    const recentUploadsCount = allItems.filter((i) => {
+      const lower = i.uploadedAt.trim().toLowerCase();
+      if (lower === "just now" || lower.includes("today") || lower.includes("h ago")) {
+        return true;
+      }
+      const parsed = Date.parse(i.uploadedAt);
+      return !Number.isNaN(parsed) && parsed >= sevenDaysAgo;
+    }).length;
+    const sortedByRecency = [...allItems].sort(
+      (a, b) => parseMaterialTimestamp(b.uploadedAt) - parseMaterialTimestamp(a.uploadedAt)
+    );
+    const latestItem = sortedByRecency[0];
+    return {
+      totalFiles,
+      courseCount,
+      semesterLabel: isDemoMode ? "6th Semester" : student.semester,
+      totalDownloads,
+      totalSizeLabel: formatTotalSizeLabel(totalMb),
+      recentUploadsCount,
+      latestUploader: latestItem?.instructor ?? null,
+      latestTimeLabel: latestItem?.uploadedAt ?? null,
+      isDemoMode,
+    };
+  }, [activeGroups, isDemoMode, nowMs, student.semester]);
+
+  const handleDownload = useCallback(
+    async (item: MaterialItem) => {
+      setDownloadingId(item.id);
+      try {
+        if (item.fileUrl) {
+          const resolvedUrl = await resolveStorageAccessUrl(item.fileUrl);
+          if (resolvedUrl) {
+            materialsService.recordDownload(item.id);
+            window.open(resolvedUrl, "_blank", "noopener,noreferrer");
+            return;
+          }
+          setToast({
+            open: true,
+            tone: "danger",
+            message: "Unable to resolve a download URL for this material.",
+          });
+          return;
+        }
+
+        if (!isDemoMode) {
+          setToast({
+            open: true,
+            tone: "danger",
+            message: "No downloadable file attachment is available for this material.",
+          });
+          return;
+        }
+
+        materialsService.recordDownload(item.id);
+        const safeTitle = item.title.replace(/[/\\?%*:|"<>]/g, "_");
+        const blob = new Blob(
+          [
+            `UniCampus Academic Material (Demo Summary)\nTitle: ${item.title}\nCourse: ${item.courseCode} - ${item.courseName}\nFormat: ${item.format}\nInstructor: ${item.instructor}\nDate: ${item.uploadedAt}\n`,
+          ],
+          { type: "text/plain;charset=utf-8" }
+        );
+        const objectUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objectUrl;
+        a.download = `${safeTitle}_summary.txt`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(objectUrl);
+      } finally {
+        setTimeout(() => setDownloadingId(null), 800);
+      }
+    },
+    [isDemoMode]
+  );
+
+  const handleDownloadAll = useCallback(
+    (courseCode: string) => {
+      const group = activeGroups.find((g) => g.courseCode === courseCode);
+      const manifest = (group?.items || [])
+        .map(
+          (i, idx) =>
+            `${idx + 1}. ${i.title} (${i.format} • ${i.fileSize}) — ${i.instructor}${
+              i.fileUrl ? ` — ${i.fileUrl}` : ""
+            }`
+        )
+        .join("\n");
+      const blob = new Blob(
+        [`UniCampus Course Resource Index — ${courseCode}\n\n${manifest}\n`],
+        { type: "text/plain;charset=utf-8" }
+      );
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = `${courseCode}_Course_Resources_Index.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objectUrl);
+      setToast({
+        open: true,
+        tone: "success",
+        message: `Exported resource index for ${courseCode}.`,
+      });
+    },
+    [activeGroups]
+  );
+
+  const handleCopyLink = useCallback(async (item: MaterialItem) => {
+    const resolvedUrl = item.fileUrl
+      ? (await resolveStorageAccessUrl(item.fileUrl)) || item.fileUrl
+      : `${window.location.origin}/materials?course=${encodeURIComponent(item.courseCode)}`;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(resolvedUrl).catch(() => {});
     }
-    const blob = new Blob(
-      [`UniCampus Academic Material\nTitle: ${item.title}\nCourse: ${item.courseCode} - ${item.courseName}\nInstructor: ${item.instructor}\nDate: ${item.uploadedAt}`],
-      { type: "text/plain" }
-    );
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${item.title.replace(/[/\\?%*:|"<>]/g, "_")}.${item.format.toLowerCase()}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => setDownloadingId(null), 1200);
-  }, []);
-
-  const handleDownloadAll = useCallback((courseCode: string) => {
-    const group = activeGroups.find((g) => g.courseCode === courseCode);
-    const manifest = (group?.items || [])
-      .map((i, idx) => `${idx + 1}. ${i.title} (${i.format} • ${i.fileSize}) — ${i.instructor}`)
-      .join("\n");
-    const blob = new Blob(
-      [`UniCampus Course Resource Index — ${courseCode}\n\n${manifest}`],
-      { type: "text/plain;charset=utf-8" }
-    );
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${courseCode}_Course_Resources_Index.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setToastMsg(`Downloaded resource package index for ${courseCode}.`);
-  }, [activeGroups]);
-
-  const handleCopyLink = useCallback((item: MaterialItem) => {
-    navigator.clipboard.writeText(`https://unicampus.edu/materials/${item.courseCode.toLowerCase()}/${item.id}`);
     setCopiedId(item.id);
     setTimeout(() => {
       setCopiedId(null);
@@ -192,12 +336,23 @@ export default function StudentMaterialsPage() {
     }, 800);
   }, []);
 
-  const handleToggleSave = useCallback((id: string) => {
-    setSavedItemIds((prev) =>
-      prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
-    );
-    setOpenMenuId(null);
-  }, []);
+  const handleToggleSave = useCallback(
+    (id: string) => {
+      setSavedItemIds((prev) => {
+        const next = prev.includes(id)
+          ? prev.filter((i) => i !== id)
+          : [...prev, id];
+        try {
+          localStorage.setItem(savedStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+      setOpenMenuId(null);
+    },
+    [savedStorageKey]
+  );
 
   const handleToggleMenu = useCallback((id: string) => {
     setOpenMenuId((prev) => (prev === id ? null : id));
@@ -215,10 +370,10 @@ export default function StudentMaterialsPage() {
   return (
     <div className="w-full space-y-6 pb-16">
       <Toast
-        open={Boolean(toastMsg)}
-        message={toastMsg ?? ""}
-        tone="success"
-        onClose={() => setToastMsg(null)}
+        open={toast.open}
+        message={toast.message}
+        tone={toast.tone}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />
       {/* 1. PAGE HEADER ROW */}
       <div className="w-full">
@@ -244,7 +399,7 @@ export default function StudentMaterialsPage() {
             <button
               type="button"
               onClick={handleSyncCloud}
-              className={`min-h-[40px] px-4 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                 syncSuccess
                   ? "bg-success-light text-success border-success/30"
                   : "bg-surface hover:bg-surface-2 border-line text-fg"
@@ -272,7 +427,7 @@ export default function StudentMaterialsPage() {
             <button
               type="button"
               onClick={() => setSavedItemsOnly(!savedItemsOnly)}
-              className={`min-h-[40px] px-4 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              className={`min-h-[44px] px-4 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                 savedItemsOnly
                   ? "bg-brand text-on-brand border-brand"
                   : "bg-surface hover:bg-surface-2 border-line text-fg"
@@ -329,7 +484,7 @@ export default function StudentMaterialsPage() {
                     key={opt.id}
                     type="button"
                     onClick={() => setSelectedCourse(opt.id)}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                    className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       isActive
                         ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
                         : "text-fg-muted hover:text-fg"
@@ -346,17 +501,17 @@ export default function StudentMaterialsPage() {
               value={selectedType}
               onChange={setSelectedType}
               options={TYPE_FILTER_OPTIONS.map((t) => ({ value: t.id, label: t.label }))}
-              size="md"
+              size="lg"
               variant="surface2"
               menuAlign="right"
-              className="w-40 shrink-0"
+              className="w-44 shrink-0"
             />
           </div>
         </section>
       </div>
 
       {/* 3. STORAGE & QUICK STATS BENTO STRIP */}
-      <MaterialsStatsStrip />
+      <MaterialsStatsStrip {...statsProps} />
 
       {/* 4. GROUPED RESOURCE REPOSITORY PANELS */}
       {filteredGroups.length === 0 ? (
@@ -377,7 +532,7 @@ export default function StudentMaterialsPage() {
                 setSelectedType("all");
                 setSavedItemsOnly(false);
               }}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-brand text-on-brand text-xs font-semibold hover:bg-brand-hover transition-colors cursor-pointer"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-brand text-on-brand text-xs font-semibold hover:bg-brand-hover transition-colors cursor-pointer"
             >
               Reset Filters
             </button>

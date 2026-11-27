@@ -222,12 +222,38 @@ class AdminService {
         if (force) {
           supabaseSyncBridge.invalidate();
         }
+        const ownProfile = await supabaseSyncBridge.getCurrentSessionProfile();
+        const isVerifiedStaff = Boolean(
+          ownProfile &&
+            (ownProfile.role === 'admin' || ownProfile.role === 'teacher') &&
+            ownProfile.is_approved &&
+            ownProfile.account_status !== 'suspended' &&
+            ownProfile.account_status !== 'rejected'
+        );
+
+        const profilesPromise: Promise<Profile[]> = !ownProfile
+          ? Promise.resolve([])
+          : isVerifiedStaff
+            ? supabaseSyncBridge.fetchAllProfiles()
+            : supabaseSyncBridge.fetchCampusDirectory().then((dir) => {
+                const merged = new Map<string, Profile>();
+                merged.set(ownProfile.id, ownProfile);
+                for (const row of dir) {
+                  if (row.id === ownProfile.id) {
+                    merged.set(row.id, { ...row, ...ownProfile });
+                  } else {
+                    merged.set(row.id, row);
+                  }
+                }
+                return Array.from(merged.values());
+              });
+
         const [
           livePrograms,
           liveDepts,
           liveSemesters,
           liveSubjects,
-          liveProfilesPage,
+          liveProfiles,
           liveNotices,
           liveRoutines,
           livePayments,
@@ -240,7 +266,7 @@ class AdminService {
           supabaseSyncBridge.fetchDepartments(() => []),
           supabaseSyncBridge.fetchSemesters(() => []),
           supabaseSyncBridge.fetchSubjects(undefined, () => []),
-          supabaseSyncBridge.fetchProfilesPage({ limit: 100 }, () => []),
+          profilesPromise,
           supabaseSyncBridge.fetchNotices<Notice>(() => []),
           supabaseSyncBridge.fetchRoutineSlots<ClassRoutine>(() => []),
           supabaseSyncBridge.fetchFinanceTransactions<PaymentTransaction>(() => []),
@@ -257,7 +283,7 @@ class AdminService {
         setStoredItem(STORAGE_KEYS.DEPARTMENTS, liveDepts);
         setStoredItem(STORAGE_KEYS.SEMESTERS, liveSemesters);
         setStoredItem(STORAGE_KEYS.SUBJECTS, liveSubjects);
-        setStoredItem(STORAGE_KEYS.PROFILES, liveProfilesPage.items);
+        setStoredItem(STORAGE_KEYS.PROFILES, liveProfiles);
         setStoredItem(STORAGE_KEYS.NOTICES, liveNotices);
         setStoredItem(STORAGE_KEYS.ROUTINES, liveRoutines);
         setStoredItem(STORAGE_KEYS.TRANSACTIONS, livePayments);
@@ -1042,9 +1068,12 @@ class AdminService {
 
   async inviteUserAsync(
     data: Omit<Profile, 'id' | 'created_at'>,
-    tempPassword: string = 'UniCampus#2026',
+    tempPassword?: string,
     actorName: string = 'Admin'
   ): Promise<{ profile: Profile; tempPassword: string; warning?: string }> {
+    const resolvedTempPassword =
+      tempPassword?.trim() ||
+      `UC#${Math.random().toString(36).slice(2, 6).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`;
     const profiles = this.getProfiles();
     const depts = this.getDepartments();
     const dept = depts.find(
@@ -1087,7 +1116,7 @@ class AdminService {
       const liveRes = await supabaseSyncBridge.provisionInvitedUser(
         draftPayload,
         deptCode,
-        tempPassword
+        resolvedTempPassword
       );
       if (liveRes.profile) {
         const finalProfile: Profile = {
@@ -1121,13 +1150,13 @@ class AdminService {
       const fallbackCreated = this.createProfile(draftPayload);
       return {
         profile: fallbackCreated,
-        tempPassword,
+        tempPassword: resolvedTempPassword,
         warning: liveRes.error || undefined,
       };
     }
 
     const created = this.createProfile(draftPayload);
-    return { profile: created, tempPassword };
+    return { profile: created, tempPassword: resolvedTempPassword };
   }
 
   // ===================== DEPARTMENTS & CURRICULUM =====================
@@ -1748,13 +1777,39 @@ class AdminService {
     end_time: string;
     room: string;
     teacher_name: string;
+    teacher_id?: string | null;
   }): { hasConflict: boolean; message: string; conflicts: string[] } {
     const allRoutines = getStoredItem<ClassRoutine[]>(STORAGE_KEYS.ROUTINES, INITIAL_ROUTINES);
     const conflicts: string[] = [];
 
+    // Normalize 12h campus afternoon slots (01:00–06:59 -> 13:00–18:59) to minutes since midnight
+    const parseTimeToMinutes = (raw: string): number | null => {
+      const match = raw.trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+      if (!match) return null;
+      let hours = Number(match[1]);
+      const mins = Number(match[2]);
+      const meridiem = match[3]?.toUpperCase();
+      if (!Number.isFinite(hours) || !Number.isFinite(mins)) return null;
+      if (meridiem === "PM" && hours < 12) {
+        hours += 12;
+      } else if (meridiem === "AM" && hours === 12) {
+        hours = 0;
+      } else if (!meridiem && hours >= 1 && hours <= 6) {
+        hours += 12;
+      }
+      return hours * 60 + mins;
+    };
+
     // Helper to test time overlap between two intervals [s1, e1) and [s2, e2)
     const timesOverlap = (s1: string, e1: string, s2: string, e2: string) => {
-      return s1 < e2 && s2 < e1;
+      const start1 = parseTimeToMinutes(s1);
+      const end1 = parseTimeToMinutes(e1);
+      const start2 = parseTimeToMinutes(s2);
+      const end2 = parseTimeToMinutes(e2);
+      if (start1 === null || end1 === null || start2 === null || end2 === null) {
+        return s1 < e2 && s2 < e1;
+      }
+      return start1 < end2 && start2 < end1;
     };
 
     for (const r of allRoutines) {
@@ -1762,10 +1817,20 @@ class AdminService {
       if (r.day_of_week !== candidate.day_of_week) continue;
 
       if (timesOverlap(candidate.start_time, candidate.end_time, r.start_time, r.end_time)) {
-        if (r.room.trim().toLowerCase() === candidate.room.trim().toLowerCase()) {
+        const sameRoom =
+          Boolean(r.room.trim()) &&
+          r.room.trim().toLowerCase() === candidate.room.trim().toLowerCase();
+        if (sameRoom) {
           conflicts.push(`Room conflict: ${r.room} is already booked for ${r.subject_code} (${r.subject_title}) at ${r.start_time} - ${r.end_time}.`);
         }
-        if (r.teacher_name.trim().toLowerCase() === candidate.teacher_name.trim().toLowerCase()) {
+        const sameTeacher =
+          (Boolean(candidate.teacher_id) &&
+            Boolean(r.teacher_id) &&
+            r.teacher_id === candidate.teacher_id) ||
+          (Boolean(r.teacher_name.trim()) &&
+            Boolean(candidate.teacher_name.trim()) &&
+            r.teacher_name.trim().toLowerCase() === candidate.teacher_name.trim().toLowerCase());
+        if (sameTeacher) {
           conflicts.push(`Faculty conflict: ${r.teacher_name} is already teaching ${r.subject_code} in ${r.room} at ${r.start_time} - ${r.end_time}.`);
         }
       }
@@ -1898,51 +1963,39 @@ class AdminService {
   }
 
   async uploadNoticeAttachment(file: File): Promise<string> {
-    try {
-      const supabase = getSupabaseClient();
-      if (!supabase) return URL.createObjectURL(file);
-      const fileExt = file.name.split('.').pop() || 'pdf';
-      const safeBase = file.name
-        .replace(/\.[^/.]+$/, '')
-        .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 40);
-      const fileName = `${Date.now()}-${safeBase}.${fileExt}`;
-      const filePath = `notices/${fileName}`;
-
-      // Primary: public 'notices' bucket
-      const primary = await supabase.storage
-        .from('notices')
-        .upload(filePath, file, { upsert: true, cacheControl: '3600' });
-
-      if (!primary.error && primary.data) {
-        const { data: urlData } = supabase.storage
-          .from('notices')
-          .getPublicUrl(primary.data.path);
-        return urlData.publicUrl;
-      }
-
-      // Fallback: 'academic-documents' bucket (already deployed in Phase 32) with long-lived signed URL
-      const fallbackUpload = await supabase.storage
-        .from('academic-documents')
-        .upload(filePath, file, { upsert: true, cacheControl: '3600' });
-
-      if (!fallbackUpload.error && fallbackUpload.data) {
-        const signed = await supabase.storage
-          .from('academic-documents')
-          .createSignedUrl(fallbackUpload.data.path, 60 * 60 * 24 * 365);
-        if (signed.data?.signedUrl) {
-          return signed.data.signedUrl;
-        }
-        const { data: pubUrl } = supabase.storage
-          .from('academic-documents')
-          .getPublicUrl(fallbackUpload.data.path);
-        return pubUrl.publicUrl;
-      }
-
-      return URL.createObjectURL(file);
-    } catch {
+    if (!supabaseSyncBridge.isLive()) {
       return URL.createObjectURL(file);
     }
+
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      throw new Error('Supabase client is unavailable for notice attachment upload.');
+    }
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const authUserId = sessionData.session?.user?.id;
+    const fileExt = (file.name.split('.').pop() || 'pdf').toLowerCase();
+    const safeBase = file.name
+      .replace(/\.[^/.]+$/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 40);
+    const fileName = `${Date.now()}-${safeBase}.${fileExt}`;
+    const filePath = authUserId ? `${authUserId}/${fileName}` : `staff/${fileName}`;
+
+    const primary = await supabase.storage
+      .from('notices')
+      .upload(filePath, file, { upsert: true, cacheControl: '3600' });
+
+    if (primary.error || !primary.data) {
+      throw new Error(
+        primary.error?.message || `Failed to upload ${file.name} to notices storage.`
+      );
+    }
+
+    const { data: urlData } = supabase.storage
+      .from('notices')
+      .getPublicUrl(primary.data.path);
+    return urlData.publicUrl;
   }
 
   // ===================== TRANSACTIONS & PAYMENTS =====================
@@ -2142,7 +2195,8 @@ class AdminService {
       student_id: null,
       user_id: target.teacher_id,
       department_name: target.department_name,
-      semester_name: '8th Semester',
+      semester_name: null,
+      billing_period: target.month,
       type: 'teacher_wage',
       amount: target.net_amount,
       payment_method: (paymentMethod as PaymentMethod) || 'Bank Transfer',
@@ -2181,7 +2235,8 @@ class AdminService {
           student_id: null,
           user_id: w.teacher_id,
           department_name: w.department_name,
-          semester_name: '8th Semester',
+          semester_name: null,
+          billing_period: w.month,
           type: 'teacher_wage',
           amount: w.net_amount,
           payment_method: (paymentMethod as PaymentMethod) || 'Bank Transfer',

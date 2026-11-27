@@ -70,7 +70,7 @@ export function PaymentHistoryTab({
         const matchesSearch =
           t.receipt_number.toLowerCase().includes(q) ||
           t.transaction_id.toLowerCase().includes(q) ||
-          t.semester_name.toLowerCase().includes(q) ||
+          (t.semester_name || t.billing_period || "").toLowerCase().includes(q) ||
           t.payment_method.toLowerCase().includes(q);
         if (!matchesSearch) return false;
       }
@@ -314,7 +314,7 @@ export function PaymentHistoryTab({
 
                       {/* Semester */}
                       <td className="px-4 py-3.5 text-xs font-medium text-fg whitespace-nowrap">
-                        {t.semester_name}
+                        {t.semester_name || t.billing_period || "Faculty Payroll"}
                       </td>
 
                       {/* Date */}

@@ -29,6 +29,33 @@ function formatNoticeDate(iso: string): string {
   });
 }
 
+function parseSafeAttachments(
+  attachments?: string[]
+): { name: string; url: string }[] {
+  if (!Array.isArray(attachments)) return [];
+  const parsed: { name: string; url: string }[] = [];
+  for (let idx = 0; idx < attachments.length; idx++) {
+    const att = attachments[idx];
+    if (typeof att !== "string" || !att.trim()) continue;
+    const trimmed = att.trim();
+    if (trimmed.includes("::")) {
+      const [rawName, ...rest] = trimmed.split("::");
+      const url = rest.join("::").trim();
+      if (!url || /^blob:/i.test(url)) continue;
+      parsed.push({
+        name: rawName.trim() || url.split("/").pop() || `Document ${idx + 1}`,
+        url,
+      });
+    } else if (!/^blob:/i.test(trimmed)) {
+      parsed.push({
+        name: trimmed.split("/").pop()?.split("?")[0] || `Document ${idx + 1}`,
+        url: trimmed,
+      });
+    }
+  }
+  return parsed;
+}
+
 function getCategoryVariant(
   category: string
 ): "brand" | "danger" | "warning" | "success" | "neutral" {
@@ -62,6 +89,7 @@ export default function TeacherNoticesPage() {
   }, []);
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase();
     queueMicrotask(() => {
       loadNotices();
     });
@@ -289,12 +317,18 @@ export default function TeacherNoticesPage() {
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
-                  {notice.attachments && notice.attachments.length > 0 && (
-                    <span className="inline-flex items-center gap-1 text-fg-muted font-sans font-medium text-xs tabular-nums">
-                      <Paperclip className="w-3.5 h-3.5 text-brand" />{" "}
-                      {notice.attachments.length}
-                    </span>
-                  )}
+                  {(() => {
+                    const safeAttachments = parseSafeAttachments(
+                      notice.attachments
+                    );
+                    if (safeAttachments.length === 0) return null;
+                    return (
+                      <span className="inline-flex items-center gap-1 text-fg-muted font-sans font-medium text-xs tabular-nums">
+                        <Paperclip className="w-3.5 h-3.5 text-brand" />{" "}
+                        {safeAttachments.length}
+                      </span>
+                    );
+                  })()}
                   <span className="text-brand font-semibold flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
                     Read <ChevronRight className="w-3.5 h-3.5" />
                   </span>
@@ -372,43 +406,42 @@ export default function TeacherNoticesPage() {
               {viewingNotice.body}
             </div>
 
-            {viewingNotice.attachments &&
-              viewingNotice.attachments.length > 0 && (
+            {(() => {
+              const safeAttachments = parseSafeAttachments(
+                viewingNotice.attachments
+              );
+              if (safeAttachments.length === 0) return null;
+              return (
                 <div className="pt-4 border-t border-line space-y-2.5">
                   <h3 className="text-xs font-semibold text-fg flex items-center gap-1.5 font-sans">
                     <Paperclip className="w-3.5 h-3.5 text-brand" /> Attached Circular Documents
                   </h3>
                   <div className="space-y-2">
-                    {viewingNotice.attachments.map((att, idx) => {
-                      const name = att.includes("::")
-                        ? att.split("::")[0]
-                        : att.split("/").pop() || `Document ${idx + 1}`;
-                      const url = att.includes("::") ? att.split("::")[1] : att;
-                      return (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between gap-3 p-3 bg-canvas border border-line rounded-xl text-xs font-sans"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <FileText className="w-4 h-4 text-brand shrink-0" />
-                            <span className="font-medium text-fg truncate">
-                              {name}
-                            </span>
-                          </div>
-                          <a
-                            href={url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-brand hover:underline font-semibold text-xs shrink-0 inline-flex items-center gap-1"
-                          >
-                            View / Download
-                          </a>
+                    {safeAttachments.map(({ name, url }, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between gap-3 p-3 bg-canvas border border-line rounded-xl text-xs font-sans"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FileText className="w-4 h-4 text-brand shrink-0" />
+                          <span className="font-medium text-fg truncate">
+                            {name}
+                          </span>
                         </div>
-                      );
-                    })}
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-brand hover:underline font-semibold text-xs shrink-0 inline-flex items-center gap-1"
+                        >
+                          View / Download
+                        </a>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              )}
+              );
+            })()}
           </div>
         )}
       </Modal>

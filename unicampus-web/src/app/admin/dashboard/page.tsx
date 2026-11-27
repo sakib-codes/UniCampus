@@ -17,11 +17,16 @@ import {
   Activity,
   Building2,
   Plus,
+  AlertTriangle,
 } from "lucide-react";
 import { Badge, Button, Collapse, MotionItem, MotionSection, MotionStagger, PageHeader, Toast } from "@/components/ui";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import {
+  fetchAttendanceAlerts,
+  type AttendanceAlertItem,
+} from "@/lib/attendanceService";
 import { adminService } from "@/lib/services/adminService";
 import type { AuditLogItem, Department, PaymentTransaction, Profile } from "@/types/admin";
 
@@ -33,6 +38,7 @@ export default function AdminDashboardPage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [activityLogs, setActivityLogs] = useState<AuditLogItem[]>([]);
+  const [attendanceAlerts, setAttendanceAlerts] = useState<AttendanceAlertItem[]>([]);
 
   const syncLiveData = useCallback(() => {
     setProfiles(adminService.getProfiles());
@@ -41,6 +47,11 @@ export default function AdminDashboardPage() {
     setActivityLogs(
       adminService.getAuditLogs(effectiveDeptId !== "all" ? effectiveDeptId : undefined)
     );
+    void fetchAttendanceAlerts(
+      effectiveDeptId !== "all" ? effectiveDeptId : undefined
+    ).then((alerts) => {
+      setAttendanceAlerts(alerts);
+    });
   }, [effectiveDeptId]);
 
   useEffect(() => {
@@ -58,6 +69,7 @@ export default function AdminDashboardPage() {
     window.addEventListener("unicampus:profiles-updated", syncLiveData);
     window.addEventListener("unicampus:departments-updated", syncLiveData);
     window.addEventListener("unicampus:finance-updated", syncLiveData);
+    window.addEventListener("unicampus:attendance", syncLiveData);
     window.addEventListener("storage", syncLiveData);
 
     return () => {
@@ -65,6 +77,7 @@ export default function AdminDashboardPage() {
       window.removeEventListener("unicampus:profiles-updated", syncLiveData);
       window.removeEventListener("unicampus:departments-updated", syncLiveData);
       window.removeEventListener("unicampus:finance-updated", syncLiveData);
+      window.removeEventListener("unicampus:attendance", syncLiveData);
       window.removeEventListener("storage", syncLiveData);
     };
   }, [syncLiveData]);
@@ -467,6 +480,79 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       </div>
+      </MotionSection>
+
+      {/* Attendance Surveillance Alerts (<75%) */}
+      <MotionSection delay={0.14}>
+        <div className="p-6 rounded-2xl bg-surface border border-line space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-fg flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-warning" />
+                <span>Attendance Alerts (&lt;75%)</span>
+              </h2>
+              <p className="text-xs text-fg-muted mt-0.5">
+                Courses and students falling below the 75% attendance threshold
+              </p>
+            </div>
+            <Badge variant={attendanceAlerts.length > 0 ? "danger" : "success"}>
+              {attendanceAlerts.length > 0
+                ? `${attendanceAlerts.length} Flagged`
+                : "All Clear"}
+            </Badge>
+          </div>
+
+          {attendanceAlerts.length === 0 ? (
+            <div className="py-8 px-4 text-center space-y-1.5 border border-dashed border-line rounded-xl bg-surface-2/40">
+              <CheckCircle2 className="w-5 h-5 text-success mx-auto" />
+              <p className="text-sm font-semibold text-fg">
+                No attendance deficits (&lt;75%)
+              </p>
+              <p className="text-xs text-fg-muted max-w-md mx-auto">
+                All logged courses and students are currently meeting the 75% attendance requirement.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {attendanceAlerts.map((alert) => (
+                <div
+                  key={`${alert.courseCode}-${alert.section}`}
+                  className="p-4 rounded-xl bg-surface-2/60 border border-line space-y-2 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-xs font-semibold text-brand shrink-0">
+                        {alert.courseCode}
+                      </span>
+                      <span className="text-xs text-fg-muted truncate">
+                        • {alert.section}
+                      </span>
+                    </div>
+                    <Badge
+                      variant={alert.averageAttendance < 75 ? "danger" : "warning"}
+                    >
+                      {alert.averageAttendance}% Avg
+                    </Badge>
+                  </div>
+                  <p className="text-xs font-semibold text-fg truncate">
+                    {alert.courseName}
+                  </p>
+                  <p className="text-xs text-fg-muted">
+                    {alert.lowAttendanceCount > 0
+                      ? `${alert.lowAttendanceCount} at-risk: ${alert.atRiskStudents
+                          .slice(0, 4)
+                          .join(", ")}${
+                          alert.atRiskStudents.length > 4
+                            ? ` +${alert.atRiskStudents.length - 4} more`
+                            : ""
+                        }`
+                      : "Course average below 75% threshold"}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </MotionSection>
     </div>
   );

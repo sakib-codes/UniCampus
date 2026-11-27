@@ -194,13 +194,16 @@ export default function AdminUsersPage() {
     setToastMessage(msg);
   }, []);
 
+  const deptScopedUsers = useMemo(() => {
+    if (!isDeptAdmin || !currentUser?.department_id) return users;
+    const myDeptKey = resolveDeptKey(currentUser, liveDepartments);
+    return users.filter(
+      (u) => u.departmentId === currentUser.department_id || u.deptKey === myDeptKey
+    );
+  }, [users, isDeptAdmin, currentUser, liveDepartments]);
+
   const filteredUsers = useMemo(() => {
-    return users.filter((u) => {
-      if (isDeptAdmin && currentUser?.department_id) {
-        if (u.departmentId !== currentUser.department_id && u.deptKey !== resolveDeptKey(currentUser)) {
-          return false;
-        }
-      }
+    return deptScopedUsers.filter((u) => {
       if (activeTab !== "all" && u.role !== activeTab) return false;
       if (selectedDept !== "all" && u.deptKey !== selectedDept) return false;
       if (selectedStatus !== "all" && u.status !== selectedStatus) return false;
@@ -216,7 +219,7 @@ export default function AdminUsersPage() {
       }
       return true;
     });
-  }, [users, isDeptAdmin, currentUser, activeTab, selectedDept, selectedStatus, searchQuery]);
+  }, [deptScopedUsers, activeTab, selectedDept, selectedStatus, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -224,33 +227,33 @@ export default function AdminUsersPage() {
   const paginatedUsers = filteredUsers.slice(startIdx, startIdx + pageSize);
 
   const directoryCounts = useMemo(() => {
-    const active = users.filter((u) => u.status === "active").length;
-    const pending = users.filter((u) => u.status === "pending").length;
-    const rejected = users.filter((u) => u.status === "rejected").length;
-    const suspended = users.filter((u) => u.status === "suspended").length;
+    const active = deptScopedUsers.filter((u) => u.status === "active").length;
+    const pending = deptScopedUsers.filter((u) => u.status === "pending").length;
+    const rejected = deptScopedUsers.filter((u) => u.status === "rejected").length;
+    const suspended = deptScopedUsers.filter((u) => u.status === "suspended").length;
     return { active, pending, rejected, suspended };
-  }, [users]);
+  }, [deptScopedUsers]);
 
   const roleTabs = useMemo(
     () => [
-      { id: "all" as const, label: "All Users", count: users.length.toLocaleString() },
+      { id: "all" as const, label: "All Users", count: deptScopedUsers.length.toLocaleString() },
       {
         id: "student" as const,
         label: "Students",
-        count: users.filter((u) => u.role === "student").length.toLocaleString(),
+        count: deptScopedUsers.filter((u) => u.role === "student").length.toLocaleString(),
       },
       {
         id: "teacher" as const,
         label: "Faculty",
-        count: users.filter((u) => u.role === "teacher").length.toLocaleString(),
+        count: deptScopedUsers.filter((u) => u.role === "teacher").length.toLocaleString(),
       },
       {
         id: "admin" as const,
         label: "Admins",
-        count: users.filter((u) => u.role === "admin").length.toLocaleString(),
+        count: deptScopedUsers.filter((u) => u.role === "admin").length.toLocaleString(),
       },
     ],
-    [users]
+    [deptScopedUsers]
   );
 
   const handleTogglePopover = useCallback((userId: string) => {
@@ -584,6 +587,7 @@ export default function AdminUsersPage() {
       const deptRecord = resolveDepartmentRecord(finalDeptKey, liveDepartments);
       const customId = inviteId.trim() || null;
 
+      const initialTempPassword = generateTempPassword();
       const { profile: created, tempPassword, warning } = await adminService.inviteUserAsync(
         {
           full_name: inviteName.trim(),
@@ -599,9 +603,13 @@ export default function AdminUsersPage() {
           avatar_url: "",
           is_approved: true,
         },
-        "UniCampus#2026",
+        initialTempPassword,
         currentUser?.full_name || "Admin"
       );
+
+      if (typeof navigator !== "undefined" && navigator.clipboard && tempPassword) {
+        navigator.clipboard.writeText(tempPassword).catch(() => {});
+      }
 
       const newUser = mapProfileToUserRecord(created, 0, liveDepartments);
       setUsers((prev) => [
@@ -613,9 +621,17 @@ export default function AdminUsersPage() {
       setInviteName("");
       setInviteEmail("");
       setInviteId("");
+      notifySystem({
+        title: "User Account Provisioned",
+        message: warning
+          ? `${newUser.name} (${newUser.email}) • Temp password: ${tempPassword} (${warning})`
+          : `${newUser.name} (${newUser.email}) • Temp password: ${tempPassword} (copied to clipboard)`,
+        tone: warning ? "warning" : "success",
+        durationMs: 7000,
+      });
       triggerToast(
         warning
-          ? `Provisioned ${newUser.name} (${warning})`
+          ? `Provisioned ${newUser.name} • Temp password: ${tempPassword} (${warning})`
           : `Provisioned ${newUser.name} (${newUser.email}) • Temp password: ${tempPassword}`
       );
     } finally {
@@ -688,14 +704,15 @@ export default function AdminUsersPage() {
       triggerToast("Please select a valid CSV file with at least 1 user row first.");
       return;
     }
-    let importedCount = 0;
+    const provisionedCreds: Array<{ email: string; tempPassword: string }> = [];
     for (const row of csvParsedRows) {
       const deptKey =
         isDeptAdmin && currentUser
           ? resolveDeptKey(currentUser, liveDepartments)
           : row.department_code.toLowerCase();
       const deptRecord = resolveDepartmentRecord(deptKey, liveDepartments);
-      await adminService.inviteUserAsync(
+      const rowTempPassword = generateTempPassword();
+      const res = await adminService.inviteUserAsync(
         {
           full_name: row.full_name,
           email: row.email,
@@ -709,16 +726,40 @@ export default function AdminUsersPage() {
           avatar_url: "",
           is_approved: true,
         },
-        "UniCampus#2026",
+        rowTempPassword,
         currentUser?.full_name || "Admin"
       );
-      importedCount++;
+      provisionedCreds.push({ email: row.email, tempPassword: res.tempPassword });
     }
+    if (typeof navigator !== "undefined" && navigator.clipboard && provisionedCreds.length > 0) {
+      const credList = provisionedCreds
+        .map((c) => `${c.email}: ${c.tempPassword}`)
+        .join("\n");
+      navigator.clipboard.writeText(credList).catch(() => {});
+    }
+    const preview = provisionedCreds
+      .slice(0, 3)
+      .map((c) => `${c.email}: ${c.tempPassword}`)
+      .join(" · ");
+    const overflow =
+      provisionedCreds.length > 3 ? ` (+${provisionedCreds.length - 3} more copied)` : "";
     setIsCsvModalOpen(false);
     setCsvFileName(null);
     setCsvParsedRows([]);
-    triggerToast(`Imported and provisioned ${importedCount} user ${importedCount === 1 ? "account" : "accounts"}.`);
-  }, [csvParsedRows, currentUser, isDeptAdmin, liveDepartments, triggerToast]);
+    notifySystem({
+      title: `Imported ${provisionedCreds.length} ${
+        provisionedCreds.length === 1 ? "Account" : "Accounts"
+      }`,
+      message: `Unique temp passwords generated & copied: ${preview}${overflow}`,
+      tone: "success",
+      durationMs: 8000,
+    });
+    triggerToast(
+      `Imported ${provisionedCreds.length} ${
+        provisionedCreds.length === 1 ? "account" : "accounts"
+      } • Temp passwords: ${preview}${overflow}`
+    );
+  }, [csvParsedRows, currentUser, generateTempPassword, isDeptAdmin, liveDepartments, triggerToast]);
 
   const handleRequestDeleteUser = useCallback((user: UserRecord) => {
     setDeletingUser(user);
@@ -749,7 +790,7 @@ export default function AdminUsersPage() {
         open={Boolean(toastMessage)}
         message={toastMessage ?? ""}
         tone="success"
-        durationMs={3500}
+        durationMs={5500}
         onClose={() => setToastMessage(null)}
       />
 
@@ -759,9 +800,9 @@ export default function AdminUsersPage() {
           <>
             Manage identity provisioning, role assignments, and account access across{" "}
             <span className="font-sans tabular-nums text-fg font-semibold">
-              {users.length.toLocaleString()}
+              {deptScopedUsers.length.toLocaleString()}
             </span>{" "}
-            portal {users.length === 1 ? "user" : "users"}
+            portal {deptScopedUsers.length === 1 ? "user" : "users"}
           </>
         }
         actions={
@@ -796,7 +837,7 @@ export default function AdminUsersPage() {
             id: "directory",
             label: "User Directory",
             icon: <Users className="w-3.5 h-3.5" />,
-            count: users.length,
+            count: deptScopedUsers.length,
           },
           {
             id: "id_cards",

@@ -19,6 +19,7 @@ import {
   type TeacherRegistrationForm,
 } from "./registerConstants";
 import { filterDepartmentsForProgram } from "./StudentRegistrationSteps";
+import type { RegistrationFileKey } from "@/lib/supabase/syncBridge";
 
 interface TeacherStepsProps {
   step: number;
@@ -27,6 +28,7 @@ interface TeacherStepsProps {
     key: K,
     value: TeacherRegistrationForm[K]
   ) => void;
+  onFileSelect?: (key: RegistrationFileKey, file: File | null) => void;
   departments: Department[];
   enabledPrograms: AcademicProgram[];
   selectedProgram?: AcademicProgram;
@@ -44,6 +46,7 @@ export function TeacherRegistrationSteps({
   step,
   form,
   onChange,
+  onFileSelect,
   departments,
   enabledPrograms,
   selectedProgram,
@@ -618,7 +621,7 @@ export function TeacherRegistrationSteps({
               ) : (
                 <>
                   <Upload className="w-4 h-4 text-brand shrink-0" />
-                  <span>Upload Academic CV / Resume (PDF)</span>
+                  <span>Upload Academic CV / Resume (PDF/JPG/PNG)</span>
                 </>
               )}
             </span>
@@ -627,10 +630,13 @@ export function TeacherRegistrationSteps({
             </span>
             <input
               type="file"
-              accept=".pdf,.doc,.docx"
+              accept=".pdf,image/jpeg,image/png"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) onChange("cvFilename", file.name);
+                if (file) {
+                  onChange("cvFilename", file.name);
+                  onFileSelect?.("cvFile", file);
+                }
               }}
               className="hidden"
             />
@@ -658,7 +664,10 @@ export function TeacherRegistrationSteps({
               accept=".pdf,image/*"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) onChange("certificateFilename", file.name);
+                if (file) {
+                  onChange("certificateFilename", file.name);
+                  onFileSelect?.("certificateFile", file);
+                }
               }}
               className="hidden"
             />

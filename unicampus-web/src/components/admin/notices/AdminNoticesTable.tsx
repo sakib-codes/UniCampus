@@ -144,7 +144,7 @@ const AdminNoticeRow = React.memo(function AdminNoticeRow({
 
       <td className="px-4 py-3 tabular-nums">
         <div className="text-xs font-medium text-fg">
-          {notice.views || 142} reads
+          {(notice.views ?? 0).toLocaleString()} reads
         </div>
         <div className="text-xs text-fg-muted mt-0.5">
           {new Date(notice.created_at).toLocaleDateString()}
@@ -321,7 +321,7 @@ const AdminNoticeMobileCard = React.memo(function AdminNoticeMobileCard({
 
       <div className="flex items-center justify-between pt-2 border-t border-line text-xs">
         <div className="flex items-center gap-2 text-fg-muted tabular-nums">
-          <span>{(notice.views || 142).toLocaleString()} reads</span>
+          <span>{(notice.views ?? 0).toLocaleString()} reads</span>
           <span>•</span>
           <span>{new Date(notice.created_at).toLocaleDateString()}</span>
         </div>

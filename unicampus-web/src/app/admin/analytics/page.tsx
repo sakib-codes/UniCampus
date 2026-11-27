@@ -17,6 +17,7 @@ import {
   Building2,
   CalendarDays,
   Download,
+  AlertTriangle,
 } from "lucide-react";
 import {
   BarChart,
@@ -27,9 +28,13 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
+import {
+  fetchAttendanceAlerts,
+  type AttendanceAlertItem,
+} from "@/lib/attendanceService";
 import { adminService } from "@/lib/services/adminService";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { PageHeader, Tabs } from "@/components/ui";
+import { Badge, PageHeader, Tabs } from "@/components/ui";
 import { Skeleton } from "@/components/ui/Skeleton";
 import type {
   ClassRoutine,
@@ -61,6 +66,7 @@ export default function AdminAnalyticsPage() {
   const [routines, setRoutines] = useState<ClassRoutine[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
+  const [attendanceAlerts, setAttendanceAlerts] = useState<AttendanceAlertItem[]>([]);
 
   const loadLiveMetrics = useCallback(() => {
     setProfiles(adminService.getProfiles());
@@ -69,7 +75,12 @@ export default function AdminAnalyticsPage() {
     setRoutines(adminService.getRoutines());
     setNotices(adminService.getNotices());
     setTransactions(adminService.getTransactions());
-  }, []);
+    void fetchAttendanceAlerts(
+      effectiveDeptId !== "all" ? effectiveDeptId : undefined
+    ).then((alerts) => {
+      setAttendanceAlerts(alerts);
+    });
+  }, [effectiveDeptId]);
 
   useEffect(() => {
     queueMicrotask(loadLiveMetrics);
@@ -81,6 +92,10 @@ export default function AdminAnalyticsPage() {
       .finally(() => {
         setIsHydrating(false);
       });
+    window.addEventListener("unicampus:attendance", loadLiveMetrics);
+    return () => {
+      window.removeEventListener("unicampus:attendance", loadLiveMetrics);
+    };
   }, [loadLiveMetrics]);
 
   const handleRefresh = async () => {
@@ -440,6 +455,77 @@ export default function AdminAnalyticsPage() {
                 <Bar dataKey="Faculty" fill="var(--success)" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
+          </div>
+        )}
+      </div>
+
+      {/* Attendance Alerts (<75%) */}
+      <div className="p-6 rounded-2xl bg-surface border border-line space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-fg flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-warning" />
+              <span>Attendance Alerts (&lt;75%)</span>
+            </h3>
+            <p className="text-xs text-fg-muted mt-0.5">
+              Courses and students falling below the 75% attendance threshold
+            </p>
+          </div>
+          <Badge variant={attendanceAlerts.length > 0 ? "danger" : "success"}>
+            {attendanceAlerts.length > 0
+              ? `${attendanceAlerts.length} Flagged`
+              : "All Clear"}
+          </Badge>
+        </div>
+
+        {attendanceAlerts.length === 0 ? (
+          <div className="py-8 px-4 text-center border border-dashed border-line rounded-xl bg-surface-2/40 space-y-1.5">
+            <CheckCircle2 className="w-5 h-5 text-success mx-auto" />
+            <p className="text-sm font-semibold text-fg">
+              No attendance deficits (&lt;75%)
+            </p>
+            <p className="text-xs text-fg-muted max-w-md mx-auto">
+              All logged courses and students are currently meeting the 75% attendance threshold.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {attendanceAlerts.map((alert) => (
+              <div
+                key={`${alert.courseCode}-${alert.section}`}
+                className="p-4 rounded-xl bg-surface-2/60 border border-line space-y-2 min-w-0"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono text-xs font-semibold text-brand shrink-0">
+                      {alert.courseCode}
+                    </span>
+                    <span className="text-xs text-fg-muted truncate">
+                      • {alert.section}
+                    </span>
+                  </div>
+                  <Badge
+                    variant={alert.averageAttendance < 75 ? "danger" : "warning"}
+                  >
+                    {alert.averageAttendance}% Avg
+                  </Badge>
+                </div>
+                <p className="text-xs font-semibold text-fg truncate">
+                  {alert.courseName}
+                </p>
+                <p className="text-xs text-fg-muted">
+                  {alert.lowAttendanceCount > 0
+                    ? `${alert.lowAttendanceCount} at-risk: ${alert.atRiskStudents
+                        .slice(0, 4)
+                        .join(", ")}${
+                        alert.atRiskStudents.length > 4
+                          ? ` +${alert.atRiskStudents.length - 4} more`
+                          : ""
+                      }`
+                    : "Course average below 75% threshold"}
+                </p>
+              </div>
+            ))}
           </div>
         )}
       </div>

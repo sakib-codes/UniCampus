@@ -24,14 +24,22 @@ export async function POST(req: NextRequest) {
     const appSecret = process.env.BKASH_APP_SECRET;
     const username = process.env.BKASH_USERNAME;
     const password = process.env.BKASH_PASSWORD;
+    const hasCreds = Boolean(appKey && appSecret && username && password);
+    const isSandboxAllowed =
+      process.env.NODE_ENV !== "production" ||
+      process.env.ALLOW_SANDBOX_PAYMENTS === "true";
 
-    if (
-      mode === "live_sandbox" &&
-      appKey &&
-      appSecret &&
-      username &&
-      password
-    ) {
+    if (mode === "live_sandbox") {
+      if (!hasCreds || !appKey || !appSecret || !username || !password) {
+        return NextResponse.json(
+          {
+            status: "Failed",
+            message: "bKash live credentials are not configured.",
+          },
+          { status: 503 }
+        );
+      }
+
       const tokenRes = await fetch(
         `${baseUrl}/tokenized/checkout/token/grant`,
         {
@@ -48,40 +56,58 @@ export async function POST(req: NextRequest) {
           }),
         }
       );
-      const tokenData = await tokenRes.json();
-      if (tokenRes.ok && tokenData.id_token) {
-        const execRes = await fetch(
-          `${baseUrl}/tokenized/checkout/execute`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-              Authorization: tokenData.id_token,
-              "X-APP-Key": appKey,
-            },
-            body: JSON.stringify({ paymentID }),
-          }
-        );
-        const execData = await execRes.json();
-        if (execRes.ok && execData.statusCode === "0000") {
-          return NextResponse.json({
-            status: "Completed",
-            trxID:
-              execData.trxID || `BK${Date.now().toString().slice(-8)}`,
-            paymentID,
-            paidAt: new Date().toISOString(),
-          });
-        }
+      const tokenData = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenData.id_token) {
         return NextResponse.json(
           {
             status: "Failed",
-            message:
-              execData.statusMessage || "Payment execution failed",
+            message: tokenData.statusMessage || "Failed to grant bKash token",
           },
-          { status: 400 }
+          { status: 502 }
         );
       }
+
+      const execRes = await fetch(
+        `${baseUrl}/tokenized/checkout/execute`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            Authorization: tokenData.id_token,
+            "X-APP-Key": appKey,
+          },
+          body: JSON.stringify({ paymentID }),
+        }
+      );
+      const execData = await execRes.json().catch(() => ({}));
+      if (execRes.ok && execData.statusCode === "0000") {
+        return NextResponse.json({
+          status: "Completed",
+          trxID:
+            execData.trxID || `BK${Date.now().toString().slice(-8)}`,
+          paymentID,
+          paidAt: new Date().toISOString(),
+        });
+      }
+      return NextResponse.json(
+        {
+          status: "Failed",
+          message:
+            execData.statusMessage || "Payment execution failed",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!isSandboxAllowed) {
+      return NextResponse.json(
+        {
+          status: "Failed",
+          message: "Sandbox bKash execution is disabled in production.",
+        },
+        { status: 403 }
+      );
     }
 
     // Interactive Demo validation: Test OTP 123456, Test PIN 12121

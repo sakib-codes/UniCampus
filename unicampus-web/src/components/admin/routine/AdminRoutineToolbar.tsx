@@ -50,6 +50,7 @@ export function AdminRoutineToolbar({
             <div className="inline-flex items-center bg-surface-2 p-1 rounded-xl border border-line text-xs relative min-w-max">
               {(
                 [
+                  { id: "all", label: "All Buildings" },
                   { id: "bldg-1", label: "Academic Building 1" },
                   { id: "bldg-2", label: "Academic Building 2" },
                   { id: "lab", label: "Lab Complex" },
@@ -61,7 +62,7 @@ export function AdminRoutineToolbar({
                     key={b.id}
                     type="button"
                     onClick={() => onBuildingChange(b.id)}
-                    className={`relative px-3 h-8 rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap z-10 inline-flex items-center justify-center focus:outline-none ${
+                    className={`relative px-3 min-h-[44px] rounded-lg font-semibold transition-colors cursor-pointer whitespace-nowrap z-10 inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       isActive ? "text-fg" : "text-fg-muted hover:text-fg"
                     }`}
                   >
@@ -91,7 +92,7 @@ export function AdminRoutineToolbar({
                     key={day}
                     type="button"
                     onClick={() => onDayChange(day)}
-                    className={`relative w-10 h-8 rounded-lg font-sans text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer z-10 focus:outline-none ${
+                    className={`relative min-w-[44px] min-h-[44px] px-2 rounded-lg font-sans text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                       isActive ? "text-fg" : "text-fg-muted hover:text-fg"
                     }`}
                   >

@@ -95,6 +95,7 @@ export interface BoardExamRecord {
   gpa: string;
   institution?: string;
   marksheet_filename?: string;
+  marksheet_url?: string;
 }
 
 export interface UndergradDossierRecord {
@@ -104,6 +105,7 @@ export interface UndergradDossierRecord {
   passing_year: string;
   cgpa: string;
   transcript_filename?: string;
+  transcript_url?: string;
 }
 
 export interface TeacherQualificationRecord {
@@ -120,7 +122,9 @@ export interface TeacherQualificationRecord {
   experience_years: string;
   specialization: string;
   cv_filename?: string;
+  cv_url?: string;
   certificate_filename?: string;
+  certificate_url?: string;
 }
 
 export interface AdmissionPaymentRecord {
@@ -191,6 +195,12 @@ export interface Profile {
   admission_payment?: AdmissionPaymentRecord | null;
   email_verified?: boolean;
   phone_verified?: boolean;
+  bio?: string | null;
+  availability_status?: string | null;
+  office_room?: string | null;
+  office_hours?: string | null;
+  social_links?: Record<string, unknown> | null;
+  payout_preferences?: Record<string, unknown> | null;
 }
 
 export interface UserRole {
@@ -319,21 +329,28 @@ export interface FeeLineItem {
 export interface SemesterInvoice {
   id: string;
   invoice_no: string;
+  student_profile_id?: string | null;
   student_id: string;
   student_name: string;
+  department_id?: string | null;
   department_name: string;
   semester_name: AcademicTermName;
   term_label: string;
+  invoice_type?: 'tuition' | 'monthly' | 'per_credit' | 'custom' | 'late_fine';
   billing_model?: BillingModel;
   billing_period?: string | null;
   enrolled_credits?: number | null;
   per_credit_rate?: number | null;
+  base_term_fee?: number | null;
   due_date: string;
   line_items: FeeLineItem[];
   total_amount: number;
   paid_amount: number;
   due_amount: number;
   status: PaymentStatus;
+  payment_id?: string | null;
+  transaction_id?: string | null;
+  receipt_number?: string | null;
   last_paid_at: string | null;
 }
 
@@ -368,7 +385,8 @@ export interface PaymentTransaction {
   student_id: string | null;
   user_id: string;
   department_name: string;
-  semester_name: AcademicTermName;
+  semester_name: AcademicTermName | null;
+  invoice_id?: string | null;
   billing_period?: string | null;
   enrolled_credits?: number | null;
   per_credit_rate?: number | null;

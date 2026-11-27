@@ -3,19 +3,23 @@
 import { Select } from "@/components/ui/Select";
 import { Button, Modal } from "@/components/ui";
 
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { RotateCcw, Sliders } from "lucide-react";
+import type { GradingScale } from "@/types/admin";
+import { getGradeScaleLegend } from "@/lib/gradingEngine";
 import type { GradeScale, SimCourse } from "./progressData";
 
 interface SimCourseRowProps {
   course: SimCourse;
   index: number;
+  gradeOptions: { value: string; label: string }[];
   onUpdateGrade: (index: number, grade: GradeScale) => void;
 }
 
 export const SimCourseRow = memo(function SimCourseRow({
   course,
   index,
+  gradeOptions,
   onUpdateGrade,
 }: SimCourseRowProps) {
   return (
@@ -37,17 +41,7 @@ export const SimCourseRow = memo(function SimCourseRow({
           ariaLabel={`Target grade for ${course.code}`}
           value={course.grade}
           onChange={(val) => onUpdateGrade(index, val as GradeScale)}
-          options={[
-            { value: "A+", label: "A+ (4.00)" },
-            { value: "A", label: "A (3.75)" },
-            { value: "A-", label: "A- (3.50)" },
-            { value: "B+", label: "B+ (3.25)" },
-            { value: "B", label: "B (3.00)" },
-            { value: "B-", label: "B- (2.75)" },
-            { value: "C+", label: "C+ (2.50)" },
-            { value: "C", label: "C (2.25)" },
-            { value: "F", label: "F (0.00)" },
-          ]}
+          options={gradeOptions}
           size="sm"
           variant="surface"
           menuAlign="right"
@@ -67,6 +61,10 @@ interface GpaSimulatorModalProps {
     cgpaDelta: string;
     isPositive: boolean;
   };
+  baseCredits?: number;
+  currentCgpa?: number;
+  termLabel?: string;
+  gradingScale?: GradingScale;
   onClose: () => void;
   onUpdateGrade: (index: number, grade: GradeScale) => void;
   onReset: () => void;
@@ -76,10 +74,24 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
   isOpen,
   simCourses,
   simulationResults,
+  baseCredits = 96,
+  currentCgpa = 3.78,
+  termLabel = "3rd Year · 6th Semester",
+  gradingScale = "cgpa_4",
   onClose,
   onUpdateGrade,
   onReset,
 }: GpaSimulatorModalProps) {
+  const isGpa5 = gradingScale === "gpa_5";
+  const gradeOptions = useMemo(
+    () =>
+      getGradeScaleLegend(gradingScale).map((band) => ({
+        value: band.letterGrade,
+        label: `${band.letterGrade} (${band.gpa.toFixed(2)})`,
+      })),
+    [gradingScale]
+  );
+
   return (
     <Modal
       open={isOpen}
@@ -87,7 +99,9 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
       size="lg"
       icon={<Sliders className="w-4 h-4" aria-hidden="true" />}
       title="Interactive GPA Scenario Simulator"
-      description="Adjust target grades for 3rd Year · 6th Semester courses to calculate projected SGPA and cumulative CGPA."
+      description={`Adjust target grades for ${termLabel} courses to calculate projected ${
+        isGpa5 ? "Term GPA" : "SGPA"
+      } and cumulative ${isGpa5 ? "GPA" : "CGPA"}.`}
       footer={
         <div className="w-full flex items-center justify-between gap-3">
           <Button
@@ -107,29 +121,37 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
             <div className="mb-4 p-3.5 rounded-2xl bg-surface-2 border border-line grid grid-cols-3 gap-3 text-center">
               <div>
                 <div className="text-xs font-sans text-fg-muted">
-                  Projected SGPA
+                  {isGpa5 ? "Projected Term GPA" : "Projected SGPA"}
                 </div>
                 <div className="text-xl font-sans font-bold text-brand mt-0.5 tabular-nums">
                   {simulationResults.projectedSGPA}
                 </div>
                 <div className="text-xs text-fg-muted mt-0.5 tabular-nums">
-                  {simulationResults.termCredits.toFixed(1)} Credits Term
+                  {isGpa5
+                    ? `${simCourses.length} Subjects`
+                    : `${simulationResults.termCredits.toFixed(1)} Credits Term`}
                 </div>
               </div>
 
               <div className="border-x border-line">
                 <div className="text-xs font-sans text-fg-muted">
-                  New Cumulative CGPA
+                  {isGpa5 ? "New Cumulative GPA" : "New Cumulative CGPA"}
                 </div>
                 <div className="text-xl font-sans font-bold text-fg mt-0.5 tabular-nums">
                   {simulationResults.simulatedCGPA}
                 </div>
-                <div className="text-xs text-fg-muted mt-0.5 tabular-nums">Base 96 + 15 = 111 Cr</div>
+                <div className="text-xs text-fg-muted mt-0.5 tabular-nums">
+                  {isGpa5
+                    ? `Base ${baseCredits} + ${simCourses.length} Subj`
+                    : `Base ${baseCredits} + ${simulationResults.termCredits} = ${
+                        baseCredits + simulationResults.termCredits
+                      } Cr`}
+                </div>
               </div>
 
               <div>
                 <div className="text-xs font-sans text-fg-muted">
-                  CGPA Trajectory
+                  {isGpa5 ? "GPA Trajectory" : "CGPA Trajectory"}
                 </div>
                 <div
                   className={`text-xl font-sans font-bold mt-0.5 tabular-nums ${
@@ -138,19 +160,28 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
                 >
                   {simulationResults.cgpaDelta}
                 </div>
-                <div className="text-xs text-fg-muted mt-0.5 tabular-nums">vs Current 3.78</div>
+                <div className="text-xs text-fg-muted mt-0.5 tabular-nums">
+                  vs Current {currentCgpa.toFixed(2)}
+                </div>
               </div>
             </div>
 
             <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-              {simCourses.map((course, idx) => (
-                <SimCourseRow
-                  key={course.code}
-                  course={course}
-                  index={idx}
-                  onUpdateGrade={onUpdateGrade}
-                />
-              ))}
+              {simCourses.length === 0 ? (
+                <div className="py-8 text-center text-xs text-fg-muted rounded-xl bg-surface-2 border border-line">
+                  No enrolled courses available for this term to simulate yet.
+                </div>
+              ) : (
+                simCourses.map((course, idx) => (
+                  <SimCourseRow
+                    key={`${course.code}-${idx}`}
+                    course={course}
+                    index={idx}
+                    gradeOptions={gradeOptions}
+                    onUpdateGrade={onUpdateGrade}
+                  />
+                ))
+              )}
             </div>
     </Modal>
   );

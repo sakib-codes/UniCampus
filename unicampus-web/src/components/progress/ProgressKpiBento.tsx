@@ -15,6 +15,13 @@ export interface ProgressKpiBentoProps {
   averagePercentage?: number;
   boardExamName?: string | null;
   termLabel?: string;
+  isDemoMode?: boolean;
+  activeCredits?: number;
+  activeCourseCount?: number;
+  passedCourseCount?: number;
+  latestTermSgpa?: number | null;
+  latestTermDelta?: number | null;
+  latestTermLabel?: string;
 }
 
 export const ProgressKpiBento = memo(function ProgressKpiBento({
@@ -27,12 +34,38 @@ export const ProgressKpiBento = memo(function ProgressKpiBento({
   averagePercentage = 86,
   boardExamName = null,
   termLabel = "Current Term",
+  isDemoMode = true,
+  activeCredits = 15,
+  activeCourseCount = 5,
+  passedCourseCount = 8,
+  latestTermSgpa = null,
+  latestTermDelta = null,
+  latestTermLabel,
 }: ProgressKpiBentoProps = {}) {
   const isGpa5 = gradingScale === "gpa_5";
   const maxGpa = getMaxGpaForScale(gradingScale);
   const safeTotal = Math.max(1, totalCredits);
-  const degreeCompletionPct = Math.round((completedCredits / safeTotal) * 100);
-  const degreeCompletionWidth = `${(Math.round((completedCredits / safeTotal) * 1000) / 10).toFixed(1)}%`;
+  const effectiveActiveCredits = isDemoMode ? 15 : activeCredits;
+  const remainingCredits = Math.max(
+    0,
+    totalCredits - completedCredits - effectiveActiveCredits
+  );
+  const degreeCompletionPct = Math.min(
+    100,
+    Math.round((completedCredits / safeTotal) * 100)
+  );
+  const degreeCompletionWidth = `${Math.min(
+    100,
+    Math.round((completedCredits / safeTotal) * 1000) / 10
+  ).toFixed(1)}%`;
+  const activeCreditsWidth = `${Math.min(
+    100,
+    Math.round((effectiveActiveCredits / safeTotal) * 1000) / 10
+  ).toFixed(1)}%`;
+  const remainingCreditsWidth = `${Math.min(
+    100,
+    Math.round((remainingCredits / safeTotal) * 1000) / 10
+  ).toFixed(1)}%`;
   const cgpaOffset = (
     301.59 *
     (1 - Math.min(maxGpa, Math.max(0, cgpa)) / maxGpa)
@@ -43,13 +76,30 @@ export const ProgressKpiBento = memo(function ProgressKpiBento({
     Math.round((subjectsEvaluated / safeTotalSubjects) * 100)
   );
 
-  const honorLabel = isGpa5
-    ? cgpa >= 5.0
-      ? "Golden A+"
-      : cgpa >= 4.0
+  const honorLabel =
+    !isDemoMode && subjectsEvaluated === 0
+      ? "Awaiting Grades"
+      : isGpa5
+      ? cgpa >= 5.0
+        ? "Golden A+"
+        : cgpa >= 4.0
         ? "Merit List"
-        : "Good Standing"
-    : "Dean's List";
+        : cgpa >= 1.0
+        ? "Good Standing"
+        : "Needs Review"
+      : cgpa >= 3.5
+      ? "Dean's List"
+      : cgpa >= 2.0
+      ? "Good Standing"
+      : "Probation Watch";
+
+  const forecastScore = isDemoMode
+    ? isGpa5
+      ? Math.min(5.0, cgpa || 4.85).toFixed(2)
+      : "3.85"
+    : latestTermSgpa != null
+    ? latestTermSgpa.toFixed(2)
+    : "—";
 
   return (
     <div className="w-full">
@@ -109,10 +159,20 @@ export const ProgressKpiBento = memo(function ProgressKpiBento({
 
             <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
               <span className="text-fg-muted">
-                {isGpa5 ? "Grading Standard" : "Cohort Standing"}
+                {isGpa5
+                  ? "Grading Standard"
+                  : isDemoMode
+                  ? "Cohort Standing"
+                  : "Evaluated Courses"}
               </span>
               <span className="text-brand font-semibold tabular-nums">
-                {isGpa5 ? "Pass ≥ 33% (D)" : "Rank #6 (Top 4.2%)"}
+                {isGpa5
+                  ? "Pass ≥ 33% (D)"
+                  : isDemoMode
+                  ? "Rank #6 (Top 4.2%)"
+                  : subjectsEvaluated > 0
+                  ? `${subjectsEvaluated} Graded`
+                  : "Not Graded Yet"}
               </span>
             </div>
           </div>
@@ -198,12 +258,16 @@ export const ProgressKpiBento = memo(function ProgressKpiBento({
                   />
                   <div
                     className="bg-success h-full"
-                    style={{ width: "10.4%" }}
-                    title="Active 15 Credits"
+                    style={{
+                      width: isDemoMode ? "10.4%" : activeCreditsWidth,
+                    }}
+                    title={`Active ${effectiveActiveCredits} Credits`}
                   />
                   <div
                     className="bg-line h-full rounded-r-full"
-                    style={{ width: "22.9%" }}
+                    style={{
+                      width: isDemoMode ? "22.9%" : remainingCreditsWidth,
+                    }}
                     title="Remaining Credits"
                   />
                 </div>
@@ -213,11 +277,10 @@ export const ProgressKpiBento = memo(function ProgressKpiBento({
                     <span className="w-2 h-2 rounded-full bg-brand" /> Done ({completedCredits})
                   </span>
                   <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full bg-success" /> Active (15)
+                    <span className="w-2 h-2 rounded-full bg-success" /> Active ({effectiveActiveCredits})
                   </span>
                   <span className="flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full bg-fg-subtle" /> Left (
-                    {Math.max(0, totalCredits - completedCredits - 15)})
+                    <span className="w-2 h-2 rounded-full bg-fg-subtle" /> Left ({remainingCredits})
                   </span>
                 </div>
               </div>
@@ -273,64 +336,108 @@ export const ProgressKpiBento = memo(function ProgressKpiBento({
             <div className="relative z-10 flex flex-col justify-between h-full">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-fg tracking-tight">
-                  Credit Distribution
+                  {isDemoMode ? "Credit Distribution" : "Course Completion Summary"}
                 </span>
                 <BookOpen className="w-4 h-4 text-fg-muted" />
               </div>
 
-              <div className="space-y-2.5 py-1">
-                <div>
-                  <div className="flex justify-between items-center text-xs mb-1">
-                    <span className="text-fg font-medium">Major Core</span>
-                    <span className="font-sans text-xs text-brand font-semibold tabular-nums">
-                      60 / 90{" "}
-                      <span className="text-fg-muted font-normal">
-                        ({Math.round((60 / 90) * 100)}%)
-                      </span>
+              {isDemoMode ? (
+                <>
+                  <div className="space-y-2.5 py-1">
+                    <div>
+                      <div className="flex justify-between items-center text-xs mb-1">
+                        <span className="text-fg font-medium">Major Core</span>
+                        <span className="font-sans text-xs text-brand font-semibold tabular-nums">
+                          60 / 90{" "}
+                          <span className="text-fg-muted font-normal">
+                            ({Math.round((60 / 90) * 100)}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
+                        <div className="bg-brand h-full rounded-full" style={{ width: "66.7%" }} />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between items-center text-xs mb-1">
+                        <span className="text-fg font-medium">General Electives</span>
+                        <span className="font-sans text-xs text-info font-semibold tabular-nums">
+                          20 / 30{" "}
+                          <span className="text-fg-muted font-normal">
+                            ({Math.round((20 / 30) * 100)}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
+                        <div className="bg-info h-full rounded-full" style={{ width: "66.7%" }} />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between items-center text-xs mb-1">
+                        <span className="text-fg font-medium">Math &amp; Science</span>
+                        <span className="font-sans text-xs text-success font-semibold tabular-nums">
+                          16 / 24{" "}
+                          <span className="text-fg-muted font-normal">
+                            ({Math.round((16 / 24) * 100)}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
+                        <div className="bg-success h-full rounded-full" style={{ width: "66.7%" }} />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
+                    <span className="text-fg-muted">Audit Requirement</span>
+                    <span className="text-success font-semibold tabular-nums">
+                      100% Core Prereqs Met
                     </span>
                   </div>
-                  <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
-                    <div className="bg-brand h-full rounded-full" style={{ width: "66.7%" }} />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center text-xs mb-1">
-                    <span className="text-fg font-medium">General Electives</span>
-                    <span className="font-sans text-xs text-info font-semibold tabular-nums">
-                      20 / 30{" "}
-                      <span className="text-fg-muted font-normal">
-                        ({Math.round((20 / 30) * 100)}%)
+                </>
+              ) : (
+                <>
+                  <div className="space-y-2.5 py-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-fg-muted">Published Courses</span>
+                      <span className="font-semibold text-fg tabular-nums">
+                        {subjectsEvaluated}
                       </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-fg-muted">Courses Passed</span>
+                      <span className="font-semibold text-success tabular-nums">
+                        {passedCourseCount}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-fg-muted">Active Credits</span>
+                      <span className="font-semibold text-brand tabular-nums">
+                        {effectiveActiveCredits.toFixed(1)} Cr
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
+                    <span className="text-fg-muted">Audit Status</span>
+                    <span
+                      className={`font-semibold tabular-nums ${
+                        subjectsEvaluated > 0 && passedCourseCount === subjectsEvaluated
+                          ? "text-success"
+                          : "text-fg-muted"
+                      }`}
+                    >
+                      {subjectsEvaluated === 0
+                        ? "Awaiting Grades"
+                        : passedCourseCount === subjectsEvaluated
+                        ? "All Graded Passed"
+                        : `${subjectsEvaluated - passedCourseCount} Retake(s)`}
                     </span>
                   </div>
-                  <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
-                    <div className="bg-info h-full rounded-full" style={{ width: "66.7%" }} />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex justify-between items-center text-xs mb-1">
-                    <span className="text-fg font-medium">Math &amp; Science</span>
-                    <span className="font-sans text-xs text-success font-semibold tabular-nums">
-                      16 / 24{" "}
-                      <span className="text-fg-muted font-normal">
-                        ({Math.round((16 / 24) * 100)}%)
-                      </span>
-                    </span>
-                  </div>
-                  <div className="w-full bg-surface-2 h-1.5 rounded-full overflow-hidden border border-line">
-                    <div className="bg-success h-full rounded-full" style={{ width: "66.7%" }} />
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
-                <span className="text-fg-muted">Audit Requirement</span>
-                <span className="text-success font-semibold tabular-nums">
-                  100% Core Prereqs Met
-                </span>
-              </div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -340,43 +447,69 @@ export const ProgressKpiBento = memo(function ProgressKpiBento({
           <div className="relative z-10 flex flex-col justify-between h-full">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-fg tracking-tight">
-                {isGpa5 ? "Term GPA Projection" : "SGPA Forecast"}
+                {isDemoMode
+                  ? isGpa5
+                    ? "Term GPA Projection"
+                    : "SGPA Forecast"
+                  : isGpa5
+                  ? "Latest Term GPA"
+                  : "Latest Term SGPA"}
               </span>
               <span className="font-sans text-xs bg-brand-soft text-brand border border-brand/20 px-2 py-0.5 rounded font-semibold tabular-nums">
-                {isGpa5 ? termLabel : "Est. Term 6"}
+                {isDemoMode
+                  ? isGpa5
+                    ? termLabel
+                    : "Est. Term 6"
+                  : latestTermLabel || termLabel}
               </span>
             </div>
 
             <div className="py-2">
               <div className="flex items-baseline gap-2">
                 <span className="font-sans text-3xl font-semibold text-fg leading-none tabular-nums">
-                  {isGpa5 ? Math.min(5.0, cgpa || 4.85).toFixed(2) : "3.85"}
+                  {forecastScore}
                 </span>
                 <span className="font-sans text-xs text-fg-muted tabular-nums">
-                  / {maxGpa.toFixed(2)} est.
+                  / {maxGpa.toFixed(2)} {isDemoMode ? "est." : ""}
                 </span>
               </div>
 
               <div className="mt-2.5 flex items-center gap-1.5">
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-success-light border border-success/25 text-success font-sans text-xs font-semibold tabular-nums">
                   <TrendingUp className="w-3 h-3" />
-                  {isGpa5 ? "Consistent A/A+ Trend" : "+0.07 vs 5th Semester"}
+                  {isDemoMode
+                    ? isGpa5
+                      ? "Consistent A/A+ Trend"
+                      : "+0.07 vs 5th Semester"
+                    : latestTermDelta != null
+                    ? `${latestTermDelta >= 0 ? "+" : ""}${latestTermDelta.toFixed(2)} vs prior term`
+                    : latestTermSgpa != null
+                    ? "Published Term Result"
+                    : "Awaiting Published Term"}
                 </span>
               </div>
 
               <p className="text-xs text-fg-muted mt-2 font-sans tabular-nums">
-                {isGpa5
-                  ? `${totalSubjects} active subjects · Board Standard`
-                  : "5 active courses · 15.0 credits"}
+                {isDemoMode
+                  ? isGpa5
+                    ? `${totalSubjects} active subjects · Board Standard`
+                    : "5 active courses · 15.0 credits"
+                  : isGpa5
+                  ? `${totalSubjects} published subjects · Board Standard`
+                  : `${activeCourseCount} courses · ${effectiveActiveCredits.toFixed(1)} credits`}
               </p>
             </div>
 
             <div className="pt-2.5 border-t border-line flex items-center justify-between text-xs font-sans">
               <span className="text-fg-muted">
-                {isGpa5 ? "Exam Benchmark" : "Midterm Benchmark"}
+                {isGpa5 ? "Exam Benchmark" : isDemoMode ? "Midterm Benchmark" : "Term Standing"}
               </span>
               <span className="text-brand font-semibold">
-                All A/A+ range
+                {isDemoMode
+                  ? "All A/A+ range"
+                  : subjectsEvaluated > 0
+                  ? "Published Results"
+                  : "Not Graded Yet"}
               </span>
             </div>
           </div>

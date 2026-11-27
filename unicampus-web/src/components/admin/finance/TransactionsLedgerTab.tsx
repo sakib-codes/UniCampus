@@ -90,7 +90,9 @@ export const TransactionRow = React.memo(function TransactionRow({
 
       <td className="px-4 py-3">
         <div className="text-xs font-medium text-fg-muted">{t.department_name}</div>
-        <div className="text-xs text-brand font-medium">{t.semester_name}</div>
+        <div className="text-xs text-brand font-medium">
+          {t.semester_name || t.billing_period || "Faculty Payroll"}
+        </div>
       </td>
 
       <td className="px-4 py-3 font-semibold tabular-nums text-xs text-fg">
@@ -190,7 +192,7 @@ export const TransactionCard = React.memo(function TransactionCard({
             ) : (
               "Faculty Member"
             )}{" "}
-            • {t.department_name} ({t.semester_name})
+            • {t.department_name} ({t.semester_name || t.billing_period || "Faculty Payroll"})
           </div>
         </div>
 
@@ -301,8 +303,10 @@ export function OfficialReceiptModal({
             <span className="font-semibold text-fg">{receipt.department_name}</span>
           </div>
           <div className="flex justify-between py-1.5 border-b border-line gap-2">
-            <span className="text-fg-muted">Semester:</span>
-            <span className="font-semibold text-brand">{receipt.semester_name}</span>
+            <span className="text-fg-muted">Semester / Period:</span>
+            <span className="font-semibold text-brand">
+              {receipt.semester_name || receipt.billing_period || "Faculty Payroll"}
+            </span>
           </div>
           <div className="flex justify-between py-1.5 border-b border-line gap-2">
             <span className="text-fg-muted">Payment Gateway / Method:</span>

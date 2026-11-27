@@ -17,6 +17,7 @@ import { executeThemeTransition } from "@/lib/themeTransition";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
   hydrateAdminSettingsFromSupabase,
+  isMaintenanceLockdownActive,
   readAdminSettings,
 } from "@/lib/adminSettings";
 
@@ -309,7 +310,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         )}
       </Collapse>
-      {adminSettings.maintenanceMode && role !== "admin" && !isSplash && (
+      {adminSettings.maintenanceMode && isMaintenanceLockdownActive(role) && !isSplash && (
         <div className="bg-danger text-on-brand px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 shadow-md z-50 sticky top-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-2 h-2 rounded-full bg-on-brand animate-pulse shrink-0" />

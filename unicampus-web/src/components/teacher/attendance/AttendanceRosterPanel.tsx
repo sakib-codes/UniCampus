@@ -22,6 +22,7 @@ export interface AttendanceRosterPanelProps {
   pageSize: number;
   filteredRosterLength: number;
   onPageChange: (page: number) => void;
+  room?: string;
 }
 
 export const AttendanceRosterPanel = memo(function AttendanceRosterPanel({
@@ -41,6 +42,7 @@ export const AttendanceRosterPanel = memo(function AttendanceRosterPanel({
   pageSize,
   filteredRosterLength,
   onPageChange,
+  room,
 }: AttendanceRosterPanelProps) {
   return (
     <div className="bg-surface rounded-2xl p-5 border border-line shadow-xs flex flex-col h-full">
@@ -56,7 +58,7 @@ export const AttendanceRosterPanel = memo(function AttendanceRosterPanel({
             </span>
           </div>
           <p className="text-xs text-fg-muted mt-0.5 font-normal">
-            Live attendance stream active • Room 402
+            Live attendance stream active • {room || "Room 402"}
           </p>
         </div>
 

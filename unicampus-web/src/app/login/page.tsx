@@ -185,6 +185,7 @@ export default function LoginPage() {
           result.profile.account_status ||
           (result.profile.is_approved ? "active" : "pending");
         if (status === "rejected") {
+          void supabaseSyncBridge.signOut();
           setIsLoading(false);
           setAuthError(
             `Your registration was not approved: "${result.profile.rejection_reason || "Please review admin feedback"}". Use Register → Check Status to correct and re-apply.`
@@ -192,6 +193,7 @@ export default function LoginPage() {
           return;
         }
         if (status === "pending" || !result.profile.is_approved) {
+          void supabaseSyncBridge.signOut();
           setIsLoading(false);
           setAuthError(
             "Your institutional account is still pending verification by Academic Administration."
@@ -199,6 +201,7 @@ export default function LoginPage() {
           return;
         }
         if (status === "suspended") {
+          void supabaseSyncBridge.signOut();
           setIsLoading(false);
           setAuthError("This account is currently suspended. Contact the Registrar office.");
           return;

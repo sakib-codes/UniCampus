@@ -1,7 +1,7 @@
 "use client";
 
 import { memo } from "react";
-import { Printer, School } from "lucide-react";
+import { AlertCircle, Printer, School } from "lucide-react";
 import { Button, Modal } from "@/components/ui";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import type { GradingScale } from "@/types/admin";
@@ -20,6 +20,9 @@ interface TranscriptPreviewModalProps {
   transcriptSemester: string;
   transcriptCourses: CourseRecord[];
   activeTranscriptMilestone?: SemesterMilestone;
+  milestones?: SemesterMilestone[];
+  isHoldRestricted?: boolean;
+  holdReason?: string | null;
   studentName?: string;
   studentId?: string;
   programName?: string;
@@ -39,6 +42,9 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
   transcriptSemester,
   transcriptCourses,
   activeTranscriptMilestone,
+  milestones,
+  isHoldRestricted = false,
+  holdReason = null,
   studentName = "Sakib Ahmed",
   studentId = "211-15-4424",
   programName = "B.Sc. in CSE",
@@ -56,6 +62,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
 
   const isGpa5 = gradingScale === "gpa_5";
   const gradeLegend = getGradeScaleLegend(gradingScale);
+  const effectiveMilestones = milestones ?? semesterMilestones;
 
   return (
     <Modal
@@ -80,9 +87,15 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
         <div className="w-full flex items-center justify-between text-xs font-sans gap-3 flex-wrap">
           <div>
             <span className="text-fg-muted">Status: </span>
-            <span className="text-success font-semibold">
-              Official Digital Copy Verified · {branding.shortName}
-            </span>
+            {isHoldRestricted ? (
+              <span className="text-danger font-semibold">
+                Official Issuance Blocked — Active Hold
+              </span>
+            ) : (
+              <span className="text-success font-semibold">
+                Official Digital Copy Verified · {branding.shortName}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3">
             <span className="text-fg-muted font-medium hidden sm:inline">
@@ -93,6 +106,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
             <Button
               variant="primary"
               size="sm"
+              disabled={isHoldRestricted}
               leftIcon={<Printer className="w-3.5 h-3.5" />}
               onClick={onPrint}
             >
@@ -102,6 +116,20 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
         </div>
       }
     >
+            {isHoldRestricted && (
+              <div className="mb-4 p-3.5 rounded-xl bg-danger-light border border-danger/30 text-xs text-danger flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold">
+                    Official Transcript Issuance Blocked
+                  </div>
+                  <p className="text-fg mt-0.5">
+                    {holdReason ||
+                      "An active academic or financial hold prevents printing or exporting official academic transcripts."}
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="my-4 p-4 rounded-2xl bg-surface-2 border border-line grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-sans">
               <div>
@@ -147,7 +175,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                 >
                   All {termLabel}s (Cumulative)
                 </button>
-                {semesterMilestones.map((m) => (
+                {effectiveMilestones.map((m) => (
                   <button
                     key={m.id}
                     type="button"
@@ -190,37 +218,52 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line font-sans tabular-nums">
-                  {transcriptCourses.map((c) => (
-                    <tr
-                      key={c.code + c.semester}
-                      className="hover:bg-surface-2/70 transition-colors"
-                    >
-                      <td className="py-2.5 px-3 font-mono font-semibold text-brand">
-                        {c.code}
-                      </td>
-                      <td className="py-2.5 px-3 font-medium text-fg">{c.name}</td>
-                      {!isGpa5 && (
-                        <td className="py-2.5 px-3 text-right font-semibold text-fg">
-                          {c.credits.toFixed(1)}
-                        </td>
-                      )}
-                      <td className="py-2.5 px-3 text-center font-semibold">
-                        {c.grade === "A+" ? (
-                          <span className="text-success">{c.grade}</span>
-                        ) : c.grade.startsWith("A") ? (
-                          <span className="text-brand">{c.grade}</span>
-                        ) : (
-                          <span className="text-warning">{c.grade}</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-fg">
-                        {c.gradePoint.toFixed(2)}
-                      </td>
-                      <td className="py-2.5 px-3 text-center text-xs text-fg-muted">
-                        {c.semester.replace("sem-", `${termLabel} `)}
+                  {transcriptCourses.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={isGpa5 ? 5 : 6}
+                        className="py-8 text-center text-fg-muted"
+                      >
+                        No published course grades available for this selection yet.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    transcriptCourses.map((c, idx) => (
+                      <tr
+                        key={`${c.code}-${c.semester}-${c.examTermName || idx}`}
+                        className="hover:bg-surface-2/70 transition-colors"
+                      >
+                        <td className="py-2.5 px-3 font-mono font-semibold text-brand">
+                          {c.code}
+                        </td>
+                        <td className="py-2.5 px-3 font-medium text-fg">{c.name}</td>
+                        {!isGpa5 && (
+                          <td className="py-2.5 px-3 text-right font-semibold text-fg">
+                            {c.credits.toFixed(1)}
+                          </td>
+                        )}
+                        <td className="py-2.5 px-3 text-center font-semibold">
+                          {c.grade === "A+" ? (
+                            <span className="text-success">{c.grade}</span>
+                          ) : c.grade.startsWith("A") ? (
+                            <span className="text-brand">{c.grade}</span>
+                          ) : c.grade === "F" ? (
+                            <span className="text-danger">{c.grade}</span>
+                          ) : c.grade === "Not Graded" ? (
+                            <span className="text-fg-muted">{c.grade}</span>
+                          ) : (
+                            <span className="text-warning">{c.grade}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-semibold text-fg">
+                          {c.grade === "Not Graded" ? "—" : c.gradePoint.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center text-xs text-fg-muted">
+                          {c.semester.replace("sem-", `${termLabel} `)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

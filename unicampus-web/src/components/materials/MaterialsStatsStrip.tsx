@@ -2,7 +2,28 @@
 
 import { Folder, CloudDownload, BookOpen } from "lucide-react";
 
-export function MaterialsStatsStrip() {
+export interface MaterialsStatsStripProps {
+  totalFiles: number;
+  courseCount: number;
+  semesterLabel: string;
+  totalDownloads: number;
+  totalSizeLabel: string;
+  recentUploadsCount: number;
+  latestUploader?: string | null;
+  latestTimeLabel?: string | null;
+  isDemoMode?: boolean;
+}
+
+export function MaterialsStatsStrip({
+  totalFiles,
+  courseCount,
+  semesterLabel,
+  totalDownloads,
+  totalSizeLabel,
+  recentUploadsCount,
+  latestUploader,
+  latestTimeLabel,
+}: MaterialsStatsStripProps) {
   return (
     <div className="w-full">
       <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -14,14 +35,15 @@ export function MaterialsStatsStrip() {
             </span>
             <div className="flex items-baseline gap-2">
               <span className="text-[30px] font-bold text-fg leading-none tabular-nums">
-                48
+                {totalFiles}
               </span>
               <span className="text-xs font-sans text-brand font-medium">
-                Verified assets
+                {totalFiles === 1 ? "Verified asset" : "Verified assets"}
               </span>
             </div>
-            <span className="text-xs text-fg-muted font-sans tabular-nums">
-              Across 5 enrolled 6th Semester courses
+            <span className="text-xs text-fg-muted font-sans tabular-nums truncate">
+              Across {courseCount} {courseCount === 1 ? "course" : "courses"}
+              {semesterLabel ? ` • ${semesterLabel}` : ""}
             </span>
           </div>
           <div className="w-12 h-12 rounded-xl bg-brand-soft border border-brand/20 flex items-center justify-center text-brand shrink-0">
@@ -29,22 +51,22 @@ export function MaterialsStatsStrip() {
           </div>
         </div>
 
-        {/* Card 2: Offline Sync & Downloads */}
+        {/* Card 2: Repository Downloads & Bundle Size */}
         <div className="p-5 rounded-2xl bg-surface border border-line flex items-center justify-between transition-colors duration-150 hover:border-info/40">
           <div className="flex flex-col gap-1 min-w-0">
             <span className="text-xs font-medium text-fg-muted font-sans">
-              Downloads this week
+              Repository Downloads
             </span>
             <div className="flex items-baseline gap-2">
               <span className="text-[30px] font-bold text-info leading-none tabular-nums">
-                12
+                {totalDownloads}
               </span>
               <span className="text-xs font-sans text-fg-muted">
-                files cached
+                {totalDownloads === 1 ? "download logged" : "downloads logged"}
               </span>
             </div>
-            <span className="text-xs text-fg-muted font-sans tabular-nums">
-              142.8 MB offline bundle synced
+            <span className="text-xs text-fg-muted font-sans tabular-nums truncate">
+              {totalSizeLabel} total indexed volume
             </span>
           </div>
           <div className="w-12 h-12 rounded-xl bg-info-light border border-info/20 flex items-center justify-center text-info shrink-0">
@@ -60,14 +82,16 @@ export function MaterialsStatsStrip() {
             </span>
             <div className="flex items-baseline gap-2">
               <span className="text-[30px] font-bold text-success leading-none tabular-nums">
-                3 new
+                {recentUploadsCount} new
               </span>
               <span className="text-xs font-sans text-success font-medium">
-                today
+                last 7 days
               </span>
             </div>
-            <span className="text-xs text-fg-muted font-sans tabular-nums">
-              Latest by Dr. Asif Rahman • 2h ago
+            <span className="text-xs text-fg-muted font-sans tabular-nums truncate">
+              {latestUploader
+                ? `Latest by ${latestUploader}${latestTimeLabel ? ` • ${latestTimeLabel}` : ""}`
+                : "No recent uploads"}
             </span>
           </div>
           <div className="w-12 h-12 rounded-xl bg-success-light border border-success/20 flex items-center justify-center text-success shrink-0">

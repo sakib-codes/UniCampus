@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { BookOpen, Calendar, ChevronDown } from "lucide-react";
+import { Award, BookOpen, Calendar, ChevronDown } from "lucide-react";
+import type { GradingScale } from "@/types/admin";
 import { COURSE_OPTIONS, SEMESTER_OPTIONS } from "./gradesData";
 
 export interface GradesOverviewRowProps {
@@ -12,6 +13,10 @@ export interface GradesOverviewRowProps {
   enrolledCount: number;
   courseOptions?: readonly string[];
   semesterOptions?: readonly string[];
+  examTermOptions?: { value: string; label: string }[];
+  selectedExamTermId?: string;
+  onSelectExamTerm?: (id: string) => void;
+  gradingScale?: GradingScale;
 }
 
 export function GradesOverviewRow({
@@ -22,9 +27,18 @@ export function GradesOverviewRow({
   enrolledCount,
   courseOptions = COURSE_OPTIONS,
   semesterOptions = SEMESTER_OPTIONS,
+  examTermOptions = [],
+  selectedExamTermId = "",
+  onSelectExamTerm,
+  gradingScale = "cgpa_4",
 }: GradesOverviewRowProps) {
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
   const [semesterDropdownOpen, setSemesterDropdownOpen] = useState(false);
+  const [examTermDropdownOpen, setExamTermDropdownOpen] = useState(false);
+  const activeExamTermLabel =
+    examTermOptions.find((t) => t.value === selectedExamTermId)?.label ||
+    examTermOptions[0]?.label ||
+    "Exam Term";
 
   return (
     <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
@@ -55,6 +69,7 @@ export function GradesOverviewRow({
                 onClick={() => {
                   setCourseDropdownOpen((prev) => !prev);
                   setSemesterDropdownOpen(false);
+                  setExamTermDropdownOpen(false);
                 }}
                 aria-expanded={courseDropdownOpen}
                 className="flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
@@ -93,6 +108,7 @@ export function GradesOverviewRow({
                 onClick={() => {
                   setSemesterDropdownOpen((prev) => !prev);
                   setCourseDropdownOpen(false);
+                  setExamTermDropdownOpen(false);
                 }}
                 aria-expanded={semesterDropdownOpen}
                 className="flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
@@ -123,6 +139,47 @@ export function GradesOverviewRow({
                 </div>
               )}
             </div>
+
+            {/* Exam Term Selector Dropdown */}
+            {examTermOptions.length > 0 && onSelectExamTerm && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExamTermDropdownOpen((prev) => !prev);
+                    setCourseDropdownOpen(false);
+                    setSemesterDropdownOpen(false);
+                  }}
+                  aria-expanded={examTermDropdownOpen}
+                  className="flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  <Award className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
+                  <span>{activeExamTermLabel}</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-fg-muted ml-1" aria-hidden="true" />
+                </button>
+                {examTermDropdownOpen && (
+                  <div className="absolute left-0 mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface-2 border border-line shadow-lg z-30 p-1.5">
+                    {examTermOptions.map((term) => (
+                      <button
+                        key={term.value}
+                        type="button"
+                        onClick={() => {
+                          onSelectExamTerm(term.value);
+                          setExamTermDropdownOpen(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                          selectedExamTermId === term.value
+                            ? "bg-brand-soft text-brand font-semibold"
+                            : "text-fg-muted hover:bg-surface hover:text-fg"
+                        }`}
+                      >
+                        {term.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -133,9 +190,67 @@ export function GradesOverviewRow({
               Grading Policy &amp; Weights
             </span>
             <span className="font-sans text-xs font-semibold text-brand tabular-nums">
-              100% Normalized Basis
+              {gradingScale === "gpa_5"
+                ? "BD Board 5.00 · 33% Separate Pass"
+                : "100% Normalized Basis"}
             </span>
           </div>
+          {gradingScale === "gpa_5" ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-2.5 rounded-2xl bg-surface-2 border border-line flex flex-col justify-between">
+                <span className="font-sans text-xs font-medium text-fg-muted">
+                  Class Test
+                </span>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="font-semibold text-base text-fg tabular-nums">
+                    10%
+                  </span>
+                  <span className="font-sans text-xs text-fg-muted tabular-nums">
+                    Max 10
+                  </span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-2xl bg-surface-2 border border-line flex flex-col justify-between">
+                <span className="font-sans text-xs font-medium text-fg-muted">
+                  MCQ
+                </span>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="font-semibold text-base text-fg tabular-nums">
+                    30%
+                  </span>
+                  <span className="font-sans text-xs text-fg-muted tabular-nums">
+                    Pass ≥ 9 / 30
+                  </span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-2xl bg-brand-soft border border-brand/35 flex flex-col justify-between">
+                <span className="font-sans text-xs font-semibold text-brand">
+                  CQ / Written
+                </span>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="font-semibold text-base text-brand tabular-nums">
+                    50%
+                  </span>
+                  <span className="font-sans text-xs text-brand/80 tabular-nums">
+                    Pass ≥ 16 / 50
+                  </span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-2xl bg-surface-2 border border-line flex flex-col justify-between">
+                <span className="font-sans text-xs font-medium text-fg-muted">
+                  Practical
+                </span>
+                <div className="flex items-baseline justify-between mt-1">
+                  <span className="font-semibold text-base text-fg tabular-nums">
+                    10%
+                  </span>
+                  <span className="font-sans text-xs text-fg-muted tabular-nums">
+                    Pass ≥ 3 / 10
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
             {/* Attendance */}
             <div className="p-2.5 rounded-2xl bg-surface-2 border border-line flex flex-col justify-between">
@@ -212,6 +327,7 @@ export function GradesOverviewRow({
               </div>
             </div>
           </div>
+          )}
         </div>
       </div>
 

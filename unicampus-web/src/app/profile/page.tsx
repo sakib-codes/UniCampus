@@ -33,16 +33,26 @@ function LinkedinIcon({ className = "w-3.5 h-3.5" }: { className?: string }) {
   );
 }
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { Toast } from "@/components/ui/Toast";
+import { Toast, type ToastTone } from "@/components/ui/Toast";
 import { AcademicIdCard } from "@/components/common/AcademicIdCard";
 import { ExamAdmitCardModal } from "@/components/common/ExamAdmitCardModal";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  readAdminSettings,
+} from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
+import {
+  advisingService,
+  calculateSubmissionCredits,
+} from "@/lib/services/advisingService";
+import { resolveStorageAccessUrl } from "@/lib/supabase/client";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { 
   StudentEditProfileModal, 
@@ -58,18 +68,71 @@ const DEFAULT_PROFILE_DATA: StudentProfileData = {
   phone: "",
   emergencyPhone: "",
   presentAddress: "",
-  bloodGroup: "B+",
+  bloodGroup: "",
   githubUrl: "",
   linkedinUrl: "",
   websiteUrl: "",
   skills: [],
 };
 
+function extractStudentSocialLinks(raw?: Record<string, unknown> | null): {
+  githubUrl: string;
+  linkedinUrl: string;
+  websiteUrl: string;
+  skills: string[];
+} {
+  if (!raw || typeof raw !== "object") {
+    return { githubUrl: "", linkedinUrl: "", websiteUrl: "", skills: [] };
+  }
+  return {
+    githubUrl: typeof raw.githubUrl === "string" ? raw.githubUrl : "",
+    linkedinUrl: typeof raw.linkedinUrl === "string" ? raw.linkedinUrl : "",
+    websiteUrl: typeof raw.websiteUrl === "string" ? raw.websiteUrl : "",
+    skills: Array.isArray(raw.skills)
+      ? raw.skills.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+      : [],
+  };
+}
+
 export default function ProfilePage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const branding = useInstitutionBranding();
   const isTeacher = currentUser?.role === "teacher";
   const isAdmin = currentUser?.role === "admin";
-  const departments = useMemo(() => adminService.getDepartments(), []);
+  const [syncTick, setSyncTick] = useState(0);
+  const [maintenanceLocked, setMaintenanceLocked] = useState(
+    () => readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
+  );
+
+  useEffect(() => {
+    const bump = () => setSyncTick((v) => v + 1);
+    const syncMaintenance = () => {
+      setMaintenanceLocked(
+        readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
+      );
+    };
+    syncMaintenance();
+    void Promise.all([
+      adminService.hydrateFromSupabase(),
+      advisingService.hydrateFromSupabase(),
+    ]).then(() => bump());
+
+    window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener("unicampus:advising-updated", bump);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
+    window.addEventListener("storage", syncMaintenance);
+    return () => {
+      window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener("unicampus:advising-updated", bump);
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
+      window.removeEventListener("storage", syncMaintenance);
+    };
+  }, [currentUser?.role]);
+
+  const departments = useMemo(() => {
+    void syncTick;
+    return adminService.getDepartments();
+  }, [syncTick]);
   const studentIdentity = useMemo(
     () => resolveStudentIdentity(currentUser, isDemoMode, departments),
     [currentUser, isDemoMode, departments]
@@ -78,31 +141,73 @@ export default function ProfilePage() {
     () => resolveFacultyIdentity(currentUser, isDemoMode, departments),
     [currentUser, isDemoMode, departments]
   );
+  const enrolledCredits = useMemo(() => {
+    void syncTick;
+    const sub = advisingService.getStudentSubmission(studentIdentity.studentId);
+    if (sub && sub.status === "approved" && sub.items.length > 0) {
+      return calculateSubmissionCredits(sub.items);
+    }
+    const subjects = adminService.getSubjects(studentIdentity.departmentId || undefined);
+    if (subjects.length > 0) {
+      return subjects.reduce((sum, s) => sum + (s.credit || 3), 0);
+    }
+    return null;
+  }, [studentIdentity.departmentId, studentIdentity.studentId, syncTick]);
 
-  const [profileData, setProfileData] = useState<StudentProfileData>(() =>
-    isDemoMode
-      ? {
-          fullName: studentIdentity.name,
-          avatarUrl: null,
-          bio: "Junior Computer Science & Engineering undergraduate focusing on distributed systems and competitive programming. Active member of UniCampus Robotics Club and ACM-ICPC problem solver.",
-          phone: studentIdentity.phone,
-          emergencyPhone: studentIdentity.emergencyPhone,
-          presentAddress: "Bashundhara R/A, Block C, Dhaka",
-          bloodGroup: "B+",
-          githubUrl: "https://github.com/sakib360",
-          linkedinUrl: "https://linkedin.com/in/sakib-ahmed",
-          websiteUrl: "https://sakib.dev",
-          skills: [
-            "Data Structures",
-            "Algorithms",
-            "TypeScript",
-            "Next.js",
-            "Distributed Systems",
-            "Docker",
-          ],
-        }
-      : DEFAULT_PROFILE_DATA
-  );
+  const seededProfileData = useMemo<StudentProfileData>(() => {
+    if (isDemoMode) {
+      return {
+        fullName: studentIdentity.name,
+        avatarUrl: currentUser?.avatar_url || null,
+        bio:
+          currentUser?.bio ||
+          "Junior Computer Science & Engineering undergraduate focusing on distributed systems and competitive programming. Active member of UniCampus Robotics Club and ACM-ICPC problem solver.",
+        phone: currentUser?.phone || studentIdentity.phone,
+        emergencyPhone:
+          currentUser?.emergency_phone || studentIdentity.emergencyPhone,
+        presentAddress:
+          currentUser?.present_address || "Bashundhara R/A, Block C, Dhaka",
+        bloodGroup: currentUser?.blood_group || "B+",
+        githubUrl: "https://github.com/sakib360",
+        linkedinUrl: "https://linkedin.com/in/sakib-ahmed",
+        websiteUrl: "https://sakib.dev",
+        skills: [
+          "Data Structures",
+          "Algorithms",
+          "TypeScript",
+          "Next.js",
+          "Distributed Systems",
+          "Docker",
+        ],
+      };
+    }
+
+    const social = extractStudentSocialLinks(currentUser?.social_links);
+    return {
+      ...DEFAULT_PROFILE_DATA,
+      fullName: currentUser?.full_name || studentIdentity.name,
+      avatarUrl: currentUser?.avatar_url || null,
+      bio: currentUser?.bio || "",
+      phone: currentUser?.phone || "",
+      emergencyPhone:
+        currentUser?.emergency_phone || currentUser?.father_phone || "",
+      presentAddress: currentUser?.present_address || "",
+      bloodGroup: currentUser?.blood_group || "",
+      githubUrl: social.githubUrl,
+      linkedinUrl: social.linkedinUrl,
+      websiteUrl: social.websiteUrl,
+      skills: social.skills,
+    };
+  }, [
+    currentUser,
+    isDemoMode,
+    studentIdentity.emergencyPhone,
+    studentIdentity.name,
+    studentIdentity.phone,
+  ]);
+
+  const [profileData, setProfileData] = useState<StudentProfileData>(seededProfileData);
+  const [resolvedAvatarUrl, setResolvedAvatarUrl] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [idCardOpen, setIdCardOpen] = useState(false);
   const [admitCardOpen, setAdmitCardOpen] = useState(false);
@@ -118,9 +223,14 @@ export default function ProfilePage() {
     }
   }, []);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone: ToastTone;
+  }>({
     open: false,
     message: "",
+    tone: "success",
   });
 
   const storageKey = useMemo(
@@ -128,22 +238,46 @@ export default function ProfilePage() {
     [currentUser?.id]
   );
 
-  // Hydrate custom student profile from localStorage on client mount
+  // Hydrate student profile from currentUser baseline + localStorage overrides
   useEffect(() => {
+    let parsed: Partial<StudentProfileData> | null = null;
     try {
       const stored =
         localStorage.getItem(storageKey) ||
         (isDemoMode ? localStorage.getItem(STORAGE_KEY_PREFIX) : null);
       if (stored) {
-        const parsed = JSON.parse(stored);
-        queueMicrotask(() => {
-          setProfileData((prev) => ({ ...prev, ...parsed }));
-        });
+        parsed = JSON.parse(stored) as Partial<StudentProfileData>;
       }
     } catch {
-      // Fallback to default canonical data
+      // Fallback to seeded data
     }
-  }, [storageKey, isDemoMode]);
+    queueMicrotask(() => {
+      setProfileData(parsed ? { ...seededProfileData, ...parsed } : seededProfileData);
+    });
+  }, [storageKey, isDemoMode, seededProfileData]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const rawUrl = profileData.avatarUrl;
+    if (!rawUrl) {
+      queueMicrotask(() => {
+        if (!cancelled) setResolvedAvatarUrl(null);
+      });
+      return;
+    }
+    if (rawUrl.startsWith("data:") || rawUrl.startsWith("blob:")) {
+      queueMicrotask(() => {
+        if (!cancelled) setResolvedAvatarUrl(rawUrl);
+      });
+      return;
+    }
+    void resolveStorageAccessUrl(rawUrl).then((url) => {
+      if (!cancelled) setResolvedAvatarUrl(url || rawUrl);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [profileData.avatarUrl]);
 
   const handleCopy = (key: string, value: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -155,10 +289,31 @@ export default function ProfilePage() {
     }, 1800);
   };
 
+  const openEditProfileModal = () => {
+    if (maintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "warning",
+        message: "Maintenance mode is active. Profile editing is temporarily locked.",
+      });
+      return;
+    }
+    setEditOpen(true);
+  };
+
   const handleSaveProfile = async (
     updated: StudentProfileData,
     avatarFile?: File | null
   ) => {
+    if (maintenanceLocked) {
+      setEditOpen(false);
+      setToast({
+        open: true,
+        tone: "warning",
+        message: "Maintenance mode is active. Profile changes cannot be saved.",
+      });
+      return;
+    }
     let finalAvatarUrl = updated.avatarUrl;
     if (avatarFile && currentUser?.id && supabaseSyncBridge.isLive()) {
       const uploadedUrl = await supabaseSyncBridge.uploadAvatarFile(
@@ -207,6 +362,7 @@ export default function ProfilePage() {
 
     setToast({
       open: true,
+      tone: "success",
       message: supabaseSyncBridge.isLive()
         ? "Student profile synced to Supabase successfully."
         : "Student profile updated successfully.",
@@ -236,9 +392,40 @@ export default function ProfilePage() {
     : profileData.phone || studentIdentity.phone;
   const emergencyPhone =
     profileData.emergencyPhone || studentIdentity.emergencyPhone;
-  const bloodGroup = currentUser?.blood_group || profileData.bloodGroup;
-  const gender = currentUser?.gender || "Male";
-  const nationality = currentUser?.nationality || "Bangladeshi";
+  const bloodGroup =
+    currentUser?.blood_group ||
+    profileData.bloodGroup ||
+    (isDemoMode ? "B+" : "");
+  const gender = currentUser?.gender || (isDemoMode ? "Male" : "");
+  const nationality =
+    currentUser?.nationality || (isDemoMode ? "Bangladeshi" : "");
+  const enrollmentStatus = useMemo(() => {
+    if (currentUser?.account_status === "suspended") {
+      return { label: "Account Suspended", toneClass: "text-danger" };
+    }
+    if (currentUser?.account_status === "rejected") {
+      return { label: "Registration Rejected", toneClass: "text-danger" };
+    }
+    if (currentUser?.account_status === "pending") {
+      return { label: "Pending Approval", toneClass: "text-warning" };
+    }
+    if (currentUser?.academic_hold && currentUser?.financial_hold) {
+      return { label: "Academic & Financial Hold", toneClass: "text-danger" };
+    }
+    if (currentUser?.academic_hold) {
+      return { label: "Academic Hold", toneClass: "text-warning" };
+    }
+    if (currentUser?.financial_hold) {
+      return { label: "Financial Hold", toneClass: "text-warning" };
+    }
+    return { label: "Regular / Good Standing", toneClass: "text-success" };
+  }, [
+    currentUser?.academic_hold,
+    currentUser?.account_status,
+    currentUser?.financial_hold,
+  ]);
+  const displayAvatarSrc =
+    !isTeacher && !isAdmin ? resolvedAvatarUrl || profileData.avatarUrl : null;
   const religion = currentUser?.religion || null;
   const dateOfBirth = currentUser?.date_of_birth || null;
   const idDocumentType = currentUser?.id_document_type || "NID";
@@ -262,16 +449,17 @@ export default function ProfilePage() {
             <div className="relative group shrink-0">
               <ProfileAvatar
                 alt={displayName}
-                src={!isTeacher && !isAdmin ? profileData.avatarUrl : null}
+                src={displayAvatarSrc}
                 size="lg"
                 className="w-20 h-20 md:w-24 md:h-24 rounded-2xl ring-4 ring-line shadow-sm overflow-hidden"
               />
               {!isTeacher && !isAdmin && (
                 <button
                   type="button"
-                  onClick={() => setEditOpen(true)}
+                  disabled={maintenanceLocked}
+                  onClick={openEditProfileModal}
                   aria-label="Change profile photo"
-                  className="absolute inset-0 rounded-2xl bg-black/40 text-white opacity-0 group-hover:opacity-100 flex flex-col items-center justify-center transition-opacity cursor-pointer"
+                  className="absolute inset-0 rounded-2xl bg-black/40 text-white opacity-0 group-hover:opacity-100 disabled:cursor-not-allowed flex flex-col items-center justify-center transition-opacity cursor-pointer"
                 >
                   <Camera className="w-5 h-5 mb-0.5" />
                   <span className="text-[10px] font-medium">Edit</span>
@@ -362,7 +550,8 @@ export default function ProfilePage() {
               <Button
                 variant="primary"
                 size="md"
-                onClick={() => setEditOpen(true)}
+                onClick={openEditProfileModal}
+                disabled={maintenanceLocked}
                 className="w-full sm:w-auto"
               >
                 <Edit3 className="w-4 h-4" />
@@ -395,7 +584,7 @@ export default function ProfilePage() {
                     href={profileData.githubUrl.startsWith("http") ? profileData.githubUrl : `https://${profileData.githubUrl}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-xs font-medium text-fg transition-colors"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 hover:bg-surface border border-line text-xs font-medium text-fg transition-colors"
                   >
                     <GithubIcon className="w-3.5 h-3.5" />
                     <span>GitHub</span>
@@ -406,7 +595,7 @@ export default function ProfilePage() {
                     href={profileData.linkedinUrl.startsWith("http") ? profileData.linkedinUrl : `https://${profileData.linkedinUrl}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-xs font-medium text-fg transition-colors"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 hover:bg-surface border border-line text-xs font-medium text-fg transition-colors"
                   >
                     <LinkedinIcon className="w-3.5 h-3.5" />
                     <span>LinkedIn</span>
@@ -417,7 +606,7 @@ export default function ProfilePage() {
                     href={profileData.websiteUrl.startsWith("http") ? profileData.websiteUrl : `https://${profileData.websiteUrl}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-xs font-medium text-fg transition-colors"
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 hover:bg-surface border border-line text-xs font-medium text-fg transition-colors"
                   >
                     <Globe className="w-3.5 h-3.5" />
                     <span>Portfolio</span>
@@ -458,32 +647,38 @@ export default function ProfilePage() {
           <div className="divide-y divide-line text-xs">
             <div className="flex justify-between items-center gap-3 flex-wrap py-3">
               <span className="text-fg-muted font-medium">Campus</span>
-              <span className="font-semibold text-fg">Main Campus (Birulia)</span>
+              <span className="font-semibold text-fg">{`${branding.name} Main Campus`}</span>
             </div>
-            <div className="flex justify-between items-center gap-3 flex-wrap py-3">
-              <span className="text-fg-muted font-medium">Gender</span>
-              <span className="font-semibold text-fg">{gender}</span>
-            </div>
+            {gender && (
+              <div className="flex justify-between items-center gap-3 flex-wrap py-3">
+                <span className="text-fg-muted font-medium">Gender</span>
+                <span className="font-semibold text-fg">{gender}</span>
+              </div>
+            )}
             {dateOfBirth && (
               <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                 <span className="text-fg-muted font-medium">Date of Birth</span>
                 <span className="font-semibold text-fg tabular-nums">{dateOfBirth}</span>
               </div>
             )}
-            <div className="flex justify-between items-center gap-3 flex-wrap py-3">
-              <span className="text-fg-muted font-medium">Blood Group</span>
-              <span className="font-semibold text-fg">{bloodGroup}</span>
-            </div>
+            {bloodGroup && (
+              <div className="flex justify-between items-center gap-3 flex-wrap py-3">
+                <span className="text-fg-muted font-medium">Blood Group</span>
+                <span className="font-semibold text-fg">{bloodGroup}</span>
+              </div>
+            )}
             {religion && (
               <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                 <span className="text-fg-muted font-medium">Religion</span>
                 <span className="font-semibold text-fg">{religion}</span>
               </div>
             )}
-            <div className="flex justify-between items-center gap-3 flex-wrap py-3">
-              <span className="text-fg-muted font-medium">Nationality</span>
-              <span className="font-semibold text-fg">{nationality}</span>
-            </div>
+            {nationality && (
+              <div className="flex justify-between items-center gap-3 flex-wrap py-3">
+                <span className="text-fg-muted font-medium">Nationality</span>
+                <span className="font-semibold text-fg">{nationality}</span>
+              </div>
+            )}
             {nidOrBirthCert && (
               <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                 <span className="text-fg-muted font-medium">{idDocumentType} Number</span>
@@ -551,8 +746,16 @@ export default function ProfilePage() {
             )}
             <div className="flex justify-between items-center gap-3 flex-wrap py-3">
               <span className="text-fg-muted font-medium">Enrollment Status</span>
-              <span className="text-success font-semibold">Regular / Good Standing</span>
+              <span className={`${enrollmentStatus.toneClass} font-semibold`}>
+                {enrollmentStatus.label}
+              </span>
             </div>
+            {currentUser?.hold_reason && (
+              <div className="flex justify-between items-center gap-3 flex-wrap py-3">
+                <span className="text-fg-muted font-medium">Hold Remarks</span>
+                <span className="font-medium text-warning">{currentUser.hold_reason}</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -575,7 +778,7 @@ export default function ProfilePage() {
                   onClick={() => handleCopy("email", email)}
                   title="Copy email"
                   aria-label="Copy email"
-                  className="p-1 rounded text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
                 >
                   {copiedKey === "email" ? (
                     <Check className="w-3.5 h-3.5 text-success" />
@@ -598,7 +801,7 @@ export default function ProfilePage() {
                   onClick={() => handleCopy("phone", phone)}
                   title="Copy phone"
                   aria-label="Copy phone"
-                  className="p-1 rounded text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
                 >
                   {copiedKey === "phone" ? (
                     <Check className="w-3.5 h-3.5 text-success" />
@@ -618,7 +821,7 @@ export default function ProfilePage() {
                   onClick={() => handleCopy("emergency", emergencyPhone)}
                   title="Copy emergency phone"
                   aria-label="Copy emergency phone"
-                  className="p-1 rounded text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
                 >
                   {copiedKey === "emergency" ? (
                     <Check className="w-3.5 h-3.5 text-success" />
@@ -787,11 +990,11 @@ export default function ProfilePage() {
             fullName={displayName}
             departmentName={departmentName}
             departmentCode={departmentCode}
-            photoUrl={!isTeacher && !isAdmin ? profileData.avatarUrl : null}
-            section="Section A"
+            photoUrl={displayAvatarSrc}
+            section={isTeacher ? undefined : studentIdentity.sectionName}
             semesterName={semesterLabel}
             designation={isTeacher ? facultyIdentity.designation : undefined}
-            bloodGroup={bloodGroup}
+            bloodGroup={bloodGroup || (isDemoMode ? "B+" : "N/A")}
             phone={phone}
             emergencyPhone={emergencyPhone}
           />
@@ -802,12 +1005,16 @@ export default function ProfilePage() {
       <ExamAdmitCardModal
         open={admitCardOpen}
         onClose={() => setAdmitCardOpen(false)}
+        studentProfileId={currentUser?.id}
         studentName={displayName}
         studentId={studentId}
+        departmentId={studentIdentity.departmentId}
         departmentName={departmentName}
         semesterName={semesterLabel}
         batch={academicYearLabel}
-        photoUrl={profileData.avatarUrl}
+        photoUrl={displayAvatarSrc}
+        billingModel={studentIdentity.billingModel}
+        enrolledCredits={enrolledCredits}
         academicHold={Boolean(currentUser?.academic_hold)}
         financialHold={Boolean(currentUser?.financial_hold)}
       />
@@ -823,6 +1030,7 @@ export default function ProfilePage() {
       {/* Toast Notification */}
       <Toast
         open={toast.open}
+        tone={toast.tone}
         message={toast.message}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />

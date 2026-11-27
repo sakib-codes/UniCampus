@@ -33,6 +33,7 @@ import {
   getProgramsForDepartment,
   type StudentRegistrationForm,
 } from "./registerConstants";
+import type { RegistrationFileKey } from "@/lib/supabase/syncBridge";
 
 interface StudentStepsProps {
   step: number;
@@ -41,6 +42,7 @@ interface StudentStepsProps {
     key: K,
     value: StudentRegistrationForm[K]
   ) => void;
+  onFileSelect?: (key: RegistrationFileKey, file: File | null) => void;
   departments: Department[];
   enabledPrograms: AcademicProgram[];
   selectedProgram?: AcademicProgram;
@@ -74,6 +76,7 @@ export function StudentRegistrationSteps({
   step,
   form,
   onChange,
+  onFileSelect,
   departments,
   enabledPrograms,
   selectedProgram,
@@ -674,6 +677,7 @@ export function StudentRegistrationSteps({
       const file = e.target.files?.[0];
       if (!file) return;
       onChange("paymentSlipName", file.name);
+      onFileSelect?.("paymentSlipFile", file);
       if (file.type.startsWith("image/")) {
         const reader = new FileReader();
         reader.onload = () => {
@@ -872,7 +876,10 @@ export function StudentRegistrationSteps({
               accept=".pdf,image/*"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) onChange("transferCertFilename", file.name);
+                if (file) {
+                  onChange("transferCertFilename", file.name);
+                  onFileSelect?.("transferCertFile", file);
+                }
               }}
               className="hidden"
             />
@@ -1080,7 +1087,10 @@ export function StudentRegistrationSteps({
               accept=".pdf,image/*"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) onChange("sscMarksheetName", file.name);
+                if (file) {
+                  onChange("sscMarksheetName", file.name);
+                  onFileSelect?.("sscMarksheetFile", file);
+                }
               }}
               className="hidden"
             />
@@ -1206,7 +1216,10 @@ export function StudentRegistrationSteps({
               accept=".pdf,image/*"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) onChange("hscMarksheetName", file.name);
+                if (file) {
+                  onChange("hscMarksheetName", file.name);
+                  onFileSelect?.("hscMarksheetFile", file);
+                }
               }}
               className="hidden"
             />
@@ -1305,7 +1318,10 @@ export function StudentRegistrationSteps({
               accept=".pdf,image/*"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) onChange("undergradTranscriptName", file.name);
+                if (file) {
+                  onChange("undergradTranscriptName", file.name);
+                  onFileSelect?.("undergradTranscriptFile", file);
+                }
               }}
               className="hidden"
             />

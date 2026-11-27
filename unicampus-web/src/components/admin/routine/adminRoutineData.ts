@@ -5,7 +5,7 @@ import {
 } from "@/lib/canonicalCampus";
 
 export type DeptType = "cse" | "eee" | "bba" | "pharm" | "eng" | "lab";
-export type BuildingType = "bldg-1" | "bldg-2" | "lab";
+export type BuildingType = "all" | "bldg-1" | "bldg-2" | "lab";
 
 export interface SlotData {
   id: string;

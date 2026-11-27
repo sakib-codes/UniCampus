@@ -5,11 +5,14 @@ import Link from "next/link";
 import {
   AlertTriangle,
   ArrowLeft,
+  Award,
   Bell,
+  CalendarCheck2,
   CheckCircle2,
   CreditCard,
   GraduationCap,
   Phone,
+  Receipt,
   Search,
   ShieldCheck,
   Users,
@@ -20,17 +23,49 @@ import {
   bdEducationService,
   BD_ERP_UPDATED_EVENT,
 } from "@/lib/services/bdEducationService";
+import { hydrateAdminSettingsFromSupabase } from "@/lib/adminSettings";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
-import type { AbsentAlertRecord, Profile } from "@/types/admin";
+import type { AbsentAlertRecord, Notice, Profile } from "@/types/admin";
+import type {
+  GuardianAttendanceStats,
+  GuardianChildSummary,
+  GuardianFeeSummary,
+  GuardianPublishedGrade,
+} from "@/app/api/guardian/lookup/route";
+
+interface LiveGuardianPayload {
+  children: GuardianChildSummary[];
+  absentAlerts: AbsentAlertRecord[];
+  gradesByChild: Record<string, GuardianPublishedGrade[]>;
+  attendanceByChild: Record<string, GuardianAttendanceStats>;
+  feesByChild: Record<string, GuardianFeeSummary>;
+  notices: Pick<
+    Notice,
+    "id" | "title" | "body" | "category" | "target_role" | "department_name" | "pinned" | "created_at" | "author_name"
+  >[];
+}
 
 export default function GuardianPortalPage() {
   const [phoneQuery, setPhoneQuery] = useState("");
   const [submittedPhone, setSubmittedPhone] = useState("");
   const [selectedChildId, setSelectedChildId] = useState<string>("");
   const [tick, setTick] = useState(0);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [isLookingUp, setIsLookingUp] = useState(false);
+  const [ackingAlertId, setAckingAlertId] = useState<string | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [liveData, setLiveData] = useState<LiveGuardianPayload | null>(null);
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone: "success" | "danger";
+  }>({ open: false, message: "", tone: "success" });
 
   useEffect(() => {
+    void hydrateAdminSettingsFromSupabase();
+    if (supabaseSyncBridge.isLive()) {
+      return;
+    }
     void Promise.all([
       adminService.hydrateFromSupabase(),
       bdEducationService.hydrateFromSupabase(),
@@ -41,8 +76,11 @@ export default function GuardianPortalPage() {
   }, []);
 
   const branding = useInstitutionBranding();
+  const isLive = supabaseSyncBridge.isLive();
 
-  const linkedChildren = useMemo<Profile[]>(() => {
+  // Demo Mode local computed state
+  const demoLinkedChildren = useMemo<Profile[]>(() => {
+    if (isLive) return [];
     void tick;
     const digits = submittedPhone.replace(/\D/g, "").slice(-10);
     if (!digits) return [];
@@ -53,7 +91,11 @@ export default function GuardianPortalPage() {
         (ph || "").replace(/\D/g, "").endsWith(digits)
       );
     });
-  }, [submittedPhone, tick]);
+  }, [isLive, submittedPhone, tick]);
+
+  const linkedChildren: (GuardianChildSummary | Profile)[] = isLive
+    ? liveData?.children ?? []
+    : demoLinkedChildren;
 
   const activeChild =
     linkedChildren.find((c) => c.id === selectedChildId) ||
@@ -61,6 +103,15 @@ export default function GuardianPortalPage() {
     null;
 
   const absentAlerts = useMemo<AbsentAlertRecord[]>(() => {
+    if (isLive) {
+      const all = liveData?.absentAlerts ?? [];
+      if (!activeChild) return all;
+      return all.filter(
+        (a) =>
+          a.student_profile_id === activeChild.id ||
+          (activeChild.student_id && a.student_id === activeChild.student_id)
+      );
+    }
     void tick;
     if (!submittedPhone) return [];
     const byPhone = bdEducationService.getAbsentAlerts(submittedPhone);
@@ -75,11 +126,11 @@ export default function GuardianPortalPage() {
     const map = new Map<string, AbsentAlertRecord>();
     for (const a of [...byPhone, ...childAlerts]) map.set(a.id, a);
     return Array.from(map.values());
-  }, [submittedPhone, activeChild, tick]);
+  }, [isLive, liveData, submittedPhone, activeChild, tick]);
 
-  const childPayments = useMemo(() => {
+  const demoChildPayments = useMemo(() => {
+    if (isLive || !activeChild) return [];
     void tick;
-    if (!activeChild) return [];
     return adminService
       .getTransactions()
       .filter(
@@ -88,44 +139,181 @@ export default function GuardianPortalPage() {
           (t.user_id === activeChild.id ||
             (activeChild.student_id && t.student_id === activeChild.student_id))
       );
-  }, [activeChild, tick]);
+  }, [isLive, activeChild, tick]);
 
-  const totalPendingDues = useMemo(
-    () =>
-      childPayments
-        .filter((t) => t.status !== "Paid")
-        .reduce((sum, t) => sum + t.amount, 0),
-    [childPayments]
-  );
+  const activeFees: GuardianFeeSummary | null = useMemo(() => {
+    if (!activeChild) return null;
+    if (isLive) {
+      return (
+        liveData?.feesByChild[activeChild.id] ?? {
+          totalPendingDues: 0,
+          totalPaidAmount: 0,
+          invoices: [],
+          payments: [],
+        }
+      );
+    }
+    const pending = demoChildPayments
+      .filter((t) => t.status !== "Paid")
+      .reduce((sum, t) => sum + t.amount, 0);
+    const paid = demoChildPayments
+      .filter((t) => t.status === "Paid")
+      .reduce((sum, t) => sum + t.amount, 0);
+    return {
+      totalPendingDues: pending,
+      totalPaidAmount: paid,
+      invoices: [],
+      payments: demoChildPayments.map((p) => ({
+        id: p.id,
+        transaction_id: p.transaction_id,
+        semester_name: String(p.semester_name || ""),
+        amount: p.amount,
+        payment_method: p.payment_method,
+        status: p.status,
+        created_at: p.created_at,
+      })),
+    };
+  }, [isLive, liveData, activeChild, demoChildPayments]);
+
+  const activeAttendance: GuardianAttendanceStats | null = useMemo(() => {
+    if (!activeChild) return null;
+    if (isLive) {
+      return (
+        liveData?.attendanceByChild[activeChild.id] ?? {
+          totalClasses: 0,
+          presentCount: 0,
+          lateCount: 0,
+          absentCount: 0,
+          excusedCount: 0,
+          attendancePct: null,
+          recentRecords: [],
+        }
+      );
+    }
+    return null;
+  }, [isLive, liveData, activeChild]);
+
+  const activeGrades: GuardianPublishedGrade[] = useMemo(() => {
+    if (!activeChild || !isLive) return [];
+    return liveData?.gradesByChild[activeChild.id] ?? [];
+  }, [isLive, liveData, activeChild]);
 
   const notices = useMemo(() => {
+    if (isLive) {
+      return liveData?.notices ?? [];
+    }
     void tick;
     return adminService
       .getNotices()
       .filter((n) => n.target_role === "all" || n.target_role === "student")
       .slice(0, 4);
-  }, [tick]);
+  }, [isLive, liveData, tick]);
 
-  const handleLookup = (e: React.FormEvent) => {
+  const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!phoneQuery.trim()) return;
-    setSubmittedPhone(phoneQuery.trim());
+    const cleaned = phoneQuery.trim();
+    if (!cleaned) return;
+    setLookupError(null);
     setSelectedChildId("");
+
+    if (!isLive) {
+      setSubmittedPhone(cleaned);
+      return;
+    }
+
+    setIsLookingUp(true);
+    try {
+      const res = await fetch("/api/guardian/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: cleaned }),
+      });
+      const data = (await res.json().catch(() => ({}))) as LiveGuardianPayload & {
+        error?: string;
+      };
+      if (!res.ok) {
+        setLookupError(data.error || "Unable to look up guardian records.");
+        setLiveData(null);
+        setSubmittedPhone("");
+        return;
+      }
+      setLiveData(data);
+      setSubmittedPhone(cleaned);
+    } catch {
+      setLookupError("Network error while reaching Guardian Portal API.");
+      setLiveData(null);
+      setSubmittedPhone("");
+    } finally {
+      setIsLookingUp(false);
+    }
   };
 
-  const handleAck = (alertId: string) => {
-    bdEducationService.acknowledgeAbsentAlert(alertId);
-    setTick((t) => t + 1);
-    setToastMsg("Absent alert acknowledged.");
+  const handleAck = async (alertId: string) => {
+    if (!isLive) {
+      bdEducationService.acknowledgeAbsentAlert(alertId);
+      setTick((t) => t + 1);
+      setToast({
+        open: true,
+        tone: "success",
+        message: "Absent alert acknowledged.",
+      });
+      return;
+    }
+
+    setAckingAlertId(alertId);
+    try {
+      const res = await fetch("/api/guardian/ack-alert", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ alertId, phone: submittedPhone }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message: json.error || "Could not acknowledge alert.",
+        });
+        return;
+      }
+      setLiveData((prev) =>
+        prev
+          ? {
+              ...prev,
+              absentAlerts: prev.absentAlerts.map((a) =>
+                a.id === alertId ? { ...a, is_acknowledged: true } : a
+              ),
+            }
+          : prev
+      );
+      setToast({
+        open: true,
+        tone: "success",
+        message: "Absent alert acknowledged.",
+      });
+    } catch {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: "Network error while acknowledging absent alert.",
+      });
+    } finally {
+      setAckingAlertId(null);
+    }
   };
+
+  const totalPendingDues = activeFees?.totalPendingDues ?? 0;
 
   return (
     <div className="min-h-dvh bg-canvas text-fg">
       <Toast
-        open={Boolean(toastMsg)}
-        message={toastMsg ?? ""}
-        tone="success"
-        onClose={() => setToastMsg(null)}
+        open={toast.open}
+        message={toast.message}
+        tone={toast.tone}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />
 
       {/* Top Bar */}
@@ -149,7 +337,7 @@ export default function GuardianPortalPage() {
           </div>
           <Link
             href="/login"
-            className="min-h-[40px] px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-semibold text-fg hover:border-brand/40 inline-flex items-center gap-1.5 transition-colors"
+            className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-semibold text-fg hover:border-brand/40 inline-flex items-center gap-1.5 transition-colors shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back to Login</span>
@@ -167,10 +355,10 @@ export default function GuardianPortalPage() {
                 Guardian Access
               </Badge>
               <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-fg">
-                Check Your Child&apos;s Attendance, Dues &amp; Notices
+                Check Your Child&apos;s Attendance, Results &amp; Dues
               </h1>
               <p className="text-xs sm:text-sm text-fg-muted">
-                Enter the registered Father&apos;s or Mother&apos;s mobile number to view all linked children.
+                Enter the registered Father&apos;s, Mother&apos;s, or Emergency mobile number to view linked children.
               </p>
             </div>
 
@@ -183,7 +371,10 @@ export default function GuardianPortalPage() {
                 <input
                   type="tel"
                   value={phoneQuery}
-                  onChange={(e) => setPhoneQuery(e.target.value)}
+                  onChange={(e) => {
+                    setPhoneQuery(e.target.value);
+                    if (lookupError) setLookupError(null);
+                  }}
                   placeholder="+880 17XX-XXXXXX"
                   className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
                   required
@@ -192,12 +383,23 @@ export default function GuardianPortalPage() {
               <Button
                 type="submit"
                 variant="primary"
+                loading={isLookingUp}
+                disabled={isLookingUp}
                 className="h-11 px-5 shrink-0 whitespace-nowrap"
               >
                 <Search className="w-4 h-4" />
-                <span>View Student</span>
+                <span>{isLookingUp ? "Checking..." : "View Student"}</span>
               </Button>
             </form>
+
+            {lookupError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger font-medium max-w-xl"
+              >
+                {lookupError}
+              </div>
+            )}
           </section>
         </MotionSection>
 
@@ -205,7 +407,7 @@ export default function GuardianPortalPage() {
           <EmptyState
             icon={<Users className="w-6 h-6" />}
             title="No student linked to this guardian phone"
-            description="Verify the Father's or Mother's phone number registered during student admission."
+            description="Verify the Father's, Mother's, or Emergency phone number registered during student admission."
           />
         ) : activeChild ? (
           <div className="space-y-6">
@@ -217,7 +419,7 @@ export default function GuardianPortalPage() {
                     key={child.id}
                     type="button"
                     onClick={() => setSelectedChildId(child.id)}
-                    className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
+                    className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold border transition-colors cursor-pointer shrink-0 ${
                       child.id === activeChild.id
                         ? "bg-brand text-on-brand border-brand"
                         : "bg-surface text-fg border-line hover:border-brand/40"
@@ -230,19 +432,19 @@ export default function GuardianPortalPage() {
             )}
 
             {/* Child Overview Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-5 rounded-2xl bg-surface border border-line space-y-1">
                 <div className="text-xs text-fg-muted inline-flex items-center gap-1.5">
                   <GraduationCap className="w-4 h-4 text-brand" />
                   <span>Student Profile</span>
                 </div>
-                <div className="text-lg font-semibold text-fg">
+                <div className="text-lg font-semibold text-fg truncate">
                   {activeChild.full_name}
                 </div>
                 <div className="text-xs text-fg-muted">
                   {activeChild.semester_name || "Active Term"} •{" "}
-                  {activeChild.department_name || "School"} •{" "}
-                  <span className="font-mono">{activeChild.student_id}</span>
+                  {activeChild.department_name || "Academic Unit"} •{" "}
+                  <span className="font-mono">{activeChild.student_id || "PENDING"}</span>
                 </div>
               </div>
 
@@ -261,7 +463,24 @@ export default function GuardianPortalPage() {
                 <div className="text-xs text-fg-muted">
                   {totalPendingDues > 0
                     ? "Payable via bKash / SSLCommerz in Student Portal"
-                    : "All monthly tuition bills cleared"}
+                    : "All billed dues cleared"}
+                </div>
+              </div>
+
+              <div className="p-5 rounded-2xl bg-surface border border-line space-y-1">
+                <div className="text-xs text-fg-muted inline-flex items-center gap-1.5">
+                  <CalendarCheck2 className="w-4 h-4 text-brand" />
+                  <span>Attendance Rate</span>
+                </div>
+                <div className="text-2xl font-semibold text-fg tabular-nums">
+                  {activeAttendance?.attendancePct != null
+                    ? `${activeAttendance.attendancePct}%`
+                    : "—"}
+                </div>
+                <div className="text-xs text-fg-muted tabular-nums">
+                  {activeAttendance && activeAttendance.totalClasses > 0
+                    ? `${activeAttendance.presentCount} present • ${activeAttendance.lateCount} late • ${activeAttendance.absentCount} absent`
+                    : "No attendance sessions logged yet"}
                 </div>
               </div>
 
@@ -314,7 +533,10 @@ export default function GuardianPortalPage() {
                           type="button"
                           variant="secondary"
                           size="sm"
-                          onClick={() => handleAck(alert.id)}
+                          loading={ackingAlertId === alert.id}
+                          disabled={ackingAlertId === alert.id}
+                          onClick={() => void handleAck(alert.id)}
+                          className="min-h-[44px]"
                         >
                           Acknowledge
                         </Button>
@@ -322,6 +544,192 @@ export default function GuardianPortalPage() {
                     </div>
                   ))}
                 </div>
+              )}
+
+              {activeAttendance && activeAttendance.recentRecords.length > 0 && (
+                <div className="pt-3 border-t border-line space-y-2">
+                  <div className="text-xs font-semibold text-fg-muted">
+                    Recent Class Attendance Log
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {activeAttendance.recentRecords.slice(0, 6).map((rec) => (
+                      <div
+                        key={rec.id}
+                        className="p-3 rounded-xl bg-surface-2 border border-line flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-semibold text-fg truncate">
+                            {rec.course_code}
+                          </div>
+                          <div className="text-[11px] text-fg-muted tabular-nums truncate">
+                            {rec.date_str}
+                          </div>
+                        </div>
+                        <Badge
+                          variant={
+                            rec.status === "present"
+                              ? "success"
+                              : rec.status === "late"
+                                ? "warning"
+                                : rec.status === "absent"
+                                  ? "danger"
+                                  : "neutral"
+                          }
+                        >
+                          {rec.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Published Exam Results */}
+            <section className="rounded-2xl bg-surface border border-line p-5 space-y-3">
+              <h2 className="text-base font-semibold text-fg flex items-center gap-2">
+                <Award className="w-4 h-4 text-brand" />
+                <span>Published Exam Results</span>
+              </h2>
+              {activeGrades.length === 0 ? (
+                <p className="text-xs text-fg-muted py-2">
+                  No published examination results available yet for this term.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-xl border border-line">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-surface-2 text-fg-muted border-b border-line">
+                      <tr>
+                        <th className="px-3.5 py-2.5 font-semibold">Course</th>
+                        <th className="px-3.5 py-2.5 font-semibold">Term</th>
+                        <th className="px-3.5 py-2.5 font-semibold text-right">Marks</th>
+                        <th className="px-3.5 py-2.5 font-semibold text-right">GPA</th>
+                        <th className="px-3.5 py-2.5 font-semibold text-right">Grade</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {activeGrades.map((g) => (
+                        <tr key={g.id}>
+                          <td className="px-3.5 py-2.5">
+                            <span className="font-mono font-semibold text-brand">
+                              {g.course_code}
+                            </span>
+                            <span className="text-fg ml-2">{g.course_title}</span>
+                          </td>
+                          <td className="px-3.5 py-2.5 text-fg-muted">
+                            {g.exam_term_name || g.semester_name || "Term"}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-fg">
+                            {g.total}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-fg">
+                            {g.gpa.toFixed(2)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right">
+                            <Badge variant={g.letter_grade === "F" ? "danger" : "success"}>
+                              {g.letter_grade}
+                            </Badge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Fee & Invoice Summary */}
+            <section className="rounded-2xl bg-surface border border-line p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold text-fg flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-brand" />
+                  <span>Fee &amp; Invoice Summary</span>
+                </h2>
+                {activeFees && (
+                  <span className="text-xs text-fg-muted tabular-nums">
+                    Paid: <strong className="text-success">৳{activeFees.totalPaidAmount.toLocaleString()}</strong> • Due:{" "}
+                    <strong className={totalPendingDues > 0 ? "text-warning" : "text-fg"}>
+                      ৳{totalPendingDues.toLocaleString()}
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              {activeFees && activeFees.invoices.length > 0 ? (
+                <div className="divide-y divide-line">
+                  {activeFees.invoices.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-fg">
+                          <span className="font-mono text-brand mr-2">{inv.invoice_no}</span>
+                          {inv.term_label}
+                        </div>
+                        <div className="text-fg-muted tabular-nums">
+                          Due Date: {inv.due_date} • Total ৳{inv.total_amount.toLocaleString()} • Paid ৳
+                          {inv.paid_amount.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-mono font-semibold tabular-nums text-fg">
+                          Due ৳{inv.due_amount.toLocaleString()}
+                        </span>
+                        <Badge
+                          variant={
+                            inv.status === "Paid"
+                              ? "success"
+                              : inv.status === "Overdue"
+                                ? "danger"
+                                : "warning"
+                          }
+                        >
+                          {inv.status}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : activeFees && activeFees.payments.length > 0 ? (
+                <div className="divide-y divide-line">
+                  {activeFees.payments.map((p) => (
+                    <div
+                      key={p.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-semibold text-fg">
+                          <span className="font-mono text-brand mr-2">{p.transaction_id}</span>
+                          {p.semester_name}
+                        </div>
+                        <div className="text-fg-muted">
+                          Method: {p.payment_method}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <span className="font-mono font-semibold tabular-nums text-fg">
+                          ৳{p.amount.toLocaleString()}
+                        </span>
+                        <Badge
+                          variant={
+                            p.status === "Paid"
+                              ? "success"
+                              : p.status === "Overdue"
+                                ? "danger"
+                                : "warning"
+                          }
+                        >
+                          {p.status}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-fg-muted py-2">
+                  No fee invoices or transactions recorded for this student yet.
+                </p>
               )}
             </section>
 

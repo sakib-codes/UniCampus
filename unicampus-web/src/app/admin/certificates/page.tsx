@@ -40,7 +40,7 @@ const CERT_OPTIONS: { value: CertificateType; label: string; labelBn: string }[]
 ];
 
 export default function AdminCertificatesPage() {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDeptAdmin, effectiveDeptId } = useAdminAuth();
   const prefersReducedMotion = useReducedMotion();
   const [tick, setTick] = useState(0);
   const [activeTab, setActiveTab] = useState<"certificates" | "board_form">("certificates");
@@ -68,18 +68,49 @@ export default function AdminCertificatesPage() {
 
   const branding = useInstitutionBranding();
 
+  const scopedDeptId = isDeptAdmin
+    ? currentUser?.department_id || null
+    : effectiveDeptId && effectiveDeptId !== "all"
+    ? effectiveDeptId
+    : null;
+
   const students = useMemo(() => {
     void tick;
-    return adminService.getProfiles().filter((p) => p.role === "student");
-  }, [tick]);
+    if (isDeptAdmin && !scopedDeptId) return [];
+    return adminService
+      .getProfiles()
+      .filter(
+        (p) =>
+          p.role === "student" &&
+          (!scopedDeptId || p.department_id === scopedDeptId)
+      );
+  }, [isDeptAdmin, scopedDeptId, tick]);
 
   const activeStudent =
     students.find((s) => s.id === selectedStudentId) || students[0] || null;
 
   const certificates = useMemo<IssuedCertificate[]>(() => {
     void tick;
-    return bdEducationService.getCertificates();
-  }, [tick]);
+    if (isDeptAdmin && !scopedDeptId) return [];
+    const all = bdEducationService.getCertificates();
+    if (!scopedDeptId) return all;
+    const dept = adminService
+      .getDepartments()
+      .find((d) => d.id === scopedDeptId);
+    const allowedProfileIds = new Set(students.map((s) => s.id));
+    const allowedStudentIds = new Set(
+      students.map((s) => s.student_id).filter(Boolean) as string[]
+    );
+    return all.filter(
+      (cert) =>
+        (cert.student_profile_id &&
+          allowedProfileIds.has(cert.student_profile_id)) ||
+        (cert.student_id && allowedStudentIds.has(cert.student_id)) ||
+        (dept?.name &&
+          String(cert.metadata?.departmentName || "").toLowerCase() ===
+            dept.name.toLowerCase())
+    );
+  }, [isDeptAdmin, scopedDeptId, students, tick]);
 
   const handleIssueCertificate = (e: React.FormEvent) => {
     e.preventDefault();

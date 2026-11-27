@@ -20,11 +20,18 @@ import {
 } from "@/lib/services/assignmentService";
 import { CANONICAL_COURSES_LIST } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
+import {
+  extractPrivateStorageRef,
+  resolveStorageAccessUrl,
+} from "@/lib/supabase/client";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 
 export default function TeacherAssignmentsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const faculty = React.useMemo(
     () =>
       resolveFacultyIdentity(
@@ -66,10 +73,33 @@ export default function TeacherAssignmentsPage() {
   const [type, setType] = useState<"Assignment" | "Lab Report" | "Project Milestone">("Assignment");
   const [dueDate, setDueDate] = useState("2026-12-05");
   const [maxMarks, setMaxMarks] = useState("20");
-  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone?: "success" | "danger";
+  }>({
     open: false,
     message: "",
+    tone: "success",
   });
+
+  const handleOpenSubmissionLink = async (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    link: string
+  ) => {
+    if (!extractPrivateStorageRef(link)) return;
+    e.preventDefault();
+    const freshUrl = await resolveStorageAccessUrl(link);
+    if (!freshUrl) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: "Could not resolve signed access URL for this submission.",
+      });
+      return;
+    }
+    window.open(freshUrl, "_blank", "noopener,noreferrer");
+  };
 
   useEffect(() => {
     void adminService.hydrateFromSupabase();
@@ -91,6 +121,10 @@ export default function TeacherAssignmentsPage() {
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isMaintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
     if (!title.trim()) return;
     const liveSubject = adminService
       .getSubjects()
@@ -121,11 +155,19 @@ export default function TeacherAssignmentsPage() {
   };
 
   const handleDelete = (id: string, taskTitle: string) => {
+    if (isMaintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
     setAssignments(assignmentService.deleteAssignment(id));
-    setToast({ open: true, message: `Deleted assignment "${taskTitle}".` });
+    setToast({ open: true, tone: "success", message: `Deleted assignment "${taskTitle}".` });
   };
 
   const openGradeModal = (sub: AssignmentSubmission) => {
+    if (isMaintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
     setGradingSubmission(sub);
     setGradeMarks(sub.marks != null ? String(sub.marks) : "");
     setGradeFeedback(sub.feedback || "");
@@ -133,6 +175,10 @@ export default function TeacherAssignmentsPage() {
 
   const handleSaveGrade = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isMaintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
     if (!gradingSubmission || !gradeMarks.trim()) return;
     const updated = assignmentService.gradeSubmission(
       gradingSubmission.id,
@@ -142,6 +188,7 @@ export default function TeacherAssignmentsPage() {
     setSubmissions(updated);
     setToast({
       open: true,
+      tone: "success",
       message: `Published grade (${gradeMarks}) for ${gradingSubmission.studentName}.`,
     });
     setGradingSubmission(null);
@@ -157,7 +204,14 @@ export default function TeacherAssignmentsPage() {
             type="button"
             variant="primary"
             size="sm"
-            onClick={() => setCreateOpen(true)}
+            disabled={isMaintenanceLocked}
+            onClick={() => {
+              if (isMaintenanceLocked) {
+                setToast({ open: true, tone: "danger", message: maintenanceReason });
+                return;
+              }
+              setCreateOpen(true);
+            }}
             leftIcon={<Plus className="w-4 h-4" />}
           >
             New Assignment
@@ -200,9 +254,10 @@ export default function TeacherAssignmentsPage() {
 
                   <button
                     type="button"
+                    disabled={isMaintenanceLocked}
                     onClick={() => handleDelete(asg.id, asg.title)}
                     aria-label={`Delete ${asg.title}`}
-                    className="p-2 rounded-xl text-fg-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer shrink-0 self-start"
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-fg-muted hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 self-start"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -248,6 +303,7 @@ export default function TeacherAssignmentsPage() {
                                   href={sub.submissionLink}
                                   target="_blank"
                                   rel="noopener noreferrer"
+                                  onClick={(e) => handleOpenSubmissionLink(e, sub.submissionLink!)}
                                   className="inline-flex items-center gap-1 text-brand hover:underline font-medium shrink-0"
                                 >
                                   <ExternalLink className="w-3 h-3" />
@@ -261,6 +317,7 @@ export default function TeacherAssignmentsPage() {
                             type="button"
                             variant={sub.status === "Graded" ? "secondary" : "primary"}
                             size="sm"
+                            disabled={isMaintenanceLocked}
                             onClick={() => openGradeModal(sub)}
                             leftIcon={
                               sub.status === "Graded" ? (
@@ -391,7 +448,7 @@ export default function TeacherAssignmentsPage() {
             <Button type="button" variant="secondary" size="md" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="md">
+            <Button type="submit" variant="primary" size="md" disabled={isMaintenanceLocked}>
               Publish Assignment
             </Button>
           </div>
@@ -439,7 +496,7 @@ export default function TeacherAssignmentsPage() {
             <Button type="button" variant="secondary" size="md" onClick={() => setGradingSubmission(null)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="md">
+            <Button type="submit" variant="primary" size="md" disabled={isMaintenanceLocked}>
               Save &amp; Publish Grade
             </Button>
           </div>
@@ -448,6 +505,7 @@ export default function TeacherAssignmentsPage() {
 
       <Toast
         open={toast.open}
+        tone={toast.tone || "success"}
         message={toast.message}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />

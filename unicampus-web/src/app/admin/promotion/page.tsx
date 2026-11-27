@@ -25,19 +25,29 @@ import {
   bdEducationService,
   BD_ERP_UPDATED_EVENT,
 } from "@/lib/services/bdEducationService";
-import { rankTabulationStudents } from "@/lib/gradingEngine";
+import {
+  calculateBdCombinedGpa,
+  rankTabulationStudents,
+  type BdSubjectScoreEntry,
+} from "@/lib/gradingEngine";
+import {
+  supabaseSyncBridge,
+  type SyncStudentGradeRow,
+} from "@/lib/supabase/syncBridge";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { PromotionRecord } from "@/types/admin";
 
 export default function AdminPromotionPage() {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDeptAdmin, effectiveDeptId, isDemoMode } = useAdminAuth();
   const [tick, setTick] = useState(0);
+  const [liveGrades, setLiveGrades] = useState<SyncStudentGradeRow[]>([]);
   const [selectedDeptId, setSelectedDeptId] = useState("");
   const [fromTerm, setFromTerm] = useState("");
   const [toTerm, setToTerm] = useState("");
   const [academicYear, setAcademicYear] = useState("2027");
   const [autoMeritRoll, setAutoMeritRoll] = useState(true);
   const [excludedIds, setExcludedIds] = useState<Set<string>>(new Set());
+  const [isPromoting, setIsPromoting] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -46,24 +56,59 @@ export default function AdminPromotionPage() {
         adminService.hydrateFromSupabase(),
         bdEducationService.hydrateFromSupabase(),
       ]);
+      if (!isDemoMode) {
+        const grades = await supabaseSyncBridge.fetchStudentGrades();
+        setLiveGrades(grades);
+      }
       setTick((t) => t + 1);
     };
     void sync();
     const bump = () => setTick((t) => t + 1);
+    const refreshGrades = () => {
+      if (!isDemoMode) {
+        void supabaseSyncBridge.fetchStudentGrades().then((grades) => {
+          setLiveGrades(grades);
+          setTick((t) => t + 1);
+        });
+      } else {
+        setTick((t) => t + 1);
+      }
+    };
     window.addEventListener(BD_ERP_UPDATED_EVENT, bump);
     window.addEventListener("unicampus:profiles-updated", bump);
+    window.addEventListener("unicampus:grades-updated", refreshGrades);
     return () => {
       window.removeEventListener(BD_ERP_UPDATED_EVENT, bump);
       window.removeEventListener("unicampus:profiles-updated", bump);
+      window.removeEventListener("unicampus:grades-updated", refreshGrades);
     };
-  }, []);
+  }, [isDemoMode]);
+
+  const lockedDeptId = isDeptAdmin ? currentUser?.department_id || null : null;
 
   const departments = useMemo(() => {
     void tick;
-    return adminService.getDepartments();
-  }, [tick]);
+    const all = adminService.getDepartments();
+    if (isDeptAdmin) {
+      return lockedDeptId ? all.filter((d) => d.id === lockedDeptId) : [];
+    }
+    return all;
+  }, [isDeptAdmin, lockedDeptId, tick]);
 
-  const activeDeptId = selectedDeptId || departments[0]?.id || "";
+  const activeDeptId = isDeptAdmin
+    ? lockedDeptId || ""
+    : selectedDeptId ||
+      (effectiveDeptId && effectiveDeptId !== "all" ? effectiveDeptId : "") ||
+      departments[0]?.id ||
+      "";
+  const activeDept = departments.find((d) => d.id === activeDeptId) ?? null;
+  const parentProgram = useMemo(() => {
+    void tick;
+    if (!activeDept?.program_id) return null;
+    return adminService.getProgramByIdOrSlug(activeDept.program_id) ?? null;
+  }, [activeDept?.program_id, tick]);
+  const gradingScale = parentProgram?.grading_scale ?? "gpa_5";
+
   const termLabels = useMemo(() => {
     void tick;
     if (!activeDeptId) return [];
@@ -81,6 +126,15 @@ export default function AdminPromotionPage() {
 
   const candidates = useMemo(() => {
     void tick;
+    if (isDeptAdmin && !activeDeptId) return [];
+
+    const graduatedProfileIds = new Set(
+      bdEducationService
+        .getPromotionHistory()
+        .filter((r) => r.status === "graduated" && r.student_profile_id)
+        .map((r) => r.student_profile_id)
+    );
+
     const profiles = adminService
       .getProfiles()
       .filter(
@@ -88,32 +142,131 @@ export default function AdminPromotionPage() {
           p.role === "student" &&
           p.is_approved &&
           p.account_status !== "suspended" &&
+          p.semester_name !== "Graduated" &&
+          !p.academic_year?.startsWith("Graduated") &&
+          !graduatedProfileIds.has(p.id) &&
           (!activeDeptId || p.department_id === activeDeptId) &&
           (!activeFromTerm || !p.semester_name || p.semester_name === activeFromTerm)
       );
 
+    const gradesByStudent = new Map<string, SyncStudentGradeRow[]>();
+    if (!isDemoMode) {
+      for (const g of liveGrades) {
+        if (
+          activeFromTerm &&
+          g.semesterName &&
+          g.semesterName.toLowerCase() !== activeFromTerm.toLowerCase()
+        ) {
+          continue;
+        }
+        const key = g.studentId || g.studentProfileId || "";
+        if (!key) continue;
+        const list = gradesByStudent.get(key) || [];
+        list.push(g);
+        gradesByStudent.set(key, list);
+      }
+    }
+
     const mapped = profiles.map((p, idx) => {
-      const simulatedGpa = Number((3.6 + ((idx * 37) % 140) / 100).toFixed(2));
-      const gpa = Math.min(5.0, simulatedGpa);
-      const totalMarks = Math.round(520 + gpa * 75);
+      const sid = p.student_id || `STU-${String(idx + 1).padStart(3, "0")}`;
+      if (isDemoMode) {
+        const simulatedGpa = Number((3.6 + ((idx * 37) % 140) / 100).toFixed(2));
+        const gpa = Math.min(5.0, simulatedGpa);
+        const totalMarks = Math.round(520 + gpa * 75);
+        return {
+          profileId: p.id,
+          studentId: sid,
+          studentName: p.full_name,
+          currentRoll: p.class_roll ?? idx + 1,
+          hasGrades: true,
+          isPass: gpa >= 1.0,
+          finalGpa: gpa,
+          totalMarks,
+        };
+      }
+
+      const studentGrades =
+        gradesByStudent.get(sid) || gradesByStudent.get(p.id) || [];
+      if (studentGrades.length === 0) {
+        return {
+          profileId: p.id,
+          studentId: sid,
+          studentName: p.full_name,
+          currentRoll: p.class_roll ?? idx + 1,
+          hasGrades: false,
+          isPass: false,
+          finalGpa: 0,
+          totalMarks: 0,
+        };
+      }
+
+      if (gradingScale === "gpa_5") {
+        const entries: BdSubjectScoreEntry[] = studentGrades.map((g) => ({
+          courseCode: g.courseCode,
+          courseTitle: g.courseTitle,
+          totalMarks: g.total,
+          gpa: g.gpa,
+          letterGrade: g.letterGrade,
+          isOptionalSubject: Boolean(g.isOptionalSubject),
+          passedComponents:
+            g.gpa > 0 &&
+            g.cqPassed !== false &&
+            g.mcqPassed !== false &&
+            g.practicalPassed !== false,
+        }));
+        const summary = calculateBdCombinedGpa(entries);
+        return {
+          profileId: p.id,
+          studentId: sid,
+          studentName: p.full_name,
+          currentRoll: p.class_roll ?? idx + 1,
+          hasGrades: true,
+          isPass: summary.isPass,
+          finalGpa: summary.finalGpa,
+          totalMarks: summary.totalMarks,
+        };
+      }
+
+      const totalCredits = studentGrades.reduce(
+        (sum, g) => sum + (g.credits > 0 ? g.credits : 3),
+        0
+      );
+      const weightedPoints = studentGrades.reduce(
+        (sum, g) => sum + g.gpa * (g.credits > 0 ? g.credits : 3),
+        0
+      );
+      const cgpa =
+        totalCredits > 0 ? Number((weightedPoints / totalCredits).toFixed(2)) : 0;
+      const totalMarks = Number(
+        studentGrades.reduce((sum, g) => sum + (g.total || 0), 0).toFixed(1)
+      );
+      const allPassed = studentGrades.every((g) => g.gpa > 0);
       return {
         profileId: p.id,
-        studentId: p.student_id || `STU-${String(idx + 1).padStart(3, "0")}`,
+        studentId: sid,
         studentName: p.full_name,
         currentRoll: p.class_roll ?? idx + 1,
-        isPass: gpa >= 1.0,
-        finalGpa: gpa,
+        hasGrades: true,
+        isPass: allPassed && cgpa >= 1.0,
+        finalGpa: cgpa,
         totalMarks,
       };
     });
 
     return rankTabulationStudents(mapped);
-  }, [activeDeptId, activeFromTerm, tick]);
+  }, [activeDeptId, activeFromTerm, gradingScale, isDemoMode, isDeptAdmin, liveGrades, tick]);
 
   const history = useMemo<PromotionRecord[]>(() => {
     void tick;
-    return bdEducationService.getPromotionHistory();
-  }, [tick]);
+    const all = bdEducationService.getPromotionHistory();
+    if (isDeptAdmin) {
+      return lockedDeptId ? all.filter((r) => r.department_id === lockedDeptId) : [];
+    }
+    if (effectiveDeptId && effectiveDeptId !== "all") {
+      return all.filter((r) => r.department_id === effectiveDeptId);
+    }
+    return all;
+  }, [effectiveDeptId, isDeptAdmin, lockedDeptId, tick]);
 
   const toggleStudent = (profileId: string) => {
     setExcludedIds((prev) => {
@@ -124,53 +277,58 @@ export default function AdminPromotionPage() {
     });
   };
 
-  const handleRunPromotion = () => {
-    if (candidates.length === 0) return;
-    let nextRoll = 1;
-    const entries = candidates.map((c) => {
-      const selectedForPromo = !excludedIds.has(c.profileId) && c.isPass;
-      const status: "promoted" | "retained" | "graduated" = !selectedForPromo
-        ? "retained"
-        : activeToTerm === "Graduated"
-        ? "graduated"
-        : "promoted";
-      const assignedRoll =
-        status === "promoted"
-          ? autoMeritRoll
-            ? nextRoll++
-            : c.currentRoll
-          : c.currentRoll;
+  const handleRunPromotion = async () => {
+    if (candidates.length === 0 || isPromoting) return;
+    setIsPromoting(true);
+    try {
+      let nextRoll = 1;
+      const entries = candidates.map((c) => {
+        const selectedForPromo = !excludedIds.has(c.profileId) && c.isPass;
+        const status: "promoted" | "retained" | "graduated" = !selectedForPromo
+          ? "retained"
+          : activeToTerm === "Graduated"
+          ? "graduated"
+          : "promoted";
+        const assignedRoll =
+          status === "promoted"
+            ? autoMeritRoll
+              ? nextRoll++
+              : c.currentRoll
+            : c.currentRoll;
 
-      return {
-        studentProfileId: c.profileId,
-        studentId: c.studentId,
-        studentName: c.studentName,
-        departmentId: activeDeptId,
-        fromTerm: activeFromTerm || "Class 1",
-        toTerm: status === "retained" ? activeFromTerm || "Class 1" : activeToTerm,
-        fromRoll: c.currentRoll,
-        toRoll: assignedRoll,
-        meritPosition: c.meritPosition,
-        gpa: c.finalGpa,
-        totalMarks: c.totalMarks,
-        status,
-      };
-    });
+        return {
+          studentProfileId: c.profileId,
+          studentId: c.studentId,
+          studentName: c.studentName,
+          departmentId: activeDeptId,
+          fromTerm: activeFromTerm || "Class 1",
+          toTerm: status === "retained" ? activeFromTerm || "Class 1" : activeToTerm,
+          fromRoll: c.currentRoll,
+          toRoll: assignedRoll,
+          meritPosition: c.meritPosition,
+          gpa: c.finalGpa,
+          totalMarks: c.totalMarks,
+          status,
+        };
+      });
 
-    bdEducationService.executeBatchPromotion({
-      entries,
-      academicYear,
-      actorName: currentUser?.full_name || "Admin",
-    });
+      await bdEducationService.executeBatchPromotion({
+        entries,
+        academicYear,
+        actorName: currentUser?.full_name || "Admin",
+      });
 
-    setExcludedIds(new Set());
-    setTick((t) => t + 1);
-    const promotedCount = entries.filter((e) => e.status !== "retained").length;
-    setToastMsg(
-      `Successfully promoted ${promotedCount} students from ${activeFromTerm} to ${activeToTerm} (${
-        autoMeritRoll ? "new merit-based class rolls assigned" : "existing rolls preserved"
-      }).`
-    );
+      setExcludedIds(new Set());
+      setTick((t) => t + 1);
+      const promotedCount = entries.filter((e) => e.status !== "retained").length;
+      setToastMsg(
+        `Successfully processed ${promotedCount} students from ${activeFromTerm} to ${activeToTerm} (${
+          autoMeritRoll ? "new merit-based class rolls assigned" : "existing rolls preserved"
+        }).`
+      );
+    } finally {
+      setIsPromoting(false);
+    }
   };
 
   return (
@@ -197,7 +355,9 @@ export default function AdminPromotionPage() {
               </label>
               <Select
                 value={activeDeptId}
+                disabled={isDeptAdmin}
                 onChange={(val) => {
+                  if (isDeptAdmin) return;
                   setSelectedDeptId(val);
                   setFromTerm("");
                   setToTerm("");
@@ -273,7 +433,7 @@ export default function AdminPromotionPage() {
               variant="primary"
               size="md"
               onClick={handleRunPromotion}
-              disabled={candidates.length === 0}
+              disabled={candidates.length === 0 || isPromoting}
             >
               <UserCheck className="w-4 h-4" />
               <span>
@@ -361,12 +521,16 @@ export default function AdminPromotionPage() {
                         {willPromote ? String(newRoll).padStart(2, "0") : "—"}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums text-fg">
-                        {c.finalGpa.toFixed(2)}
+                        {!isDemoMode && !c.hasGrades ? "0.00" : c.finalGpa.toFixed(2)}
                       </td>
                       <td className="py-3 px-4">
-                        <Badge variant={willPromote ? "success" : "warning"}>
-                          {willPromote ? activeToTerm : "Retained"}
-                        </Badge>
+                        {!isDemoMode && !c.hasGrades ? (
+                          <Badge variant="neutral">Pending</Badge>
+                        ) : (
+                          <Badge variant={willPromote ? "success" : "warning"}>
+                            {willPromote ? activeToTerm : "Retained"}
+                          </Badge>
+                        )}
                       </td>
                     </tr>
                   );

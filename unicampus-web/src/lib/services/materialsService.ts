@@ -99,12 +99,6 @@ class MaterialsService {
     departmentId?: string;
     departmentCode?: string;
   }): CourseGroup[] {
-    if (options.isDemoMode) {
-      // Merge any custom teacher-uploaded materials on top of demo COURSE_GROUPS
-      const stored = readStoredMaterials();
-      if (stored.length === 0) return COURSE_GROUPS;
-    }
-
     const stored = readStoredMaterials();
     if (options.isDemoMode && stored.length === 0) {
       return COURSE_GROUPS;
@@ -129,7 +123,7 @@ class MaterialsService {
       return !m.departmentId;
     });
 
-    const source = filtered.length > 0 ? filtered : stored;
+    const source = filtered;
     const grouped = new Map<string, MaterialItem[]>();
     const titleByCode = new Map<string, string>();
 
@@ -191,6 +185,9 @@ class MaterialsService {
         params.file,
         params.courseCode
       );
+      if (!fileUrl) {
+        throw new Error("Could not obtain storage URL for uploaded course material.");
+      }
     }
 
     const newItem: SyncCourseMaterial = {
@@ -210,11 +207,15 @@ class MaterialsService {
       createdAt: new Date().toISOString(),
     };
 
+    if (supabaseSyncBridge.isLive()) {
+      const ok = await supabaseSyncBridge.createCourseMaterial(newItem);
+      if (!ok) {
+        throw new Error("Failed to publish material metadata to Supabase.");
+      }
+    }
+
     const current = readStoredMaterials();
     writeStoredMaterials([newItem, ...current]);
-    if (supabaseSyncBridge.isLive()) {
-      void supabaseSyncBridge.createCourseMaterial(newItem);
-    }
     return newItem;
   }
 

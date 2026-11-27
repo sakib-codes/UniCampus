@@ -25,6 +25,7 @@ interface SelectedCoursesBasketProps {
   offerings: AdvisingCourse[];
   clashes: AdvisingClash[];
   status: "draft" | "submitted" | "approved";
+  hasHold?: boolean;
   minCredits?: number;
   maxCredits?: number;
   honorMaxCredits?: number;
@@ -43,6 +44,7 @@ export function SelectedCoursesBasket({
   offerings,
   clashes,
   status,
+  hasHold = false,
   minCredits = 12.0,
   maxCredits = 21.0,
   honorMaxCredits = 24.0,
@@ -87,6 +89,7 @@ export function SelectedCoursesBasket({
     totalCredits > 0 &&
     totalCredits < MIN_FULL_TIME_CREDITS;
   const canSubmit =
+    !hasHold &&
     status === "draft" &&
     details.length > 0 &&
     totalCredits >= MIN_FULL_TIME_CREDITS &&
@@ -272,9 +275,10 @@ export function SelectedCoursesBasket({
                   ) : (
                     <button
                       type="button"
+                      disabled={hasHold}
                       onClick={() => onRemoveItem(item.courseCode)}
                       aria-label={`Remove ${item.courseCode}`}
-                      className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-fg-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer"
+                      className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-fg-muted hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -337,8 +341,9 @@ export function SelectedCoursesBasket({
             {status === "submitted" && (
               <button
                 type="button"
+                disabled={hasHold}
                 onClick={onWithdraw}
-                className="w-full text-center text-xs text-fg-muted hover:text-danger font-medium transition-colors py-1 cursor-pointer"
+                className="w-full text-center text-xs text-fg-muted hover:text-danger disabled:opacity-40 disabled:cursor-not-allowed font-medium transition-colors py-1 cursor-pointer"
               >
                 Withdraw &amp; Unlock Draft
               </button>

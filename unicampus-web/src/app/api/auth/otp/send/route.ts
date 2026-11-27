@@ -93,43 +93,100 @@ export async function POST(req: NextRequest) {
       verified: false,
     });
 
-    let deliveryMode: "supabase-email" | "supabase-sms" | "sandbox-preview" = "sandbox-preview";
+    const isSandboxAllowed =
+      process.env.NODE_ENV !== "production" ||
+      process.env.ALLOW_SANDBOX_OTP === "true";
 
-    // Attempt live Supabase Auth OTP delivery + Postgres ledger persistence
-    if (isSupabaseConfigured()) {
-      const serverClient = getSupabaseServerClient();
-      if (serverClient) {
-        // Persist hashed OTP in Postgres when service role key is present
-        if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
-          await serverClient.from("verification_otps").insert({
-            channel,
-            target,
-            code_hash: codeHash,
-            expires_at: new Date(expiresAtMs).toISOString(),
-          });
-        }
+    let deliveryMode:
+      | "email-provider"
+      | "supabase-email"
+      | "supabase-sms"
+      | "sandbox-preview" = "sandbox-preview";
 
-        // Attempt live Supabase Auth Email OTP (works out of the box on Supabase)
-        if (channel === "email") {
-          const { error: otpErr } = await serverClient.auth.signInWithOtp({
-            email: target,
-            options: { shouldCreateUser: false },
+    const serverClient = isSupabaseConfigured() ? getSupabaseServerClient() : null;
+
+    // Persist hashed OTP in Postgres when service role key is present
+    if (serverClient && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      const { error: insertErr } = await serverClient
+        .from("verification_otps")
+        .insert({
+          channel,
+          target,
+          code_hash: codeHash,
+          expires_at: new Date(expiresAtMs).toISOString(),
+        });
+      if (insertErr) {
+        console.error("[OTP] Failed to persist verification_otps:", insertErr.message);
+      }
+    }
+
+    // Attempt live email OTP delivery
+    if (channel === "email") {
+      if (process.env.RESEND_API_KEY) {
+        try {
+          const fromEmail =
+            process.env.OTP_FROM_EMAIL || "UniCampus <onboarding@resend.dev>";
+          const resendRes = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from: fromEmail,
+              to: [target],
+              subject: "Your UniCampus verification code",
+              text: `Your UniCampus verification code is ${code}. It expires in 5 minutes.`,
+              html: `<p>Your UniCampus verification code is <strong style="font-size:18px;letter-spacing:2px;">${code}</strong>.</p><p>This code expires in 5 minutes.</p>`,
+            }),
           });
-          if (!otpErr) {
-            deliveryMode = "supabase-email";
+          if (resendRes.ok) {
+            deliveryMode = "email-provider";
+          } else {
+            const errBody = await resendRes.text().catch(() => "");
+            console.error(
+              `[OTP] Resend delivery failed (${resendRes.status}):`,
+              errBody || resendRes.statusText
+            );
           }
+        } catch (resendErr) {
+          console.error(
+            "[OTP] Resend request error:",
+            resendErr instanceof Error ? resendErr.message : resendErr
+          );
         }
-
-        // Attempt live Supabase Auth Phone OTP (works when Twilio/MessageBird/Vonage is enabled in Supabase)
-        if (channel === "phone" && process.env.SUPABASE_SMS_ENABLED === "true") {
-          const { error: smsErr } = await serverClient.auth.signInWithOtp({
-            phone: target,
-          });
-          if (!smsErr) {
-            deliveryMode = "supabase-sms";
-          }
+      } else if (serverClient && body.existingUserOnly === true) {
+        // Only invoke Supabase signInWithOtp(shouldCreateUser: false) for existing users
+        const { error: otpErr } = await serverClient.auth.signInWithOtp({
+          email: target,
+          options: { shouldCreateUser: false },
+        });
+        if (!otpErr) {
+          deliveryMode = "supabase-email";
         }
       }
+    }
+
+    // Attempt live Supabase Auth Phone OTP (when SMS provider is enabled in Supabase)
+    if (
+      channel === "phone" &&
+      serverClient &&
+      process.env.SUPABASE_SMS_ENABLED === "true"
+    ) {
+      const { error: smsErr } = await serverClient.auth.signInWithOtp({
+        phone: target,
+      });
+      if (!smsErr) {
+        deliveryMode = "supabase-sms";
+      }
+    }
+
+    if (deliveryMode === "sandbox-preview" && !isSandboxAllowed) {
+      otpMemoryStore.delete(storeKey);
+      return NextResponse.json(
+        { error: "Verification email/SMS provider is not configured in production." },
+        { status: 503, headers: rl.headers }
+      );
     }
 
     return NextResponse.json(
@@ -139,8 +196,8 @@ export async function POST(req: NextRequest) {
         target,
         expiresInSeconds: 300,
         deliveryMode,
-        // Expose sandbox preview code only when external email/SMS provider is not active
-        sandboxCode: deliveryMode === "sandbox-preview" ? code : undefined,
+        sandboxCode:
+          deliveryMode === "sandbox-preview" && isSandboxAllowed ? code : undefined,
       },
       { status: 200, headers: rl.headers }
     );

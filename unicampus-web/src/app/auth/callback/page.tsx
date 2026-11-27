@@ -38,10 +38,10 @@ export default function AuthCallbackPage() {
           await client.auth.exchangeCodeForSession(code);
         }
 
-        const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-        const user = sessionData.session?.user;
+        const { data: userData, error: userErr } = await client.auth.getUser();
+        const user = userData.user;
 
-        if (sessionErr || !user) {
+        if (userErr || !user) {
           if (active) router.replace("/login?oauth_error=session_failed");
           return;
         }
@@ -76,6 +76,8 @@ export default function AuthCallbackPage() {
           profile.account_status || (profile.is_approved ? "active" : "pending");
 
         if (accountStatus === "rejected") {
+          await client.auth.signOut();
+          if (!active) return;
           router.replace(
             `/login?oauth_status=rejected&reason=${encodeURIComponent(
               profile.rejection_reason || "Please review admin feedback."
@@ -84,10 +86,14 @@ export default function AuthCallbackPage() {
           return;
         }
         if (accountStatus === "suspended") {
+          await client.auth.signOut();
+          if (!active) return;
           router.replace("/login?oauth_status=suspended");
           return;
         }
         if (accountStatus === "pending" || !profile.is_approved) {
+          await client.auth.signOut();
+          if (!active) return;
           router.replace("/login?oauth_status=pending");
           return;
         }

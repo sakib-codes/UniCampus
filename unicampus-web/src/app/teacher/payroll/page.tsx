@@ -4,8 +4,12 @@ import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { Download } from "lucide-react";
 import { TeacherRoleGate } from "@/components/teacher/TeacherRoleGate";
 import { Tabs, TabPanel } from "@/components/ui/Tabs";
-import { Toast } from "@/components/ui/Toast";
+import { Toast, type ToastTone } from "@/components/ui/Toast";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  readAdminSettings,
+} from "@/lib/adminSettings";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { adminService } from "@/lib/services/adminService";
 import type { TeacherWage } from "@/types/admin";
@@ -28,14 +32,26 @@ export default function TeacherPayrollPage() {
 
 function TeacherPayrollContent() {
   const { currentUser, isDemoMode } = useAdminAuth();
-  const faculty = useMemo(
-    () => resolveFacultyIdentity(currentUser, isDemoMode, adminService.getDepartments()),
-    [currentUser, isDemoMode]
+  const [syncTick, setSyncTick] = useState(0);
+  const [maintenanceLocked, setMaintenanceLocked] = useState(
+    () => readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
   );
+  const faculty = useMemo(() => {
+    void syncTick;
+    return resolveFacultyIdentity(
+      currentUser,
+      isDemoMode,
+      adminService.getDepartments()
+    );
+  }, [currentUser, isDemoMode, syncTick]);
   const [wages, setWages] = useState<TeacherWage[]>([]);
   const [activeTab, setActiveTab] = useState<"ledger" | "payout">("ledger");
   const [selectedWageForSlip, setSelectedWageForSlip] = useState<TeacherWage | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone: ToastTone;
+  }>({ open: false, message: "", tone: "success" });
 
   // Filters state
   const [searchQuery, setSearchQuery] = useState("");
@@ -45,13 +61,30 @@ function TeacherPayrollContent() {
   const [toDate, setToDate] = useState("");
 
   // Payout preference state for KPI strip
-  const [payoutInfo, setPayoutInfo] = useState<{ channel: string; details: string }>({
-    channel: "Bank Transfer",
-    details: "DBBL •••• 4821",
+  const [payoutInfo, setPayoutInfo] = useState<{ channel: string; details: string }>(() => {
+    const savedPrefs = currentUser?.payout_preferences as
+      | Partial<PayoutPreferences>
+      | null
+      | undefined;
+    if (savedPrefs?.channel === "bkash" && savedPrefs.bkashNumber) {
+      return { channel: "bKash Payroll", details: savedPrefs.bkashNumber };
+    }
+    if (savedPrefs?.channel === "sslcommerz" && savedPrefs.sslPayoutId) {
+      return { channel: "SSLCommerz Direct", details: savedPrefs.sslPayoutId };
+    }
+    if (savedPrefs?.channel === "bank" && savedPrefs.bankName) {
+      return {
+        channel: "Bank Transfer",
+        details: `${savedPrefs.bankName}${savedPrefs.accountNumber ? ` (${savedPrefs.accountNumber})` : ""}`,
+      };
+    }
+    return isDemoMode
+      ? { channel: "Bank Transfer", details: "DBBL •••• 4821" }
+      : { channel: "Not Configured", details: "Configure payout account" };
   });
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
+  const showToast = useCallback((msg: string, tone: ToastTone = "success") => {
+    setToast({ open: true, message: msg, tone });
   }, []);
 
   // Synchronize wages dataset for active faculty member
@@ -68,24 +101,39 @@ function TeacherPayrollContent() {
   }, [faculty.id, faculty.facultyCode, faculty.name, isDemoMode]);
 
   useEffect(() => {
-    void adminService.hydrateFromSupabase();
+    void adminService.hydrateFromSupabase().then((h) => {
+      if (h) setSyncTick((v) => v + 1);
+    });
     queueMicrotask(() => {
       reloadWages();
     });
 
     // Live sync with Admin finance disbursements and cross-tab/local-storage updates
     const handleSync = () => {
+      setSyncTick((v) => v + 1);
       reloadWages();
     };
+    const syncMaintenance = () => {
+      setMaintenanceLocked(
+        readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
+      );
+    };
+    syncMaintenance();
 
     window.addEventListener("unicampus:finance-updated", handleSync);
+    window.addEventListener("unicampus:departments-updated", handleSync);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", handleSync);
+    window.addEventListener("storage", syncMaintenance);
 
     return () => {
       window.removeEventListener("unicampus:finance-updated", handleSync);
+      window.removeEventListener("unicampus:departments-updated", handleSync);
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", handleSync);
+      window.removeEventListener("storage", syncMaintenance);
     };
-  }, [reloadWages]);
+  }, [currentUser?.role, reloadWages]);
 
   // Current month wage (e.g. November 2026 or most recent)
   const currentMonthWage = useMemo(() => {
@@ -210,37 +258,49 @@ function TeacherPayrollContent() {
     ]);
 
     const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+    const fileName = `Faculty_Payroll_Statement_${faculty.facultyCode || "2026"}.csv`;
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `Faculty_Payroll_Statement_${faculty.facultyCode || "2026"}.csv`;
+    link.download = fileName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    showToast("Exported Faculty_Payroll_Statement_FAC-1042_2026.csv successfully.");
+    showToast(`Exported ${fileName} successfully.`);
   };
 
-  const handlePreferencesSaved = useCallback((prefs: PayoutPreferences) => {
-    if (prefs.channel === "bank") {
-      setPayoutInfo({
-        channel: "Bank Transfer",
-        details: `${prefs.bankName} (${prefs.accountNumber})`,
-      });
-    } else if (prefs.channel === "bkash") {
-      setPayoutInfo({
-        channel: "bKash Payroll",
-        details: prefs.bkashNumber,
-      });
-    } else {
-      setPayoutInfo({
-        channel: "SSLCommerz Direct",
-        details: prefs.sslPayoutId,
-      });
-    }
-  }, []);
+  const handlePreferencesSaved = useCallback(
+    (prefs: PayoutPreferences) => {
+      if (prefs.channel === "bank") {
+        setPayoutInfo(
+          prefs.bankName || prefs.accountNumber
+            ? {
+                channel: "Bank Transfer",
+                details: [prefs.bankName, prefs.accountNumber ? `(${prefs.accountNumber})` : ""]
+                  .filter(Boolean)
+                  .join(" "),
+              }
+            : { channel: "Not Configured", details: "Configure payout account" }
+        );
+      } else if (prefs.channel === "bkash") {
+        setPayoutInfo(
+          prefs.bkashNumber
+            ? { channel: "bKash Payroll", details: prefs.bkashNumber }
+            : { channel: "Not Configured", details: "Configure payout account" }
+        );
+      } else {
+        setPayoutInfo(
+          prefs.sslPayoutId
+            ? { channel: "SSLCommerz Direct", details: prefs.sslPayoutId }
+            : { channel: "Not Configured", details: "Configure payout account" }
+        );
+      }
+    },
+    []
+  );
 
   const tabOptions = [
     {
@@ -288,6 +348,7 @@ function TeacherPayrollContent() {
         currentMonthWage={currentMonthWage}
         ytdDisbursedTotal={ytdDisbursedTotal}
         primaryPayoutMethod={payoutInfo}
+        isDemoMode={isDemoMode}
         onManagePayout={() => setActiveTab("payout")}
       />
 
@@ -334,6 +395,7 @@ function TeacherPayrollContent() {
           <PayoutPreferencesForm
             onSaved={handlePreferencesSaved}
             onShowToast={showToast}
+            maintenanceLocked={maintenanceLocked}
           />
         )}
       </TabPanel>
@@ -341,6 +403,12 @@ function TeacherPayrollContent() {
       {/* Salary Slip Modal */}
       <SalarySlipModal
         wage={selectedWageForSlip}
+        faculty={{
+          name: faculty.name,
+          facultyCode: faculty.facultyCode,
+          departmentName: faculty.departmentName,
+          designation: faculty.designation,
+        }}
         open={Boolean(selectedWageForSlip)}
         onClose={() => setSelectedWageForSlip(null)}
         onShowToast={showToast}
@@ -348,10 +416,10 @@ function TeacherPayrollContent() {
 
       {/* Global Toast */}
       <Toast
-        open={Boolean(toastMessage)}
-        onClose={() => setToastMessage(null)}
-        message={toastMessage}
-        tone="success"
+        open={toast.open}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
+        message={toast.message}
+        tone={toast.tone}
         durationMs={3500}
       />
     </div>

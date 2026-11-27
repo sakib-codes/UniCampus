@@ -682,9 +682,22 @@ export function buildLiveFacultyDirectory(
         qualificationsList.push(`${qual?.highest_degree || 'M.Sc. / Ph.D.'} in ${deptName}`);
       }
 
-      const officeRoom = dept?.office
-        ? `${dept.office}`
-        : `${deptCode} Academic Wing, Room ${301 + idx}`;
+      const officeRoom =
+        p.office_room ||
+        (dept?.office ? `${dept.office}` : `${deptCode} Academic Wing, Room ${301 + idx}`);
+
+      const validStatuses: FacultyStatus[] = [
+        'In Office',
+        'In Class',
+        'In Meeting',
+        'Online Consultation',
+        'On Leave',
+      ];
+      const liveStatus: FacultyStatus = validStatuses.includes(
+        p.availability_status as FacultyStatus
+      )
+        ? (p.availability_status as FacultyStatus)
+        : 'In Office';
 
       return {
         id: p.id,
@@ -702,11 +715,13 @@ export function buildLiveFacultyDirectory(
         office: officeRoom,
         email: p.email,
         phone: p.phone || '+880 1700-000000',
-        status: 'In Office',
+        status: liveStatus,
         avatar: p.avatar_url || '',
-        bio: `${p.full_name} serves as ${rawDesignation} in the ${deptName}${
-          qual?.specialization ? `, specializing in ${qual.specialization}` : ''
-        }.`,
+        bio:
+          p.bio ||
+          `${p.full_name} serves as ${rawDesignation} in the ${deptName}${
+            qual?.specialization ? `, specializing in ${qual.specialization}` : ''
+          }.`,
         qualifications: qualificationsList,
         executivePortfolios: isHod
           ? [`Head of Department (${deptCode})`, `${deptName} Curriculum Committee`]
@@ -714,8 +729,8 @@ export function buildLiveFacultyDirectory(
         courses,
         consultations: [
           {
-            day: 'Sunday & Tuesday',
-            time: '02:00 PM - 04:00 PM',
+            day: p.office_hours ? 'Office Hours' : 'Sunday & Tuesday',
+            time: p.office_hours || '02:00 PM - 04:00 PM',
             room: officeRoom,
           },
         ],

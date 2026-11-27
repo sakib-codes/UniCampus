@@ -12,6 +12,7 @@ interface PayrollKpiStripProps {
     channel: string;
     details: string;
   };
+  isDemoMode?: boolean;
   onManagePayout: () => void;
 }
 
@@ -19,14 +20,21 @@ export function PayrollKpiStrip({
   currentMonthWage,
   ytdDisbursedTotal,
   primaryPayoutMethod,
+  isDemoMode = false,
   onManagePayout,
 }: PayrollKpiStripProps) {
-  const currentNet = currentMonthWage?.net_amount ?? 85000;
-  const currentBase = currentMonthWage?.base_amount ?? 80000;
-  const currentAllowances = currentMonthWage?.allowances ?? 10000;
-  const currentDeductions = currentMonthWage?.deductions ?? 5000;
+  const currentNet = currentMonthWage?.net_amount ?? (isDemoMode ? 85000 : 0);
+  const currentBase = currentMonthWage?.base_amount ?? (isDemoMode ? 80000 : 0);
+  const currentAllowances = currentMonthWage?.allowances ?? (isDemoMode ? 10000 : 0);
+  const currentDeductions = currentMonthWage?.deductions ?? (isDemoMode ? 5000 : 0);
   const isDisbursed = currentMonthWage?.status === "Disbursed";
-  const currentMonthLabel = currentMonthWage?.month ?? "November 2026";
+  const currentMonthLabel =
+    currentMonthWage?.month ?? (isDemoMode ? "November 2026" : "No cycle recorded");
+  const grossSplitTotal = currentBase + currentAllowances;
+  const basePct =
+    grossSplitTotal > 0 ? Math.round((currentBase / grossSplitTotal) * 100) : 0;
+  const allowancePct = grossSplitTotal > 0 ? 100 - basePct : 0;
+  const isChannelConfigured = primaryPayoutMethod.channel !== "Not Configured";
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 w-full">
@@ -123,21 +131,21 @@ export function PayrollKpiStrip({
             <div
               className="bg-brand h-full"
               style={{
-                width: `${Math.round((currentBase / (currentBase + currentAllowances)) * 100)}%`,
+                width: `${basePct}%`,
               }}
               title="Base Salary"
             />
             <div
               className="bg-success h-full"
               style={{
-                width: `${Math.round((currentAllowances / (currentBase + currentAllowances)) * 100)}%`,
+                width: `${allowancePct}%`,
               }}
               title="Allowances"
             />
           </div>
-          <div className="flex items-center justify-between mt-1.5 text-[11px] text-fg-muted">
-            <span>Base (89%)</span>
-            <span>Allowances (11%)</span>
+          <div className="flex items-center justify-between mt-1.5 text-[11px] text-fg-muted tabular-nums">
+            <span>Base ({basePct}%)</span>
+            <span>Allowances ({allowancePct}%)</span>
           </div>
         </div>
       </div>
@@ -167,14 +175,21 @@ export function PayrollKpiStrip({
         </div>
 
         <div className="mt-4 pt-3 border-t border-line/60 flex items-center justify-between">
-          <span className="text-xs text-success font-medium flex items-center gap-1">
-            <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-            Active Channel
-          </span>
+          {isChannelConfigured ? (
+            <span className="text-xs text-success font-medium flex items-center gap-1">
+              <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+              Active Channel
+            </span>
+          ) : (
+            <span className="text-xs text-warning font-medium flex items-center gap-1">
+              <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+              Setup Required
+            </span>
+          )}
           <button
             type="button"
             onClick={onManagePayout}
-            className="text-xs font-semibold text-brand hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded py-1 px-1.5"
+            className="min-h-[44px] text-xs font-semibold text-brand hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded py-1 px-2"
           >
             Manage Channel →
           </button>

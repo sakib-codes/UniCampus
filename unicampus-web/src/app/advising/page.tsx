@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { Search, X, BookOpen, Lock } from "lucide-react";
-import { Badge, MotionSection, Toast } from "@/components/ui";
+import Link from "next/link";
+import { AlertCircle, ArrowRight, Search, X, BookOpen, Lock } from "lucide-react";
+import { Badge, Collapse, MotionSection, Toast } from "@/components/ui";
 import { AdvisingHeader } from "@/components/advising/AdvisingHeader";
 import { CourseOfferingCard } from "@/components/advising/CourseOfferingCard";
 import { SelectedCoursesBasket } from "@/components/advising/SelectedCoursesBasket";
@@ -22,6 +23,7 @@ import {
   PROGRAMS_UPDATED_EVENT,
 } from "@/lib/services/adminService";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import {
   BUILT_IN_ACADEMIC_PROGRAMS,
   resolveEffectiveAdvisingState,
@@ -43,7 +45,14 @@ const INITIAL_SELECTED: SelectedRegistrationItem[] = [
 
 export default function AdvisingPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const [catalogTick, setCatalogTick] = useState(0);
+
+  const hasAcademicHold = Boolean(currentUser?.academic_hold);
+  const hasFinancialHold = Boolean(currentUser?.financial_hold);
+  const hasAnyHold = hasAcademicHold || hasFinancialHold;
+  const holdReason = currentUser?.hold_reason ?? null;
 
   useEffect(() => {
     void adminService.hydrateFromSupabase().then((hydrated) => {
@@ -52,10 +61,12 @@ export default function AdvisingPage() {
     const bump = () => setCatalogTick((t) => t + 1);
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("unicampus:routines-updated", bump);
+    window.addEventListener("unicampus:advising-updated", bump);
     window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
     return () => {
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("unicampus:routines-updated", bump);
+      window.removeEventListener("unicampus:advising-updated", bump);
       window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
     };
   }, []);
@@ -141,6 +152,7 @@ export default function AdvisingPage() {
         semesterName: student.semester,
         effectiveMode: effectiveAdvisingState.effectiveMode,
         lockedCourseCodes: effectiveAdvisingState.lockedCourseCodes,
+        approvedSubmissions: advisingService.getSubmissions(),
       });
     }
 
@@ -177,9 +189,14 @@ export default function AdvisingPage() {
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [slipOpen, setSlipOpen] = useState(false);
-  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone?: "success" | "danger" | "warning";
+  }>({
     open: false,
     message: "",
+    tone: "success",
   });
 
   // Hydrate stored registration plan and listen to advisor approval/revision updates
@@ -286,11 +303,38 @@ export default function AdvisingPage() {
   };
 
   // Handlers
+  const notifyHoldBlocked = () => {
+    setToast({
+      open: true,
+      tone: "danger",
+      message:
+        holdReason ||
+        "Course advising is blocked while an academic or financial hold is active on your account.",
+    });
+  };
+
+  const notifyMaintenanceBlocked = () => {
+    setToast({
+      open: true,
+      tone: "danger",
+      message: maintenanceReason,
+    });
+  };
+
   const handleToggleAdd = (courseCode: string, defaultSectionId: string) => {
+    if (isMaintenanceLocked) {
+      notifyMaintenanceBlocked();
+      return;
+    }
+    if (hasAnyHold) {
+      notifyHoldBlocked();
+      return;
+    }
     if (status !== "draft") return;
     if (isCourseLocked(courseCode)) {
       setToast({
         open: true,
+        tone: "warning",
         message: `${courseCode} is a locked fixed-curriculum course and cannot be dropped.`,
       });
       return;
@@ -302,13 +346,21 @@ export default function AdvisingPage() {
       let updated: SelectedRegistrationItem[];
       if (exists) {
         updated = base.filter((item) => item.courseCode !== courseCode);
-        setToast({ open: true, message: `Removed ${courseCode} from registration basket.` });
+        setToast({
+          open: true,
+          tone: "success",
+          message: `Removed ${courseCode} from registration basket.`,
+        });
       } else {
         updated = [
           ...base,
           { courseCode, sectionId: defaultSectionId, addedAt: new Date().toISOString() },
         ];
-        setToast({ open: true, message: `Added ${courseCode} to registration basket.` });
+        setToast({
+          open: true,
+          tone: "success",
+          message: `Added ${courseCode} to registration basket.`,
+        });
       }
       saveState(updated, status);
       return updated;
@@ -316,6 +368,14 @@ export default function AdvisingPage() {
   };
 
   const handleSelectSection = (courseCode: string, sectionId: string) => {
+    if (isMaintenanceLocked) {
+      notifyMaintenanceBlocked();
+      return;
+    }
+    if (hasAnyHold) {
+      notifyHoldBlocked();
+      return;
+    }
     if (status !== "draft") return;
 
     setSelectedItems(() => {
@@ -338,10 +398,19 @@ export default function AdvisingPage() {
   };
 
   const handleRemoveItem = (courseCode: string) => {
+    if (isMaintenanceLocked) {
+      notifyMaintenanceBlocked();
+      return;
+    }
+    if (hasAnyHold) {
+      notifyHoldBlocked();
+      return;
+    }
     if (status !== "draft") return;
     if (isCourseLocked(courseCode)) {
       setToast({
         open: true,
+        tone: "warning",
         message: `${courseCode} is locked by your fixed curriculum and cannot be removed.`,
       });
       return;
@@ -353,24 +422,46 @@ export default function AdvisingPage() {
       saveState(updated, status);
       return updated;
     });
-    setToast({ open: true, message: `Removed ${courseCode} from basket.` });
+    setToast({
+      open: true,
+      tone: "success",
+      message: `Removed ${courseCode} from basket.`,
+    });
   };
 
   const handleSubmitPlan = () => {
+    if (isMaintenanceLocked) {
+      notifyMaintenanceBlocked();
+      return;
+    }
+    if (hasAnyHold) {
+      notifyHoldBlocked();
+      return;
+    }
     setStatus("submitted");
     setSelectedItems(effectiveSelectedItems);
     saveState(effectiveSelectedItems, "submitted");
     setToast({
       open: true,
+      tone: "success",
       message: `Registration plan submitted to ${student.advisorName} for authorization.`,
     });
   };
 
   const handleWithdrawPlan = () => {
+    if (isMaintenanceLocked) {
+      notifyMaintenanceBlocked();
+      return;
+    }
+    if (hasAnyHold) {
+      notifyHoldBlocked();
+      return;
+    }
     setStatus("draft");
     saveState(effectiveSelectedItems, "draft");
     setToast({
       open: true,
+      tone: "success",
       message: "Registration plan unlocked. You can now modify courses and sections.",
     });
   };
@@ -397,10 +488,48 @@ export default function AdvisingPage() {
     [activeOfferings]
   );
 
+  const holdBanner = (
+    <Collapse open={hasAnyHold} suppressStackMargin spacingClassName="pb-2">
+      <div className="p-4 sm:p-5 rounded-2xl bg-danger-light border border-danger/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <AlertCircle className="w-5 h-5 text-danger shrink-0 mt-0.5" />
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Badge variant="danger">
+                {hasAcademicHold && hasFinancialHold
+                  ? "Academic & Financial Hold"
+                  : hasAcademicHold
+                  ? "Academic Hold"
+                  : "Financial Hold"}
+              </Badge>
+              <span className="text-xs font-semibold text-fg">
+                Course Advising &amp; Registration Blocked
+              </span>
+            </div>
+            <p className="text-xs text-fg-muted">
+              {holdReason ||
+                "Your account currently has an active institutional hold. Adding, dropping, or submitting advising plans is disabled until the hold is resolved."}
+            </p>
+          </div>
+        </div>
+        {hasFinancialHold && (
+          <Link
+            href="/payments"
+            className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-surface border border-danger/30 text-xs font-semibold text-danger hover:bg-surface-2 transition-colors shrink-0"
+          >
+            <span>Resolve Dues</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        )}
+      </div>
+    </Collapse>
+  );
+
   // Closed Credit Mode → Read-only Fixed Curriculum Studio
   if (!effectiveAdvisingState.advisingEnabled) {
     return (
-      <>
+      <div className="w-full space-y-4">
+        {holdBanner}
         <FixedCurriculumView
           courses={activeOfferings}
           studentName={student.name}
@@ -428,12 +557,14 @@ export default function AdvisingPage() {
           batch={student.batch}
           advisorName={student.advisorName}
         />
-      </>
+      </div>
     );
   }
 
   return (
     <div className="w-full space-y-6 pb-16">
+      {holdBanner}
+
       {/* 1. Advising Page Header */}
       <MotionSection>
         <AdvisingHeader
@@ -575,7 +706,7 @@ export default function AdvisingPage() {
                     selectedSectionId={selectedItem?.sectionId}
                     onSelectSection={handleSelectSection}
                     onToggleAdd={handleToggleAdd}
-                    disabled={status !== "draft"}
+                    disabled={status !== "draft" || hasAnyHold || isMaintenanceLocked}
                   />
                 );
               })
@@ -590,6 +721,7 @@ export default function AdvisingPage() {
             offerings={activeOfferings}
             clashes={clashes}
             status={status}
+            hasHold={hasAnyHold || isMaintenanceLocked}
             minCredits={effectiveAdvisingState.minCredits}
             maxCredits={effectiveAdvisingState.maxCredits}
             honorMaxCredits={effectiveAdvisingState.honorMaxCredits}
@@ -598,7 +730,17 @@ export default function AdvisingPage() {
             perCreditRate={perCreditRate}
             baseTermFee={baseTermFee}
             onRemoveItem={handleRemoveItem}
-            onSubmit={() => setConfirmOpen(true)}
+            onSubmit={() => {
+              if (isMaintenanceLocked) {
+                notifyMaintenanceBlocked();
+                return;
+              }
+              if (hasAnyHold) {
+                notifyHoldBlocked();
+                return;
+              }
+              setConfirmOpen(true);
+            }}
             onWithdraw={handleWithdrawPlan}
             onOpenSlip={() => setSlipOpen(true)}
           />
@@ -632,6 +774,7 @@ export default function AdvisingPage() {
       <Toast
         open={toast.open}
         message={toast.message}
+        tone={toast.tone}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />
     </div>

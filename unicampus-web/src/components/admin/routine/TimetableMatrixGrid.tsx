@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { CheckCircle2, GripVertical, Plus } from "lucide-react";
+import { AlertCircle, CheckCircle2, GripVertical, Plus } from "lucide-react";
 import { TIME_SLOTS, type RoomItem, type SlotData } from "./adminRoutineData";
 
 interface TimetableSlotCellProps {
@@ -10,6 +10,7 @@ interface TimetableSlotCellProps {
   slotItem: SlotData | undefined;
   span: number;
   isActive: boolean;
+  hasConflict: boolean;
   isBreak: boolean;
   onSelectSlot: (id: string) => void;
   onBreakClick: () => void;
@@ -22,6 +23,7 @@ const TimetableSlotCell = React.memo(function TimetableSlotCell({
   slotItem,
   span,
   isActive,
+  hasConflict,
   isBreak,
   onSelectSlot,
   onBreakClick,
@@ -31,7 +33,11 @@ const TimetableSlotCell = React.memo(function TimetableSlotCell({
     const isEee = slotItem.deptType === "eee";
     const isBba = slotItem.deptType === "bba";
 
-    const cardTone = isActive
+    const cardTone = hasConflict
+      ? isActive
+        ? "bg-danger-light border-2 border-danger ring-2 ring-danger/25"
+        : "bg-danger-light/70 border-2 border-danger/80 hover:border-danger"
+      : isActive
       ? "bg-brand-soft/60 border-2 border-brand"
       : isEee
       ? "bg-success-light/60 border border-success/30 hover:border-success"
@@ -39,7 +45,9 @@ const TimetableSlotCell = React.memo(function TimetableSlotCell({
       ? "bg-warning-light/60 border border-warning/30 hover:border-warning"
       : "bg-brand-soft/40 border border-brand/30 hover:border-brand";
 
-    const titleColor = isEee
+    const titleColor = hasConflict
+      ? "text-danger"
+      : isEee
       ? "text-success"
       : isBba
       ? "text-warning"
@@ -54,14 +62,16 @@ const TimetableSlotCell = React.memo(function TimetableSlotCell({
         <button
           type="button"
           onClick={() => onSelectSlot(slotItem.id)}
-          className={`h-full w-full text-left rounded-xl p-2 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${cardTone}`}
+          className={`h-full w-full min-h-[44px] text-left rounded-xl p-2 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${cardTone}`}
         >
           <div className="flex items-start justify-between gap-1">
             <span className={`text-xs font-semibold truncate ${titleColor}`}>
               <span className="font-mono">{slotItem.courseCode}</span> •{" "}
               {slotItem.section.replace("Section ", "")}
             </span>
-            {isActive ? (
+            {hasConflict ? (
+              <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
+            ) : isActive ? (
               <CheckCircle2 className="w-3.5 h-3.5 text-brand shrink-0" />
             ) : (
               <GripVertical className="w-3.5 h-3.5 text-fg-muted/60 shrink-0" />
@@ -76,7 +86,11 @@ const TimetableSlotCell = React.memo(function TimetableSlotCell({
             <span className="font-sans text-[11px] px-1.5 py-0.5 rounded bg-surface border border-line text-fg font-semibold tabular-nums">
               {slotItem.enrolled}/{slotItem.roomCapacity}
             </span>
-            {span === 2 ? (
+            {hasConflict ? (
+              <span className="font-sans text-[11px] text-danger font-semibold">
+                Conflict
+              </span>
+            ) : span === 2 ? (
               <span className="font-sans text-[11px] text-brand font-semibold">
                 Lab Block
               </span>
@@ -120,6 +134,8 @@ interface TimetableMatrixGridProps {
   deptFilter: string;
   activeSlotId: string | null;
   showUtilization: boolean;
+  conflictingSlotIds?: Set<string>;
+  workingDaysCount?: number;
   onSelectSlot: (id: string) => void;
   onBreakClick: () => void;
   onAssignFreeSlot: (room: RoomItem, slotIdx: number) => void;
@@ -132,10 +148,27 @@ export function TimetableMatrixGrid({
   deptFilter,
   activeSlotId,
   showUtilization,
+  conflictingSlotIds,
+  workingDaysCount = 5,
   onSelectSlot,
   onBreakClick,
   onAssignFreeSlot,
 }: TimetableMatrixGridProps) {
+  const nonBreakSlotsCount = Math.max(1, TIME_SLOTS.filter((t) => !t.isBreak).length);
+  const safeWorkingDays = Math.max(1, workingDaysCount);
+  const possibleUnitsPerRoom = nonBreakSlotsCount * safeWorkingDays;
+  const totalOccupiedUnits = rooms.reduce((sum, room) => {
+    const roomUnits = slots
+      .filter((s) => s.room === room.name)
+      .reduce((acc, s) => acc + Math.max(1, s.slotSpan ?? 1), 0);
+    return sum + roomUnits;
+  }, 0);
+  const totalPossibleUnits = Math.max(1, rooms.length * possibleUnitsPerRoom);
+  const totalUtilizationPct =
+    rooms.length === 0
+      ? 0
+      : Math.min(100, (totalOccupiedUnits / totalPossibleUnits) * 100);
+
   return (
     <div className="w-full lg:flex-1 min-w-0 bg-surface rounded-2xl border border-line overflow-hidden flex flex-col">
       <div className="overflow-x-auto w-full">
@@ -179,7 +212,7 @@ export function TimetableMatrixGrid({
           {/* Matrix Rows */}
           {rooms.length === 0 ? (
             <div className="py-12 px-6 text-center text-xs text-fg-muted">
-              No rooms match the selected capacity filter.
+              No rooms match the selected building or capacity filter.
             </div>
           ) : (
             rooms.map((room) => {
@@ -190,6 +223,13 @@ export function TimetableMatrixGrid({
                   (deptFilter === "all" ||
                     s.deptType === deptFilter ||
                     (deptFilter === "cse" && s.deptType === "lab"))
+              );
+              const roomWeeklyUnits = slots
+                .filter((s) => s.room === room.name)
+                .reduce((acc, s) => acc + Math.max(1, s.slotSpan ?? 1), 0);
+              const roomUtilPct = Math.min(
+                100,
+                Math.round((roomWeeklyUnits / possibleUnitsPerRoom) * 100)
               );
 
               const cells: React.ReactNode[] = [];
@@ -208,6 +248,7 @@ export function TimetableMatrixGrid({
                     slotItem={slotItem}
                     span={span}
                     isActive={Boolean(slotItem && activeSlotId === slotItem.id)}
+                    hasConflict={Boolean(slotItem && conflictingSlotIds?.has(slotItem.id))}
                     isBreak={Boolean(TIME_SLOTS[currentIdx].isBreak)}
                     onSelectSlot={onSelectSlot}
                     onBreakClick={onBreakClick}
@@ -231,12 +272,12 @@ export function TimetableMatrixGrid({
                         {showUtilization && (
                           <span
                             className={`font-sans tabular-nums text-[11px] px-1 py-0.5 rounded shrink-0 ${
-                              room.util === "Maint"
-                                ? "bg-warning-light text-warning border border-warning/20"
+                              roomUtilPct === 0
+                                ? "bg-surface text-fg-muted border border-line"
                                 : "bg-success-light text-success border border-success/20"
                             }`}
                           >
-                            {room.util}
+                            {roomUtilPct}%
                           </span>
                         )}
                       </div>
@@ -275,7 +316,7 @@ export function TimetableMatrixGrid({
             <div className="flex items-center gap-2">
               <span>Total Weekly Capacity Utilization:</span>
               <span className="font-semibold text-fg font-sans tabular-nums">
-                78.4%
+                {totalUtilizationPct.toFixed(1)}%
               </span>
             </div>
           </div>

@@ -1,4 +1,15 @@
-export type GradeScale = "A+" | "A" | "A-" | "B+" | "B" | "B-" | "C+" | "C" | "F";
+export type GradeScale =
+  | "A+"
+  | "A"
+  | "A-"
+  | "B+"
+  | "B"
+  | "B-"
+  | "C+"
+  | "C"
+  | "D"
+  | "F"
+  | "Not Graded";
 
 export interface CourseRecord {
   code: string;
@@ -10,6 +21,7 @@ export interface CourseRecord {
   gradePoint: number;
   status: "Completed" | "In Progress";
   semester: string;
+  examTermName?: string | null;
 }
 
 export interface SemesterMilestone {
@@ -625,5 +637,7 @@ export const gradePointsMap: Record<GradeScale, number> = {
   "B-": 2.75,
   "C+": 2.50,
   "C": 2.25,
+  "D": 2.00,
   "F": 0.00,
+  "Not Graded": 0.00,
 };

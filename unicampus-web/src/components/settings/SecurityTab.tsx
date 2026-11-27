@@ -1,11 +1,36 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import { KeyRound, Monitor, Smartphone } from "lucide-react";
 import { Switch } from "@/components/common/Switch";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SETTINGS_INPUT_CLASS, type SettingsFormState } from "./settingsTypes";
+
+function summarizeUserAgent(ua: string): string {
+  if (!ua) return "Current Web Browser • Active now";
+  const browser = ua.includes("Edg/")
+    ? "Microsoft Edge"
+    : ua.includes("Chrome/") && !ua.includes("Chromium")
+    ? "Google Chrome"
+    : ua.includes("Firefox/")
+    ? "Mozilla Firefox"
+    : ua.includes("Safari/") && !ua.includes("Chrome/")
+    ? "Safari"
+    : "Web Browser";
+  const os = ua.includes("Windows")
+    ? "Windows"
+    : ua.includes("Mac OS X")
+    ? "macOS"
+    : ua.includes("Android")
+    ? "Android"
+    : ua.includes("iPhone") || ua.includes("iPad")
+    ? "iOS"
+    : ua.includes("Linux")
+    ? "Linux"
+    : "Desktop";
+  return `${browser} on ${os} • Active session`;
+}
 
 interface SecurityTabProps {
   twoFactor: boolean;
@@ -13,6 +38,8 @@ interface SecurityTabProps {
   newPassword: string;
   confirmPassword: string;
   otherSessionsActive: boolean;
+  isDemoMode?: boolean;
+  isMaintenanceLocked?: boolean;
   onToggleTwoFactor: (val: boolean) => void;
   onCurrentPasswordChange: (val: string) => void;
   onNewPasswordChange: (val: string) => void;
@@ -27,6 +54,8 @@ export const SecurityTab = memo(function SecurityTab({
   newPassword,
   confirmPassword,
   otherSessionsActive,
+  isDemoMode = false,
+  isMaintenanceLocked = false,
   onToggleTwoFactor,
   onCurrentPasswordChange,
   onNewPasswordChange,
@@ -34,6 +63,13 @@ export const SecurityTab = memo(function SecurityTab({
   onPasswordSubmit,
   onSignOutOtherSessions,
 }: SecurityTabProps) {
+  const [browserSummary, setBrowserSummary] = useState("Current Web Browser • Active now");
+
+  useEffect(() => {
+    if (typeof navigator === "undefined") return;
+    const summary = summarizeUserAgent(navigator.userAgent);
+    queueMicrotask(() => setBrowserSummary(summary));
+  }, []);
   return (
     <div className="space-y-5 max-w-3xl">
       {/* Two-Factor Authentication */}
@@ -53,7 +89,10 @@ export const SecurityTab = memo(function SecurityTab({
           </div>
           <Switch
             checked={twoFactor}
-            onChange={onToggleTwoFactor}
+            onChange={(val) => {
+              if (!isMaintenanceLocked) onToggleTwoFactor(val);
+            }}
+            disabled={isMaintenanceLocked}
             ariaLabel="Toggle two-factor authentication"
           />
         </div>
@@ -94,6 +133,7 @@ export const SecurityTab = memo(function SecurityTab({
             <input
               id="settings-current-password"
               type="password"
+              disabled={isMaintenanceLocked}
               value={currentPassword}
               onChange={(e) => onCurrentPasswordChange(e.target.value)}
               placeholder="Enter current password"
@@ -111,6 +151,7 @@ export const SecurityTab = memo(function SecurityTab({
             <input
               id="settings-new-password"
               type="password"
+              disabled={isMaintenanceLocked}
               value={newPassword}
               onChange={(e) => onNewPasswordChange(e.target.value)}
               placeholder="Minimum 8 characters"
@@ -128,6 +169,7 @@ export const SecurityTab = memo(function SecurityTab({
             <input
               id="settings-confirm-password"
               type="password"
+              disabled={isMaintenanceLocked}
               value={confirmPassword}
               onChange={(e) => onConfirmPasswordChange(e.target.value)}
               placeholder="Re-enter new password"
@@ -137,7 +179,7 @@ export const SecurityTab = memo(function SecurityTab({
         </div>
 
         <div className="flex justify-end pt-2">
-          <Button type="submit" variant="secondary" size="sm">
+          <Button type="submit" variant="secondary" size="sm" disabled={isMaintenanceLocked}>
             Update Password
           </Button>
         </div>
@@ -158,6 +200,7 @@ export const SecurityTab = memo(function SecurityTab({
             <Button
               variant="secondary"
               size="sm"
+              disabled={isMaintenanceLocked}
               onClick={onSignOutOtherSessions}
             >
               Sign out other sessions
@@ -173,10 +216,10 @@ export const SecurityTab = memo(function SecurityTab({
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-medium text-fg truncate">
-                  Current Desktop Session
+                  Current Browser Session
                 </p>
-                <p className="text-xs text-fg-muted">
-                  Chrome on Linux • Dhaka, BD • Active now
+                <p className="text-xs text-fg-muted truncate">
+                  {browserSummary}
                 </p>
               </div>
             </div>
@@ -191,14 +234,16 @@ export const SecurityTab = memo(function SecurityTab({
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-fg truncate">
-                    UniCampus Mobile Companion
+                    Other Active Sessions
                   </p>
                   <p className="text-xs text-fg-muted">
-                    Android • Dhaka, BD • Last active 2 hours ago
+                    {isDemoMode
+                      ? "Preview: additional browser or device logins"
+                      : "Other browsers or devices signed in via Supabase Auth"}
                   </p>
                 </div>
               </div>
-              <Badge variant="neutral">Active</Badge>
+              <Badge variant="neutral">Revocable</Badge>
             </div>
           )}
         </div>

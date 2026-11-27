@@ -86,15 +86,15 @@ export const MaterialResourceRow = memo(function MaterialResourceRow({
           title="Preview In-Browser"
           aria-label={`Preview ${item.title}`}
           onClick={() => onPreview(item)}
-          className="min-w-[36px] min-h-[36px] rounded-lg bg-surface hover:bg-canvas border border-line text-fg-muted hover:text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="min-w-[44px] min-h-[44px] rounded-lg bg-surface hover:bg-canvas border border-line text-fg-muted hover:text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         >
-          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+          <Eye className="w-4 h-4" aria-hidden="true" />
         </button>
 
         <button
           type="button"
           onClick={() => onDownload(item)}
-          className="min-h-[36px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="min-h-[44px] px-3.5 rounded-lg bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" />
           <span>{isDownloading ? "Downloading..." : "Download"}</span>
@@ -107,16 +107,16 @@ export const MaterialResourceRow = memo(function MaterialResourceRow({
             aria-label={`More options for ${item.title}`}
             aria-expanded={isMenuOpen}
             onClick={() => onToggleMenu(item.id)}
-            className="min-w-[36px] min-h-[36px] rounded-lg bg-surface hover:bg-canvas border border-line text-fg-muted hover:text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="min-w-[44px] min-h-[44px] rounded-lg bg-surface hover:bg-canvas border border-line text-fg-muted hover:text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           >
-            <MoreVertical className="w-3.5 h-3.5" aria-hidden="true" />
+            <MoreVertical className="w-4 h-4" aria-hidden="true" />
           </button>
           {isMenuOpen && (
-            <div className="absolute right-0 top-10 w-40 py-1 bg-surface border border-line rounded-xl shadow-md z-20 text-xs">
+            <div className="absolute right-0 top-12 w-44 py-1 bg-surface border border-line rounded-xl shadow-md z-20 text-xs">
               <button
                 type="button"
                 onClick={() => onToggleSave(item.id)}
-                className="w-full min-h-[36px] px-3 py-1.5 text-left text-fg hover:bg-surface-2 flex items-center gap-2 cursor-pointer"
+                className="w-full min-h-[44px] px-3 py-1.5 text-left text-fg hover:bg-surface-2 flex items-center gap-2 cursor-pointer"
               >
                 <Bookmark
                   className={`w-3.5 h-3.5 ${
@@ -129,7 +129,7 @@ export const MaterialResourceRow = memo(function MaterialResourceRow({
               <button
                 type="button"
                 onClick={() => onCopyLink(item)}
-                className="w-full min-h-[36px] px-3 py-1.5 text-left text-fg hover:bg-surface-2 flex items-center gap-2 cursor-pointer"
+                className="w-full min-h-[44px] px-3 py-1.5 text-left text-fg hover:bg-surface-2 flex items-center gap-2 cursor-pointer"
               >
                 {isCopied ? (
                   <Check className="w-3.5 h-3.5 text-success" aria-hidden="true" />
@@ -189,10 +189,10 @@ export const CourseResourceGroup = memo(function CourseResourceGroup({
         <button
           type="button"
           onClick={() => onDownloadAll(group.courseCode)}
-          className="min-h-[38px] px-3.5 rounded-xl bg-surface-2 hover:bg-canvas border border-line text-xs font-semibold text-fg transition-colors flex items-center gap-1.5 self-start sm:self-center cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-canvas border border-line text-xs font-semibold text-fg transition-colors flex items-center gap-1.5 self-start sm:self-center cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         >
           <FolderDown className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
-          <span>Download All (.ZIP)</span>
+          <span>Export Index (.TXT)</span>
         </button>
       </div>
 

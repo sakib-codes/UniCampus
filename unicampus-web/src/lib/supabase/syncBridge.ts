@@ -2,6 +2,7 @@ import {
   createEphemeralAuthClient,
   getSupabaseClient,
   isSupabaseConfigured,
+  resolveStorageAccessUrl,
 } from "@/lib/supabase/client";
 import { queryWithSwr, invalidateQueryCache } from "@/lib/scalability/queryCache";
 import { supabaseCircuitBreaker, withExponentialBackoff } from "@/lib/scalability/resilience";
@@ -51,6 +52,65 @@ export function generateClientUuid(): string {
     return v.toString(16);
   });
 }
+
+function generateRandomTempPassword(length: number = 14): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$%";
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint32Array(length);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => chars[b % chars.length]).join("");
+  }
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+export interface SyncDatabaseTableStatus {
+  table: string;
+  rows: number | null;
+  ok: boolean;
+}
+
+export interface SyncDatabaseDiagnostics {
+  isLive: boolean;
+  latencyMs: number;
+  totalRows: number;
+  tableCount: number;
+  tables: SyncDatabaseTableStatus[];
+  buckets: Array<{
+    name: string;
+    visibility: "Public" | "Private";
+    purpose: string;
+  }>;
+}
+
+export const DIAGNOSTIC_SCHEMA_TABLES = [
+  "profiles",
+  "user_roles",
+  "departments",
+  "semesters",
+  "subjects",
+  "class_routines",
+  "notices",
+  "payments",
+  "teacher_wages",
+  "student_grades",
+  "course_materials",
+  "attendance_sessions",
+  "attendance_records",
+  "direct_messages",
+  "student_invoices",
+] as const;
+
+export const STORAGE_BUCKET_INVENTORY: SyncDatabaseDiagnostics["buckets"] = [
+  { name: "avatars", visibility: "Public", purpose: "User & institution branding logos" },
+  { name: "academic-documents", visibility: "Private", purpose: "Marksheets, IDs, CVs & slips" },
+  { name: "assignment-submissions", visibility: "Private", purpose: "Student coursework deliverables" },
+  { name: "notices", visibility: "Public", purpose: "Official circular attachments" },
+  { name: "course-materials", visibility: "Public", purpose: "Lecture slides, labs & syllabi" },
+];
 
 function normalizeProfileRow(raw: Record<string, unknown>): Profile {
   const depts = raw.departments as { name?: string; code?: string } | null | undefined;
@@ -118,6 +178,18 @@ export interface SyncAssignmentSubmission {
   gradedAt?: string | null;
 }
 
+export type RegistrationFileKey =
+  | "avatarFile"
+  | "paymentSlipFile"
+  | "sscMarksheetFile"
+  | "hscMarksheetFile"
+  | "undergradTranscriptFile"
+  | "transferCertFile"
+  | "cvFile"
+  | "certificateFile";
+
+export type RegistrationFilesMap = Partial<Record<RegistrationFileKey, File | null>>;
+
 export interface SupabaseAuthResult {
   profile: Profile | null;
   error: string | null;
@@ -184,7 +256,344 @@ export interface SyncStudentGradeRow {
   gpa: number;
   letterGrade: string;
   isSubmitted: boolean;
+  examTermId?: string | null;
+  examTermName?: string | null;
+  isOptionalSubject?: boolean;
+  cqPassed?: boolean;
+  mcqPassed?: boolean;
+  practicalPassed?: boolean;
 }
+
+export interface SyncAttendanceSessionPayload {
+  dbSessionId?: string;
+  sessionId: string;
+  departmentId?: string | null;
+  instructorId?: string | null;
+  courseCode: string;
+  courseName: string;
+  section: string;
+  room: string;
+  instructor: string;
+  topic: string;
+  dateStr: string;
+  currentToken: string;
+  currentPin: string;
+  validTokens: string[];
+  rotationCount: number;
+  expiresAt: number;
+  totalSeconds: number;
+  isRotating: boolean;
+  isLive: boolean;
+  totalEnrolled: number;
+}
+
+export interface SyncAttendanceCheckInResult {
+  success: boolean;
+  error?: string;
+  method?: "QR" | "PIN";
+  checkInTime?: string;
+  sessionId?: string;
+  courseCode?: string;
+  studentId?: string;
+  studentName?: string;
+}
+
+export type SyncAttendanceStatus =
+  | "present"
+  | "late"
+  | "absent"
+  | "excused"
+  | "unscanned";
+
+export type SyncCheckInMethod = "QR" | "PIN" | "MANUAL" | "--";
+
+export interface SyncAttendanceRecordRow {
+  id: string;
+  sessionId: string;
+  sessionRunId?: string | null;
+  departmentId?: string | null;
+  courseCode: string;
+  courseTitle?: string | null;
+  section: string;
+  dateStr: string;
+  attendanceDate: string;
+  studentProfileId: string;
+  studentId?: string | null;
+  studentName?: string | null;
+  status: SyncAttendanceStatus;
+  checkInMethod: SyncCheckInMethod;
+  checkInTime: string;
+  recordedBy?: string | null;
+  checkedInAt: string;
+}
+
+export interface SyncAttendanceRecordUpsert {
+  sessionId: string;
+  sessionRunId?: string | null;
+  departmentId?: string | null;
+  courseCode: string;
+  courseTitle?: string | null;
+  section: string;
+  dateStr: string;
+  attendanceDate?: string;
+  studentProfileId: string;
+  studentId?: string | null;
+  studentName?: string | null;
+  status: SyncAttendanceStatus;
+  checkInMethod: SyncCheckInMethod;
+  checkInTime: string;
+  recordedBy?: string | null;
+}
+
+export function getTodayAttendanceDateKey(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function normalizeAttendanceSection(section: string | null | undefined): string {
+  if (!section || typeof section !== "string") return "Section A";
+  const stripped = section.replace(/\s*\([^)]*\)\s*/g, " ").replace(/\s+/g, " ").trim();
+  if (!stripped) return "Section A";
+  if (/^[A-Za-z0-9]{1,3}$/.test(stripped)) {
+    return `Section ${stripped.toUpperCase()}`;
+  }
+  const secMatch = stripped.match(/^section\s+(.+)$/i);
+  if (secMatch) {
+    const code = secMatch[1].trim();
+    return `Section ${code.length <= 3 ? code.toUpperCase() : code}`;
+  }
+  return stripped;
+}
+
+export function extractShortSectionCode(section: string | null | undefined): string {
+  const normalized = normalizeAttendanceSection(section);
+  const match = normalized.match(/^Section\s+(.+)$/i);
+  const code = match ? match[1].trim() : normalized;
+  return code.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase() || "A";
+}
+
+export function buildAttendanceSessionKey(
+  courseCode: string,
+  section: string,
+  dateKey: string = getTodayAttendanceDateKey()
+): string {
+  const cleanCourse = (courseCode || "CSE-3101").trim().toUpperCase();
+  const cleanSection = normalizeAttendanceSection(section);
+  const cleanDate = (dateKey || getTodayAttendanceDateKey()).trim();
+  return `${cleanCourse}::${cleanSection}::${cleanDate}`;
+}
+
+function mapAttendanceSessionRow(row: Record<string, unknown>): {
+  dbSessionId: string;
+  session: SyncAttendanceSessionPayload;
+  roster: unknown[];
+} {
+  const dbSessionId = String(row.id || "");
+  return {
+    dbSessionId,
+    session: {
+      dbSessionId,
+      sessionId: String(row.session_id || "ATT-LIVE"),
+      departmentId: row.department_id ? String(row.department_id) : null,
+      instructorId: row.instructor_id ? String(row.instructor_id) : null,
+      courseCode: String(row.course_code || "CSE-3101"),
+      courseName: String(row.course_title || "Course"),
+      section: String(row.section || "Section A"),
+      room: String(row.room || "Room 402"),
+      instructor: String(row.instructor_name || "Faculty"),
+      topic: String(row.topic || "Live Lecture Session"),
+      dateStr: String(row.date_str || "Today"),
+      currentToken: String(row.current_token || ""),
+      currentPin: String(row.current_pin || ""),
+      validTokens: Array.isArray(row.valid_tokens)
+        ? (row.valid_tokens as string[])
+        : [],
+      rotationCount: Number(row.rotation_count ?? 1),
+      expiresAt: Number(row.expires_at ?? Date.now() + 15000),
+      totalSeconds: Number(row.total_seconds ?? 15),
+      isRotating: Boolean(row.is_rotating ?? true),
+      isLive: Boolean(row.is_live ?? true),
+      totalEnrolled: Number(row.total_enrolled ?? 0),
+    },
+    roster: Array.isArray(row.roster) ? row.roster : [],
+  };
+}
+
+function stripDataUrl(val: string | null | undefined): string | null {
+  if (!val || typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return null;
+  return trimmed;
+}
+
+function appendRegistrationFilesToFormData(
+  formData: FormData,
+  files?: RegistrationFilesMap
+): void {
+  if (!files) return;
+  const keys: RegistrationFileKey[] = [
+    "avatarFile",
+    "paymentSlipFile",
+    "sscMarksheetFile",
+    "hscMarksheetFile",
+    "undergradTranscriptFile",
+    "transferCertFile",
+    "cvFile",
+    "certificateFile",
+  ];
+  for (const key of keys) {
+    const file = files[key];
+    if (file instanceof File) {
+      formData.append(key, file);
+    }
+  }
+}
+
+async function uploadRegistrationFilesAuthenticated(
+  authUserId: string,
+  payload: Omit<Profile, "id" | "created_at">,
+  files?: RegistrationFilesMap
+): Promise<Omit<Profile, "id" | "created_at">> {
+  if (!files) {
+    return {
+      ...payload,
+      avatar_url: stripDataUrl(payload.avatar_url) || "",
+      admission_payment: payload.admission_payment
+        ? {
+            ...payload.admission_payment,
+            slip_preview_url: stripDataUrl(payload.admission_payment.slip_preview_url) || undefined,
+          }
+        : payload.admission_payment,
+    };
+  }
+
+  let nextAvatarUrl = stripDataUrl(payload.avatar_url) || "";
+  if (files.avatarFile) {
+    const uploadedAvatar = await supabaseSyncBridge.uploadAvatarFile(
+      files.avatarFile,
+      authUserId
+    );
+    if (uploadedAvatar) nextAvatarUrl = uploadedAvatar;
+  }
+
+  let nextAdmissionPayment = payload.admission_payment
+    ? {
+        ...payload.admission_payment,
+        slip_preview_url: stripDataUrl(payload.admission_payment.slip_preview_url) || undefined,
+      }
+    : payload.admission_payment;
+
+  if (files.paymentSlipFile && nextAdmissionPayment) {
+    const slip = await supabaseSyncBridge.uploadAcademicDocumentFile(
+      files.paymentSlipFile,
+      authUserId,
+      "payment-slips"
+    );
+    nextAdmissionPayment = {
+      ...nextAdmissionPayment,
+      slip_filename: files.paymentSlipFile.name,
+      slip_preview_url: slip.signedUrl,
+    };
+  }
+
+  let nextBoardExams = payload.board_exams ? [...payload.board_exams] : [];
+  if (files.sscMarksheetFile) {
+    const sscUpload = await supabaseSyncBridge.uploadAcademicDocumentFile(
+      files.sscMarksheetFile,
+      authUserId,
+      "ssc-marksheets"
+    );
+    nextBoardExams = nextBoardExams.map((ex) =>
+      ex.exam === "SSC"
+        ? {
+            ...ex,
+            marksheet_filename: files.sscMarksheetFile!.name,
+            marksheet_url: sscUpload.signedUrl,
+          }
+        : ex
+    );
+  }
+  if (files.hscMarksheetFile) {
+    const hscUpload = await supabaseSyncBridge.uploadAcademicDocumentFile(
+      files.hscMarksheetFile,
+      authUserId,
+      "hsc-marksheets"
+    );
+    nextBoardExams = nextBoardExams.map((ex) =>
+      ex.exam === "HSC"
+        ? {
+            ...ex,
+            marksheet_filename: files.hscMarksheetFile!.name,
+            marksheet_url: hscUpload.signedUrl,
+          }
+        : ex
+    );
+  }
+
+  let nextUndergradDossier = payload.undergrad_dossier
+    ? { ...payload.undergrad_dossier }
+    : payload.undergrad_dossier;
+  if (files.undergradTranscriptFile && nextUndergradDossier) {
+    const ugUpload = await supabaseSyncBridge.uploadAcademicDocumentFile(
+      files.undergradTranscriptFile,
+      authUserId,
+      "undergrad-transcripts"
+    );
+    nextUndergradDossier = {
+      ...nextUndergradDossier,
+      transcript_filename: files.undergradTranscriptFile.name,
+      transcript_url: ugUpload.signedUrl,
+    };
+  }
+
+  if (files.transferCertFile) {
+    await supabaseSyncBridge.uploadAcademicDocumentFile(
+      files.transferCertFile,
+      authUserId,
+      "transfer-certificates"
+    );
+  }
+
+  let nextTeacherQual = payload.teacher_qualifications
+    ? { ...payload.teacher_qualifications }
+    : payload.teacher_qualifications;
+  if (files.cvFile && nextTeacherQual) {
+    const cvUpload = await supabaseSyncBridge.uploadAcademicDocumentFile(
+      files.cvFile,
+      authUserId,
+      "faculty-cv"
+    );
+    nextTeacherQual = {
+      ...nextTeacherQual,
+      cv_filename: files.cvFile.name,
+      cv_url: cvUpload.signedUrl,
+    };
+  }
+  if (files.certificateFile && nextTeacherQual) {
+    const certUpload = await supabaseSyncBridge.uploadAcademicDocumentFile(
+      files.certificateFile,
+      authUserId,
+      "faculty-certificates"
+    );
+    nextTeacherQual = {
+      ...nextTeacherQual,
+      certificate_filename: files.certificateFile.name,
+      certificate_url: certUpload.signedUrl,
+    };
+  }
+
+  return {
+    ...payload,
+    avatar_url: nextAvatarUrl,
+    admission_payment: nextAdmissionPayment,
+    board_exams: nextBoardExams,
+    undergrad_dossier: nextUndergradDossier,
+    teacher_qualifications: nextTeacherQual,
+  };
+}
+
 
 /**
  * Production Supabase Live Auth & Data Sync Bridge
@@ -199,9 +608,7 @@ export const supabaseSyncBridge = {
     return isSupabaseConfigured();
   },
 
-  // ============================================================================
   // LIVE SUPABASE AUTHENTICATION
-  // ============================================================================
 
   async signInWithPassword(email: string, password: string): Promise<SupabaseAuthResult> {
     const client = getSupabaseClient();
@@ -249,7 +656,8 @@ export const supabaseSyncBridge = {
     email: string,
     password: string,
     payload: Omit<Profile, "id" | "created_at">,
-    deptCode: string
+    deptCode: string,
+    files?: RegistrationFilesMap
   ): Promise<SupabaseAuthResult> {
     const client = getSupabaseClient();
     if (!client) {
@@ -276,12 +684,77 @@ export const supabaseSyncBridge = {
         };
       }
 
+      if (
+        Array.isArray(signUpData.user.identities) &&
+        signUpData.user.identities.length === 0
+      ) {
+        return {
+          profile: null,
+          error:
+            "An account with this email already exists. Please sign in or check your application status.",
+        };
+      }
+
       const userId = signUpData.user.id;
       const hasActiveSession = Boolean(signUpData.session);
 
+      if (!hasActiveSession) {
+        const sanitizedPayload: Omit<Profile, "id" | "created_at"> = {
+          ...payload,
+          email: normalizedEmail,
+          avatar_url: stripDataUrl(payload.avatar_url) || "",
+          admission_payment: payload.admission_payment
+            ? {
+                ...payload.admission_payment,
+                slip_preview_url:
+                  stripDataUrl(payload.admission_payment.slip_preview_url) || undefined,
+              }
+            : payload.admission_payment,
+        };
+
+        const formData = new FormData();
+        formData.append("userId", userId);
+        formData.append("email", normalizedEmail);
+        formData.append("deptCode", deptCode);
+        formData.append("payload", JSON.stringify(sanitizedPayload));
+        appendRegistrationFilesToFormData(formData, files);
+
+        const res = await fetch("/api/register/complete", {
+          method: "POST",
+          body: formData,
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          profile?: Profile;
+          error?: string;
+        };
+        if (!res.ok || !json.profile) {
+          return {
+            profile: null,
+            error:
+              json.error ||
+              "Account created, but failed to persist your registration dossier.",
+            needsEmailConfirmation: true,
+          };
+        }
+
+        return {
+          profile: json.profile,
+          error: null,
+          needsEmailConfirmation: true,
+        };
+      }
+
+      // Active session available: upload files directly and resolve UUIDs
+      const uploadedPayload = await uploadRegistrationFilesAuthenticated(
+        userId,
+        payload,
+        files
+      );
+
       // Resolve live Postgres department & semester UUIDs when registering
-      let resolvedDeptId: string | null = isUuid(payload.department_id)
-        ? payload.department_id
+      let resolvedDeptId: string | null = isUuid(uploadedPayload.department_id)
+        ? uploadedPayload.department_id
         : null;
       if (!resolvedDeptId) {
         const { data: deptRow } = await client
@@ -292,112 +765,104 @@ export const supabaseSyncBridge = {
         resolvedDeptId = deptRow?.id ?? null;
       }
 
-      let resolvedSemId: string | null = isUuid(payload.semester_id)
-        ? payload.semester_id
+      let resolvedSemId: string | null = isUuid(uploadedPayload.semester_id)
+        ? uploadedPayload.semester_id
         : null;
-      if (!resolvedSemId && resolvedDeptId && payload.semester_name) {
+      if (!resolvedSemId && resolvedDeptId && uploadedPayload.semester_name) {
         const { data: semRow } = await client
           .from("semesters")
           .select("id")
           .eq("department_id", resolvedDeptId)
-          .eq("name", payload.semester_name)
+          .eq("name", uploadedPayload.semester_name)
           .maybeSingle();
         resolvedSemId = semRow?.id ?? null;
       }
 
-      let studentId = payload.student_id;
-      let teacherCode = payload.teacher_code;
+      let studentId = uploadedPayload.student_id;
+      let teacherCode = uploadedPayload.teacher_code;
 
-      if (hasActiveSession && (payload.role === "student" || payload.role === "teacher")) {
-        const atomicId = await this.generateAtomicAcademicId(payload.role, deptCode, 2026);
+      if (uploadedPayload.role === "student" || uploadedPayload.role === "teacher") {
+        const atomicId = await this.generateAtomicAcademicId(
+          uploadedPayload.role,
+          deptCode,
+          2026
+        );
         if (atomicId) {
-          if (payload.role === "student") studentId = atomicId;
-          if (payload.role === "teacher") teacherCode = atomicId;
+          if (uploadedPayload.role === "student") studentId = atomicId;
+          if (uploadedPayload.role === "teacher") teacherCode = atomicId;
         }
       }
 
-      if (hasActiveSession) {
-        const insertRow = {
-          id: userId,
-          full_name: payload.full_name,
-          email: normalizedEmail,
-          role: payload.role,
-          program_id: isUuid(payload.program_id) ? payload.program_id : null,
-          department_id: resolvedDeptId,
-          program_name: payload.program_name || null,
-          semester_id: resolvedSemId,
-          academic_group: payload.academic_group || null,
-          section_name: payload.section_name || "Section A",
-          shift_name: payload.shift_name || "Morning",
-          undergrad_dossier: payload.undergrad_dossier || null,
-          student_id: studentId,
-          teacher_code: teacherCode,
-          avatar_url: payload.avatar_url || null,
-          is_approved: false,
-          account_status: "pending",
-          phone: payload.phone || null,
-          emergency_phone: payload.emergency_phone || null,
-          date_of_birth: payload.date_of_birth || null,
-          gender: payload.gender || null,
-          blood_group: payload.blood_group || null,
-          religion: payload.religion || null,
-          nationality: payload.nationality || "Bangladeshi",
-          id_document_type: payload.id_document_type || null,
-          nid_or_birth_cert: payload.nid_or_birth_cert || null,
-          father_name: payload.father_name || null,
-          father_phone: payload.father_phone || null,
-          mother_name: payload.mother_name || null,
-          mother_phone: payload.mother_phone || null,
-          present_address: payload.present_address || null,
-          permanent_address: payload.permanent_address || null,
-          academic_year: payload.academic_year || null,
-          board_exams: payload.board_exams || [],
-          teacher_qualifications: payload.teacher_qualifications || null,
-          admission_payment: payload.admission_payment || null,
-          email_verified: Boolean(payload.email_verified),
-          email_verified_at: payload.email_verified ? new Date().toISOString() : null,
-          phone_verified: Boolean(payload.phone_verified),
-          phone_verified_at: payload.phone_verified ? new Date().toISOString() : null,
-        };
+      const insertRow = {
+        id: userId,
+        full_name: uploadedPayload.full_name,
+        email: normalizedEmail,
+        role: uploadedPayload.role,
+        program_id: isUuid(uploadedPayload.program_id) ? uploadedPayload.program_id : null,
+        department_id: resolvedDeptId,
+        program_name: uploadedPayload.program_name || null,
+        semester_id: resolvedSemId,
+        academic_group: uploadedPayload.academic_group || null,
+        section_name: uploadedPayload.section_name || "Section A",
+        shift_name: uploadedPayload.shift_name || "Morning",
+        undergrad_dossier: uploadedPayload.undergrad_dossier || null,
+        student_id: studentId,
+        teacher_code: teacherCode,
+        avatar_url: uploadedPayload.avatar_url || null,
+        is_approved: false,
+        account_status: "pending",
+        phone: uploadedPayload.phone || null,
+        emergency_phone: uploadedPayload.emergency_phone || null,
+        date_of_birth: uploadedPayload.date_of_birth || null,
+        gender: uploadedPayload.gender || null,
+        blood_group: uploadedPayload.blood_group || null,
+        religion: uploadedPayload.religion || null,
+        nationality: uploadedPayload.nationality || "Bangladeshi",
+        id_document_type: uploadedPayload.id_document_type || null,
+        nid_or_birth_cert: uploadedPayload.nid_or_birth_cert || null,
+        father_name: uploadedPayload.father_name || null,
+        father_phone: uploadedPayload.father_phone || null,
+        mother_name: uploadedPayload.mother_name || null,
+        mother_phone: uploadedPayload.mother_phone || null,
+        present_address: uploadedPayload.present_address || null,
+        permanent_address: uploadedPayload.permanent_address || null,
+        academic_year: uploadedPayload.academic_year || null,
+        board_exams: uploadedPayload.board_exams || [],
+        teacher_qualifications: uploadedPayload.teacher_qualifications || null,
+        admission_payment: uploadedPayload.admission_payment || null,
+        email_verified: Boolean(uploadedPayload.email_verified),
+        email_verified_at: uploadedPayload.email_verified ? new Date().toISOString() : null,
+        phone_verified: Boolean(uploadedPayload.phone_verified),
+        phone_verified_at: uploadedPayload.phone_verified ? new Date().toISOString() : null,
+      };
 
-        const { data: inserted, error: insertErr } = await client
-          .from("profiles")
-          .upsert(insertRow, { onConflict: "id" })
-          .select("*")
-          .maybeSingle();
+      const { data: inserted, error: insertErr } = await client
+        .from("profiles")
+        .upsert(insertRow, { onConflict: "id" })
+        .select("*, departments:department_id(name, code), semesters:semester_id(name)")
+        .maybeSingle();
 
-        if (insertErr) {
-          return {
-            profile: null,
-            error: insertErr.message,
-            needsEmailConfirmation: false,
-          };
-        }
-
-        invalidateQueryCache("profiles:");
+      if (insertErr) {
         return {
-          profile: (inserted as Profile) || {
-            ...payload,
-            id: userId,
-            student_id: studentId,
-            teacher_code: teacherCode,
-            created_at: new Date().toISOString(),
-          },
-          error: null,
+          profile: null,
+          error: insertErr.message,
           needsEmailConfirmation: false,
         };
       }
 
+      invalidateQueryCache("profiles:");
       return {
-        profile: {
-          ...payload,
-          id: userId,
-          student_id: studentId,
-          teacher_code: teacherCode,
-          created_at: new Date().toISOString(),
-        },
+        profile: inserted
+          ? normalizeProfileRow(inserted as Record<string, unknown>)
+          : {
+              ...uploadedPayload,
+              id: userId,
+              student_id: studentId,
+              teacher_code: teacherCode,
+              created_at: new Date().toISOString(),
+            },
         error: null,
-        needsEmailConfirmation: true,
+        needsEmailConfirmation: false,
       };
     } catch (err) {
       return {
@@ -453,9 +918,9 @@ export const supabaseSyncBridge = {
     const client = getSupabaseClient();
     if (!client) return null;
     try {
-      const { data } = await client.auth.getSession();
-      const user = data.session?.user;
-      if (!user || !user.email) return null;
+      const { data, error } = await client.auth.getUser();
+      const user = data.user;
+      if (error || !user || !user.email) return null;
       const meta = (user.user_metadata || {}) as Record<string, string | undefined>;
       const fullName = meta.full_name || meta.name || "";
       const parts = fullName.trim().split(/\s+/).filter(Boolean);
@@ -474,7 +939,8 @@ export const supabaseSyncBridge = {
 
   async completeOAuthProfile(
     payload: Omit<Profile, "id" | "created_at">,
-    deptCode: string
+    deptCode: string,
+    files?: RegistrationFilesMap
   ): Promise<SupabaseAuthResult> {
     const client = getSupabaseClient();
     if (!client) {
@@ -482,14 +948,20 @@ export const supabaseSyncBridge = {
     }
 
     try {
-      const { data: sessionData } = await client.auth.getSession();
-      const user = sessionData.session?.user;
-      if (!user) {
+      const { data: userData, error: userErr } = await client.auth.getUser();
+      const user = userData.user;
+      if (userErr || !user) {
         return { profile: null, error: "No active Google session found. Please sign in with Google again." };
       }
 
-      let resolvedDeptId: string | null = isUuid(payload.department_id)
-        ? payload.department_id
+      const uploadedPayload = await uploadRegistrationFilesAuthenticated(
+        user.id,
+        payload,
+        files
+      );
+
+      let resolvedDeptId: string | null = isUuid(uploadedPayload.department_id)
+        ? uploadedPayload.department_id
         : null;
       if (!resolvedDeptId) {
         const { data: deptRow } = await client
@@ -500,76 +972,80 @@ export const supabaseSyncBridge = {
         resolvedDeptId = deptRow?.id ?? null;
       }
 
-      let resolvedSemId: string | null = isUuid(payload.semester_id)
-        ? payload.semester_id
+      let resolvedSemId: string | null = isUuid(uploadedPayload.semester_id)
+        ? uploadedPayload.semester_id
         : null;
-      if (!resolvedSemId && resolvedDeptId && payload.semester_name) {
+      if (!resolvedSemId && resolvedDeptId && uploadedPayload.semester_name) {
         const { data: semRow } = await client
           .from("semesters")
           .select("id")
           .eq("department_id", resolvedDeptId)
-          .eq("name", payload.semester_name)
+          .eq("name", uploadedPayload.semester_name)
           .maybeSingle();
         resolvedSemId = semRow?.id ?? null;
       }
 
-      let studentId = payload.student_id;
-      let teacherCode = payload.teacher_code;
-      if (payload.role === "student" || payload.role === "teacher") {
-        const atomicId = await this.generateAtomicAcademicId(payload.role, deptCode, 2026);
+      let studentId = uploadedPayload.student_id;
+      let teacherCode = uploadedPayload.teacher_code;
+      if (uploadedPayload.role === "student" || uploadedPayload.role === "teacher") {
+        const atomicId = await this.generateAtomicAcademicId(
+          uploadedPayload.role,
+          deptCode,
+          2026
+        );
         if (atomicId) {
-          if (payload.role === "student") studentId = atomicId;
-          if (payload.role === "teacher") teacherCode = atomicId;
+          if (uploadedPayload.role === "student") studentId = atomicId;
+          if (uploadedPayload.role === "teacher") teacherCode = atomicId;
         }
       }
 
       const insertRow = {
         id: user.id,
-        full_name: payload.full_name,
-        email: (user.email || payload.email).trim().toLowerCase(),
-        role: payload.role,
-        program_id: isUuid(payload.program_id) ? payload.program_id : null,
+        full_name: uploadedPayload.full_name,
+        email: (user.email || uploadedPayload.email).trim().toLowerCase(),
+        role: uploadedPayload.role,
+        program_id: isUuid(uploadedPayload.program_id) ? uploadedPayload.program_id : null,
         department_id: resolvedDeptId,
-        program_name: payload.program_name || null,
+        program_name: uploadedPayload.program_name || null,
         semester_id: resolvedSemId,
-        academic_group: payload.academic_group || null,
-        section_name: payload.section_name || "Section A",
-        shift_name: payload.shift_name || "Morning",
-        undergrad_dossier: payload.undergrad_dossier || null,
+        academic_group: uploadedPayload.academic_group || null,
+        section_name: uploadedPayload.section_name || "Section A",
+        shift_name: uploadedPayload.shift_name || "Morning",
+        undergrad_dossier: uploadedPayload.undergrad_dossier || null,
         student_id: studentId,
         teacher_code: teacherCode,
-        avatar_url: payload.avatar_url || null,
+        avatar_url: uploadedPayload.avatar_url || null,
         is_approved: false,
         account_status: "pending",
-        phone: payload.phone || null,
-        emergency_phone: payload.emergency_phone || null,
-        date_of_birth: payload.date_of_birth || null,
-        gender: payload.gender || null,
-        blood_group: payload.blood_group || null,
-        religion: payload.religion || null,
-        nationality: payload.nationality || "Bangladeshi",
-        id_document_type: payload.id_document_type || null,
-        nid_or_birth_cert: payload.nid_or_birth_cert || null,
-        father_name: payload.father_name || null,
-        father_phone: payload.father_phone || null,
-        mother_name: payload.mother_name || null,
-        mother_phone: payload.mother_phone || null,
-        present_address: payload.present_address || null,
-        permanent_address: payload.permanent_address || null,
-        academic_year: payload.academic_year || null,
-        board_exams: payload.board_exams || [],
-        teacher_qualifications: payload.teacher_qualifications || null,
-        admission_payment: payload.admission_payment || null,
+        phone: uploadedPayload.phone || null,
+        emergency_phone: uploadedPayload.emergency_phone || null,
+        date_of_birth: uploadedPayload.date_of_birth || null,
+        gender: uploadedPayload.gender || null,
+        blood_group: uploadedPayload.blood_group || null,
+        religion: uploadedPayload.religion || null,
+        nationality: uploadedPayload.nationality || "Bangladeshi",
+        id_document_type: uploadedPayload.id_document_type || null,
+        nid_or_birth_cert: uploadedPayload.nid_or_birth_cert || null,
+        father_name: uploadedPayload.father_name || null,
+        father_phone: uploadedPayload.father_phone || null,
+        mother_name: uploadedPayload.mother_name || null,
+        mother_phone: uploadedPayload.mother_phone || null,
+        present_address: uploadedPayload.present_address || null,
+        permanent_address: uploadedPayload.permanent_address || null,
+        academic_year: uploadedPayload.academic_year || null,
+        board_exams: uploadedPayload.board_exams || [],
+        teacher_qualifications: uploadedPayload.teacher_qualifications || null,
+        admission_payment: uploadedPayload.admission_payment || null,
         email_verified: true,
         email_verified_at: new Date().toISOString(),
-        phone_verified: Boolean(payload.phone_verified),
-        phone_verified_at: payload.phone_verified ? new Date().toISOString() : null,
+        phone_verified: Boolean(uploadedPayload.phone_verified),
+        phone_verified_at: uploadedPayload.phone_verified ? new Date().toISOString() : null,
       };
 
       const { data: inserted, error: insertErr } = await client
         .from("profiles")
         .upsert(insertRow, { onConflict: "id" })
-        .select("*")
+        .select("*, departments:department_id(name, code), semesters:semester_id(name)")
         .maybeSingle();
 
       if (insertErr) {
@@ -578,13 +1054,15 @@ export const supabaseSyncBridge = {
 
       invalidateQueryCache("profiles:");
       return {
-        profile: (inserted as Profile) || {
-          ...payload,
-          id: user.id,
-          student_id: studentId,
-          teacher_code: teacherCode,
-          created_at: new Date().toISOString(),
-        },
+        profile: inserted
+          ? normalizeProfileRow(inserted as Record<string, unknown>)
+          : {
+              ...uploadedPayload,
+              id: user.id,
+              student_id: studentId,
+              teacher_code: teacherCode,
+              created_at: new Date().toISOString(),
+            },
         error: null,
       };
     } catch (err) {
@@ -599,9 +1077,9 @@ export const supabaseSyncBridge = {
     const client = getSupabaseClient();
     if (!client) return null;
     try {
-      const { data: sessionData } = await client.auth.getSession();
-      const userId = sessionData.session?.user?.id;
-      if (!userId) return null;
+      const { data: userData, error: userErr } = await client.auth.getUser();
+      const userId = userData.user?.id;
+      if (userErr || !userId) return null;
       const { data } = await client
         .from("profiles")
         .select("*, departments:department_id(name, code), semesters:semester_id(name)")
@@ -613,9 +1091,7 @@ export const supabaseSyncBridge = {
     }
   },
 
-  // ============================================================================
   // ATOMIC RPC & SWR-CACHED READS
-  // ============================================================================
 
   /** Calls Postgres atomic RPC `generate_academic_id` for collision-free IDs under concurrency */
   async generateAtomicAcademicId(
@@ -835,38 +1311,40 @@ export const supabaseSyncBridge = {
   async uploadInstitutionLogo(file: File): Promise<string | null> {
     const client = getSupabaseClient();
     if (!client) return null;
-    try {
-      const ext = file.name.split(".").pop() || "png";
-      const path = `branding/institution-logo-${Date.now()}.${ext}`;
-      const primary = await client.storage
-        .from("avatars")
-        .upload(path, file, { upsert: true, cacheControl: "3600" });
 
-      if (!primary.error && primary.data) {
-        const { data: pub } = client.storage
-          .from("avatars")
-          .getPublicUrl(primary.data.path);
-        return pub.publicUrl;
-      }
-
-      const fallback = await client.storage
-        .from("academic-documents")
-        .upload(path, file, { upsert: true, cacheControl: "3600" });
-
-      if (!fallback.error && fallback.data) {
-        const signed = await client.storage
-          .from("academic-documents")
-          .createSignedUrl(fallback.data.path, 60 * 60 * 24 * 365);
-        if (signed.data?.signedUrl) return signed.data.signedUrl;
-        const { data: pub } = client.storage
-          .from("academic-documents")
-          .getPublicUrl(fallback.data.path);
-        return pub.publicUrl;
-      }
-      return null;
-    } catch {
-      return null;
+    const ext = (file.name.split(".").pop() || "png").toLowerCase();
+    const inferredMime =
+      file.type ||
+      (ext === "jpg" || ext === "jpeg"
+        ? "image/jpeg"
+        : ext === "webp"
+          ? "image/webp"
+          : ext === "png"
+            ? "image/png"
+            : "");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(inferredMime)) {
+      throw new Error("Institution logo must be a JPG, PNG, or WebP image.");
     }
+
+    const path = `branding/institution-logo-${Date.now()}.${ext}`;
+    const primary = await client.storage
+      .from("avatars")
+      .upload(path, file, {
+        upsert: true,
+        cacheControl: "3600",
+        contentType: inferredMime,
+      });
+
+    if (primary.error || !primary.data) {
+      throw new Error(
+        primary.error?.message || "Failed to upload institution logo to avatars bucket."
+      );
+    }
+
+    const { data: pub } = client.storage
+      .from("avatars")
+      .getPublicUrl(primary.data.path);
+    return pub.publicUrl;
   },
 
   /** SWR-cached departments fetch (30s fresh, 5m stale-while-revalidate) */
@@ -947,13 +1425,19 @@ export const supabaseSyncBridge = {
 
   /** Cursor-paginated profiles query (O(log N) keyset pagination instead of OFFSET) */
   async fetchProfilesPage(
-    options: { departmentId?: string; status?: string; cursorCreatedAt?: string; limit?: number },
+    options: {
+      departmentId?: string;
+      status?: string;
+      cursorCreatedAt?: string;
+      cursorId?: string;
+      limit?: number;
+    },
     fallback: () => Profile[]
-  ): Promise<{ items: Profile[]; nextCursor: string | null }> {
+  ): Promise<{ items: Profile[]; nextCursor: string | null; nextCursorId?: string | null }> {
     const client = getSupabaseClient();
     const limit = options.limit ?? 50;
     if (!client) {
-      return { items: fallback().slice(0, limit), nextCursor: null };
+      return { items: fallback().slice(0, limit), nextCursor: null, nextCursorId: null };
     }
 
     return supabaseCircuitBreaker.execute(
@@ -963,6 +1447,7 @@ export const supabaseSyncBridge = {
             .from("profiles")
             .select("*, departments:department_id(name, code), semesters:semester_id(name)")
             .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
             .limit(limit + 1);
 
           if (options.departmentId && options.departmentId !== "all" && isUuid(options.departmentId)) {
@@ -972,7 +1457,13 @@ export const supabaseSyncBridge = {
             query = query.eq("account_status", options.status);
           }
           if (options.cursorCreatedAt) {
-            query = query.lt("created_at", options.cursorCreatedAt);
+            if (options.cursorId && isUuid(options.cursorId)) {
+              query = query.or(
+                `created_at.lt.${options.cursorCreatedAt},and(created_at.eq.${options.cursorCreatedAt},id.lt.${options.cursorId})`
+              );
+            } else {
+              query = query.lt("created_at", options.cursorCreatedAt);
+            }
           }
 
           const { data, error } = await query;
@@ -980,16 +1471,103 @@ export const supabaseSyncBridge = {
           const rows = ((data as Record<string, unknown>[]) || []).map(normalizeProfileRow);
           const hasMore = rows.length > limit;
           const items = hasMore ? rows.slice(0, limit) : rows;
-          const nextCursor = hasMore ? items[items.length - 1]?.created_at ?? null : null;
-          return { items, nextCursor };
+          const lastItem = hasMore ? items[items.length - 1] : undefined;
+          return {
+            items,
+            nextCursor: lastItem?.created_at ?? null,
+            nextCursorId: lastItem?.id ?? null,
+          };
         }),
-      () => ({ items: fallback().slice(0, limit), nextCursor: null })
+      () => ({ items: fallback().slice(0, limit), nextCursor: null, nextCursorId: null })
     );
   },
 
-  // ============================================================================
+  /** Paginates all accessible profiles for verified staff (>100 profile support) */
+  async fetchAllProfiles(options?: {
+    departmentId?: string;
+    status?: string;
+  }): Promise<Profile[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    const dedup = new Map<string, Profile>();
+    let cursorCreatedAt: string | undefined;
+    let cursorId: string | undefined;
+    const maxPages = 50;
+
+    for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+      const page = await this.fetchProfilesPage(
+        {
+          departmentId: options?.departmentId,
+          status: options?.status,
+          cursorCreatedAt,
+          cursorId,
+          limit: 200,
+        },
+        () => []
+      );
+      for (const item of page.items) {
+        dedup.set(item.id, item);
+      }
+      if (!page.nextCursor || page.items.length === 0) {
+        break;
+      }
+      cursorCreatedAt = page.nextCursor;
+      cursorId = page.nextCursorId ?? undefined;
+    }
+
+    return Array.from(dedup.values());
+  },
+
+  /** Fetches non-sensitive approved active campus directory via SECURITY DEFINER RPC */
+  async fetchCampusDirectory(): Promise<Profile[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+    const { data: sessionData } = await client.auth.getSession();
+    if (!sessionData.session?.user) return [];
+
+    return queryWithSwr(
+      "profiles:directory",
+      () =>
+        supabaseCircuitBreaker.execute(
+          async () =>
+            withExponentialBackoff(async () => {
+              const { data, error } = await client.rpc("get_campus_directory");
+              if (error) throw error;
+              return ((data as Record<string, unknown>[]) || []).map((row) => ({
+                id: String(row.id),
+                full_name: String(row.full_name || ""),
+                email: String(row.email || ""),
+                role: (row.role as Profile["role"]) || "student",
+                admin_role: (row.admin_role as Profile["admin_role"]) || undefined,
+                student_id: row.student_id ? String(row.student_id) : null,
+                teacher_code: row.teacher_code ? String(row.teacher_code) : null,
+                department_id: row.department_id ? String(row.department_id) : "",
+                department_name: row.department_name ? String(row.department_name) : undefined,
+                semester_id: null,
+                semester_name: row.semester_name ? String(row.semester_name) : null,
+                program_id: row.program_id ? String(row.program_id) : null,
+                program_name: row.program_name ? String(row.program_name) : null,
+                academic_group: row.academic_group ? String(row.academic_group) : null,
+                avatar_url: row.avatar_url ? String(row.avatar_url) : "",
+                availability_status: row.availability_status
+                  ? String(row.availability_status)
+                  : null,
+                office_room: row.office_room ? String(row.office_room) : null,
+                office_hours: row.office_hours ? String(row.office_hours) : null,
+                bio: row.bio ? String(row.bio) : null,
+                is_approved: Boolean(row.is_approved ?? true),
+                account_status: (row.account_status as Profile["account_status"]) || "active",
+                created_at: "",
+              })) as Profile[];
+            }),
+          () => []
+        ),
+      { ttlMs: 30_000, staleMs: 180_000 }
+    );
+  },
+
   // LIVE POSTGRES MUTATIONS (DEPARTMENTS, SUBJECTS, PROFILES)
-  // ============================================================================
 
   async createDepartmentWithSemesters(
     data: Omit<Department, "id"> & {
@@ -1687,6 +2265,98 @@ export const supabaseSyncBridge = {
     );
   },
 
+  async verifyCurrentPassword(
+    email: string,
+    currentPassword: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const client = getSupabaseClient();
+    if (!client) return { ok: true };
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !currentPassword) {
+      return { ok: false, error: "Email and current password are required." };
+    }
+    try {
+      const { data, error } = await client.auth.signInWithPassword({
+        email: cleanEmail,
+        password: currentPassword,
+      });
+      if (error || !data.user) {
+        return {
+          ok: false,
+          error: error?.message || "Current password is incorrect.",
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not verify current password.",
+      };
+    }
+  },
+
+  async signOutOtherSessions(): Promise<{ ok: boolean; error?: string }> {
+    const client = getSupabaseClient();
+    if (!client) return { ok: true };
+    try {
+      const { error } = await client.auth.signOut({ scope: "others" });
+      if (error) return { ok: false, error: error.message };
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not sign out other sessions.",
+      };
+    }
+  },
+
+  async fetchDatabaseDiagnostics(): Promise<SyncDatabaseDiagnostics> {
+    const client = getSupabaseClient();
+    if (!client) {
+      return {
+        isLive: false,
+        latencyMs: 0,
+        totalRows: 0,
+        tableCount: DIAGNOSTIC_SCHEMA_TABLES.length,
+        tables: DIAGNOSTIC_SCHEMA_TABLES.map((table) => ({
+          table,
+          rows: null,
+          ok: true,
+        })),
+        buckets: STORAGE_BUCKET_INVENTORY,
+      };
+    }
+
+    const start = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const results = await Promise.all(
+      DIAGNOSTIC_SCHEMA_TABLES.map(async (table): Promise<SyncDatabaseTableStatus> => {
+        try {
+          const { count, error } = await client
+            .from(table)
+            .select("*", { count: "exact", head: true });
+          if (error) {
+            return { table, rows: null, ok: false };
+          }
+          return { table, rows: typeof count === "number" ? count : 0, ok: true };
+        } catch {
+          return { table, rows: null, ok: false };
+        }
+      })
+    );
+    const end = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const latencyMs = Math.max(1, Math.round(end - start));
+    const totalRows = results.reduce((acc, item) => acc + (item.rows ?? 0), 0);
+
+    return {
+      isLive: true,
+      latencyMs,
+      totalRows,
+      tableCount: DIAGNOSTIC_SCHEMA_TABLES.length,
+      tables: results,
+      buckets: STORAGE_BUCKET_INVENTORY,
+    };
+  },
+
   async updateUserPassword(
     newPassword: string
   ): Promise<{ ok: boolean; error?: string }> {
@@ -1707,7 +2377,7 @@ export const supabaseSyncBridge = {
   async provisionInvitedUser(
     payload: Omit<Profile, "id" | "created_at">,
     deptCode: string,
-    tempPassword: string = "UniCampus#2026"
+    tempPassword: string = generateRandomTempPassword()
   ): Promise<{ profile: Profile | null; tempPassword: string; error: string | null }> {
     const adminClient = getSupabaseClient();
     const ephemeralAuth = createEphemeralAuthClient();
@@ -1838,9 +2508,7 @@ export const supabaseSyncBridge = {
     }
   },
 
-  // ============================================================================
   // NOTICES (public.notices)
-  // ============================================================================
 
   async fetchNotices<T = Notice>(fallback: () => T[]): Promise<T[]> {
     const client = getSupabaseClient();
@@ -1960,9 +2628,7 @@ export const supabaseSyncBridge = {
     );
   },
 
-  // ============================================================================
   // CLASS ROUTINES (public.class_routines)
-  // ============================================================================
 
   async fetchRoutineSlots<T = ClassRoutine>(fallback: () => T[]): Promise<T[]> {
     const client = getSupabaseClient();
@@ -2124,9 +2790,7 @@ export const supabaseSyncBridge = {
     );
   },
 
-  // ============================================================================
   // PAYMENTS & TEACHER WAGES (public.payments, public.teacher_wages)
-  // ============================================================================
 
   async fetchFinanceTransactions<T = PaymentTransaction>(fallback: () => T[]): Promise<T[]> {
     const client = getSupabaseClient();
@@ -2155,21 +2819,33 @@ export const supabaseSyncBridge = {
     );
   },
 
-  async createPayment(txn: PaymentTransaction): Promise<PaymentTransaction | null> {
+  async createPayment(
+    txn: Omit<PaymentTransaction, "semester_name"> & {
+      semester_name?: PaymentTransaction["semester_name"] | string | null;
+      invoice_id?: string | null;
+    }
+  ): Promise<PaymentTransaction | null> {
     const client = getSupabaseClient();
     if (!client) return null;
 
     return supabaseCircuitBreaker.execute(
       async () =>
         withExponentialBackoff(async () => {
-          const buildRow = (method: PaymentMethod) => ({
+          const initialSemesterName = txn.semester_name ?? null;
+          const buildRow = (
+            method: PaymentMethod,
+            semesterName: string | null = initialSemesterName
+          ) => ({
             ...(isUuid(txn.id) ? { id: txn.id } : {}),
             transaction_id: txn.transaction_id,
             user_name: txn.user_name,
             student_id: txn.student_id || null,
             user_id: isUuid(txn.user_id) ? txn.user_id : null,
             department_name: txn.department_name,
-            semester_name: txn.semester_name,
+            semester_name: semesterName,
+            ...(txn.invoice_id !== undefined
+              ? { invoice_id: isUuid(txn.invoice_id) ? txn.invoice_id : null }
+              : {}),
             ...(txn.billing_period !== undefined ? { billing_period: txn.billing_period } : {}),
             ...(txn.enrolled_credits !== undefined
               ? { enrolled_credits: txn.enrolled_credits }
@@ -2184,17 +2860,34 @@ export const supabaseSyncBridge = {
             receipt_number: txn.receipt_number,
           });
 
+          let activeSemesterName: string | null = initialSemesterName;
           let { data, error } = await client
             .from("payments")
-            .insert(buildRow(txn.payment_method))
+            .insert(buildRow(txn.payment_method, activeSemesterName))
             .select("*")
             .single();
+
+          // Fallback if pending_drop_migration.sql has not yet dropped NOT NULL on payments.semester_name
+          if (
+            error &&
+            error.code === "23502" &&
+            (activeSemesterName === null || activeSemesterName === undefined)
+          ) {
+            activeSemesterName = txn.billing_period || "Faculty Payroll";
+            const retryNull = await client
+              .from("payments")
+              .insert(buildRow(txn.payment_method, activeSemesterName))
+              .select("*")
+              .single();
+            data = retryNull.data;
+            error = retryNull.error;
+          }
 
           // Fallback to 'Card' if DB constraint predates adding 'SSLCommerz'
           if (error && txn.payment_method === "SSLCommerz") {
             const retry = await client
               .from("payments")
-              .insert(buildRow("Card"))
+              .insert(buildRow("Card", activeSemesterName))
               .select("*")
               .single();
             data = retry.data;
@@ -2325,9 +3018,7 @@ export const supabaseSyncBridge = {
     );
   },
 
-  // ============================================================================
   // COURSE ADVISING SUBMISSIONS (public.advising_submissions)
-  // ============================================================================
 
   async fetchAdvisingSubmissions(
     fallback: () => SyncAdvisingSubmission[]
@@ -2446,9 +3137,7 @@ export const supabaseSyncBridge = {
     );
   },
 
-  // ============================================================================
   // ASSIGNMENTS & SUBMISSIONS (public.assignments, public.assignment_submissions)
-  // ============================================================================
 
   async fetchAssignments(
     fallback: () => SyncCourseAssignment[]
@@ -2642,9 +3331,7 @@ export const supabaseSyncBridge = {
     );
   },
 
-  // ============================================================================
   // GRADEBOOK POLICIES & AUDIT LOGS
-  // ============================================================================
 
   async fetchGradebookPolicies(
     fallback: () => Record<string, GradebookPolicy>
@@ -2756,9 +3443,7 @@ export const supabaseSyncBridge = {
     );
   },
 
-  // ============================================================================
   // GLOBAL INSTITUTIONAL SETTINGS (public.system_settings)
-  // ============================================================================
 
   async fetchSystemSettings(
     fallback: () => SyncSystemSettings | null
@@ -2893,9 +3578,7 @@ export const supabaseSyncBridge = {
     invalidateQueryCache(prefix);
   },
 
-  // ============================================================================
   // WAVE B: COURSE MATERIALS, LIVE ATTENDANCE SESSIONS & STUDENT GRADES
-  // ============================================================================
 
   async fetchCourseMaterials(
     fallback: () => SyncCourseMaterial[]
@@ -2940,43 +3623,34 @@ export const supabaseSyncBridge = {
   async uploadCourseMaterialFile(file: File, courseCode: string): Promise<string | null> {
     const client = getSupabaseClient();
     if (!client) return null;
-    try {
-      const ext = file.name.split(".").pop() || "pdf";
-      const safeName = file.name
-        .replace(/\.[^/.]+$/, "")
-        .replace(/[^a-zA-Z0-9_-]/g, "_")
-        .slice(0, 45);
-      const path = `${courseCode.toLowerCase()}/${Date.now()}-${safeName}.${ext}`;
 
-      const primary = await client.storage
-        .from("course-materials")
-        .upload(path, file, { upsert: true, cacheControl: "3600" });
+    const ext = (file.name.split(".").pop() || "pdf").toLowerCase();
+    const safeName = file.name
+      .replace(/\.[^/.]+$/, "")
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 45);
+    const path = `${courseCode.toLowerCase()}/${Date.now()}-${safeName}.${ext}`;
+    const contentType =
+      file.type || (ext === "sql" ? "application/sql" : undefined);
 
-      if (!primary.error && primary.data) {
-        const { data: pub } = client.storage
-          .from("course-materials")
-          .getPublicUrl(primary.data.path);
-        return pub.publicUrl;
-      }
+    const primary = await client.storage
+      .from("course-materials")
+      .upload(path, file, {
+        upsert: true,
+        cacheControl: "3600",
+        ...(contentType ? { contentType } : {}),
+      });
 
-      const fallback = await client.storage
-        .from("academic-documents")
-        .upload(`materials/${path}`, file, { upsert: true, cacheControl: "3600" });
-
-      if (!fallback.error && fallback.data) {
-        const signed = await client.storage
-          .from("academic-documents")
-          .createSignedUrl(fallback.data.path, 60 * 60 * 24 * 365);
-        if (signed.data?.signedUrl) return signed.data.signedUrl;
-        const { data: pub } = client.storage
-          .from("academic-documents")
-          .getPublicUrl(fallback.data.path);
-        return pub.publicUrl;
-      }
-      return null;
-    } catch {
-      return null;
+    if (primary.error || !primary.data) {
+      throw new Error(
+        primary.error?.message || "Failed to upload course material file."
+      );
     }
+
+    const { data: pub } = client.storage
+      .from("course-materials")
+      .getPublicUrl(primary.data.path);
+    return pub.publicUrl;
   },
 
   async createCourseMaterial(item: SyncCourseMaterial): Promise<boolean> {
@@ -3044,8 +3718,9 @@ export const supabaseSyncBridge = {
     );
   },
 
-  async fetchActiveAttendanceSession(): Promise<{
-    session: Record<string, unknown>;
+  async fetchActiveAttendanceSession(sessionKey?: string): Promise<{
+    dbSessionId: string;
+    session: SyncAttendanceSessionPayload;
     roster: unknown[];
   } | null> {
     const client = getSupabaseClient();
@@ -3053,76 +3728,71 @@ export const supabaseSyncBridge = {
 
     return supabaseCircuitBreaker.execute(
       async () => {
-        const { data, error } = await client
-          .from("attendance_sessions")
-          .select("*")
-          .eq("id", "active")
-          .maybeSingle();
+        const cleanKey = sessionKey?.trim();
+        const query = cleanKey
+          ? client.from("attendance_sessions").select("*").eq("id", cleanKey).maybeSingle()
+          : client
+              .from("attendance_sessions")
+              .select("*")
+              .eq("is_live", true)
+              .order("updated_at", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+
+        const { data, error } = await query;
         if (error || !data) return null;
-        const row = data as Record<string, unknown>;
-        return {
-          session: {
-            sessionId: String(row.session_id || "ATT-LIVE"),
-            courseCode: String(row.course_code || "CSE-3101"),
-            courseName: String(row.course_title || "Course"),
-            section: String(row.section || "Section A"),
-            room: String(row.room || "Room 402"),
-            instructor: String(row.instructor_name || "Faculty"),
-            topic: String(row.topic || "Live Lecture Session"),
-            dateStr: String(row.date_str || "Today"),
-            currentToken: String(row.current_token || ""),
-            currentPin: String(row.current_pin || ""),
-            validTokens: Array.isArray(row.valid_tokens)
-              ? (row.valid_tokens as string[])
-              : [],
-            rotationCount: Number(row.rotation_count ?? 1),
-            expiresAt: Number(row.expires_at ?? Date.now() + 15000),
-            totalSeconds: Number(row.total_seconds ?? 15),
-            isRotating: Boolean(row.is_rotating ?? true),
-            isLive: Boolean(row.is_live ?? true),
-            totalEnrolled: Number(row.total_enrolled ?? 0),
-          },
-          roster: Array.isArray(row.roster) ? row.roster : [],
-        };
+        return mapAttendanceSessionRow(data as Record<string, unknown>);
       },
       () => null
     );
   },
 
+  async fetchLiveAttendanceSessions(): Promise<
+    Array<{
+      dbSessionId: string;
+      session: SyncAttendanceSessionPayload;
+      roster: unknown[];
+    }>
+  > {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { data, error } = await client
+          .from("attendance_sessions")
+          .select("*")
+          .eq("is_live", true)
+          .order("updated_at", { ascending: false });
+        if (error || !data) return [];
+        return (data as Record<string, unknown>[]).map(mapAttendanceSessionRow);
+      },
+      () => []
+    );
+  },
+
   async upsertActiveAttendanceSession(
-    session: {
-      sessionId: string;
-      courseCode: string;
-      courseName: string;
-      section: string;
-      room: string;
-      instructor: string;
-      topic: string;
-      dateStr: string;
-      currentToken: string;
-      currentPin: string;
-      validTokens: string[];
-      rotationCount: number;
-      expiresAt: number;
-      totalSeconds: number;
-      isRotating: boolean;
-      isLive: boolean;
-      totalEnrolled: number;
-    },
+    session: SyncAttendanceSessionPayload,
     roster: unknown[]
   ): Promise<boolean> {
     const client = getSupabaseClient();
     if (!client) return false;
 
+    const sessionKey =
+      session.dbSessionId?.trim() ||
+      buildAttendanceSessionKey(session.courseCode, session.section);
+
     return supabaseCircuitBreaker.execute(
       async () => {
         const { error } = await client.from("attendance_sessions").upsert(
           {
-            id: "active",
+            id: sessionKey,
             session_id: session.sessionId,
+            department_id: isUuid(session.departmentId) ? session.departmentId : null,
+            instructor_id: isUuid(session.instructorId) ? session.instructorId : null,
             course_code: session.courseCode,
             course_title: session.courseName,
-            section: session.section,
+            section: normalizeAttendanceSection(session.section),
             room: session.room,
             instructor_name: session.instructor,
             topic: session.topic,
@@ -3147,14 +3817,189 @@ export const supabaseSyncBridge = {
     );
   },
 
+  async submitAttendanceCheckIn(params: {
+    sessionKey: string;
+    token?: string | null;
+    pin?: string | null;
+  }): Promise<SyncAttendanceCheckInResult> {
+    const client = getSupabaseClient();
+    if (!client) {
+      return { success: false, error: "Supabase client is not configured." };
+    }
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { data, error } = await client.rpc("submit_attendance_checkin", {
+          p_session_id: params.sessionKey,
+          p_token: params.token ?? null,
+          p_pin: params.pin ?? null,
+        });
+
+        if (error) {
+          return {
+            success: false,
+            error: error.message || "Attendance check-in RPC failed.",
+          };
+        }
+
+        const payload = (data && typeof data === "object" ? data : {}) as Record<
+          string,
+          unknown
+        >;
+        if (payload.success !== true) {
+          return {
+            success: false,
+            error:
+              typeof payload.error === "string"
+                ? payload.error
+                : "Attendance verification failed.",
+          };
+        }
+
+        return {
+          success: true,
+          method: payload.method === "PIN" ? "PIN" : "QR",
+          checkInTime:
+            typeof payload.check_in_time === "string"
+              ? payload.check_in_time
+              : undefined,
+          sessionId:
+            typeof payload.session_id === "string" ? payload.session_id : params.sessionKey,
+          courseCode:
+            typeof payload.course_code === "string" ? payload.course_code : undefined,
+          studentId:
+            typeof payload.student_id === "string" ? payload.student_id : undefined,
+          studentName:
+            typeof payload.student_name === "string" ? payload.student_name : undefined,
+        };
+      },
+      () => ({
+        success: false,
+        error: "Unable to reach attendance verification service.",
+      })
+    );
+  },
+
+  async fetchAttendanceRecords(options?: {
+    studentProfileId?: string;
+    studentId?: string;
+    courseCode?: string;
+    departmentId?: string;
+    sessionId?: string;
+    limit?: number;
+  }): Promise<SyncAttendanceRecordRow[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        let query = client
+          .from("attendance_records")
+          .select("*")
+          .order("attendance_date", { ascending: false })
+          .order("checked_in_at", { ascending: false });
+
+        if (options?.studentProfileId && isUuid(options.studentProfileId)) {
+          if (options?.studentId && /^[A-Za-z0-9_-]+$/.test(options.studentId)) {
+            query = query.or(
+              `student_profile_id.eq.${options.studentProfileId},student_id.eq.${options.studentId}`
+            );
+          } else {
+            query = query.eq("student_profile_id", options.studentProfileId);
+          }
+        } else if (options?.studentId) {
+          query = query.eq("student_id", options.studentId);
+        }
+
+        if (options?.courseCode) {
+          query = query.eq("course_code", options.courseCode);
+        }
+        if (options?.departmentId && isUuid(options.departmentId)) {
+          query = query.eq("department_id", options.departmentId);
+        }
+        if (options?.sessionId) {
+          query = query.eq("session_id", options.sessionId);
+        }
+
+        const { data, error } = await query.limit(options?.limit ?? 1000);
+        if (error || !data) return [];
+
+        return (data as Record<string, unknown>[]).map((row) => ({
+          id: String(row.id),
+          sessionId: String(row.session_id || ""),
+          sessionRunId: row.session_run_id ? String(row.session_run_id) : null,
+          departmentId: row.department_id ? String(row.department_id) : null,
+          courseCode: String(row.course_code || ""),
+          courseTitle: row.course_title ? String(row.course_title) : null,
+          section: String(row.section || "Section A"),
+          dateStr: String(row.date_str || ""),
+          attendanceDate: String(row.attendance_date || ""),
+          studentProfileId: String(row.student_profile_id || ""),
+          studentId: row.student_id ? String(row.student_id) : null,
+          studentName: row.student_name ? String(row.student_name) : null,
+          status: (row.status as SyncAttendanceStatus) || "present",
+          checkInMethod: (row.check_in_method as SyncCheckInMethod) || "--",
+          checkInTime: String(row.check_in_time || "--:--:--"),
+          recordedBy: row.recorded_by ? String(row.recorded_by) : null,
+          checkedInAt: String(row.checked_in_at || ""),
+        }));
+      },
+      () => []
+    );
+  },
+
+  async upsertAttendanceRecords(rows: SyncAttendanceRecordUpsert[]): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || rows.length === 0) return false;
+
+    const validRows = rows.filter(
+      (r) => Boolean(r.sessionId?.trim()) && isUuid(r.studentProfileId)
+    );
+    if (validRows.length === 0) return false;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const nowIso = new Date().toISOString();
+        const todayDate = getTodayAttendanceDateKey();
+        const payload = validRows.map((r) => ({
+          session_id: r.sessionId,
+          session_run_id: r.sessionRunId ?? null,
+          department_id: isUuid(r.departmentId) ? r.departmentId : null,
+          course_code: r.courseCode,
+          course_title: r.courseTitle ?? null,
+          section: normalizeAttendanceSection(r.section),
+          date_str: r.dateStr,
+          attendance_date: r.attendanceDate || todayDate,
+          student_profile_id: r.studentProfileId,
+          student_id: r.studentId ?? null,
+          student_name: r.studentName ?? null,
+          status: r.status,
+          check_in_method: r.checkInMethod,
+          check_in_time: r.checkInTime || "--:--:--",
+          recorded_by: isUuid(r.recordedBy) ? r.recordedBy : null,
+          updated_at: nowIso,
+        }));
+
+        const { error } = await client
+          .from("attendance_records")
+          .upsert(payload, { onConflict: "session_id,student_profile_id" });
+        return !error;
+      },
+      () => false
+    );
+  },
+
   async fetchStudentGrades(options?: {
     courseCode?: string;
     studentId?: string;
+    examTermId?: string | null;
   }): Promise<SyncStudentGradeRow[]> {
     const client = getSupabaseClient();
     if (!client) return [];
 
-    const cacheKey = `grades:${options?.courseCode || "all"}:${options?.studentId || "all"}`;
+    const termKey =
+      options?.examTermId === null ? "none" : options?.examTermId || "all";
+    const cacheKey = `grades:${options?.courseCode || "all"}:${options?.studentId || "all"}:${termKey}`;
     return queryWithSwr(
       cacheKey,
       () =>
@@ -3169,6 +4014,11 @@ export const supabaseSyncBridge = {
             }
             if (options?.studentId) {
               query = query.eq("student_id", options.studentId);
+            }
+            if (options?.examTermId === null) {
+              query = query.is("exam_term_id", null);
+            } else if (options?.examTermId && isUuid(options.examTermId)) {
+              query = query.eq("exam_term_id", options.examTermId);
             }
             const { data, error } = await query;
             if (error || !data) return [];
@@ -3200,6 +4050,13 @@ export const supabaseSyncBridge = {
               gpa: Number(row.gpa ?? 0),
               letterGrade: String(row.letter_grade || "F"),
               isSubmitted: Boolean(row.is_submitted ?? false),
+              examTermId: row.exam_term_id ? String(row.exam_term_id) : null,
+              examTermName: row.exam_term_name ? String(row.exam_term_name) : null,
+              isOptionalSubject: Boolean(row.is_optional_subject ?? false),
+              cqPassed: row.cq_passed != null ? Boolean(row.cq_passed) : true,
+              mcqPassed: row.mcq_passed != null ? Boolean(row.mcq_passed) : true,
+              practicalPassed:
+                row.practical_passed != null ? Boolean(row.practical_passed) : true,
             }));
           },
           () => []
@@ -3214,37 +4071,121 @@ export const supabaseSyncBridge = {
 
     return supabaseCircuitBreaker.execute(
       async () => {
-        const payload = rows.map((r) => ({
-          student_id: r.studentId,
-          student_profile_id: isUuid(r.studentProfileId) ? r.studentProfileId : null,
-          student_name: r.studentName,
-          department_id: isUuid(r.departmentId) ? r.departmentId : null,
-          semester_name: r.semesterName || "1st Semester",
-          course_code: r.courseCode,
-          course_title: r.courseTitle,
-          credits: r.credits || 3.0,
-          section: r.section || "Section A",
-          instructor_name: r.instructorName || "Department Faculty",
-          grading_scale: r.gradingScale || "cgpa_4",
-          attendance: r.attendance,
-          quiz: r.quiz,
-          midterm: r.midterm,
-          lab: r.lab,
-          final_exam: r.finalExam,
-          cq_marks: r.cqMarks ?? 0,
-          mcq_marks: r.mcqMarks ?? 0,
-          practical_marks: r.practicalMarks ?? 0,
-          class_test_marks: r.classTestMarks ?? 0,
-          total: r.total,
-          gpa: r.gpa,
-          letter_grade: r.letterGrade,
-          is_submitted: r.isSubmitted,
-          updated_at: new Date().toISOString(),
-        }));
-        const { error } = await client
-          .from("student_grades")
-          .upsert(payload, { onConflict: "course_code,student_id" });
-        if (error) return false;
+        const now = new Date().toISOString();
+        const deduped = new Map<string, SyncStudentGradeRow>();
+        for (const r of rows) {
+          const termId = isUuid(r.examTermId) ? r.examTermId! : null;
+          deduped.set(`${r.courseCode}::${r.studentId}::${termId ?? "NULL"}`, {
+            ...r,
+            examTermId: termId,
+          });
+        }
+
+        const groups = new Map<
+          string,
+          { courseCode: string; examTermId: string | null; rows: SyncStudentGradeRow[] }
+        >();
+        for (const r of deduped.values()) {
+          const termId = r.examTermId ?? null;
+          const groupKey = `${r.courseCode}::${termId ?? "NULL"}`;
+          const grp = groups.get(groupKey);
+          if (grp) {
+            grp.rows.push(r);
+          } else {
+            groups.set(groupKey, {
+              courseCode: r.courseCode,
+              examTermId: termId,
+              rows: [r],
+            });
+          }
+        }
+
+        const existingIdMap = new Map<string, string>();
+        for (const grp of groups.values()) {
+          const studentIds = Array.from(new Set(grp.rows.map((r) => r.studentId)));
+          let sel = client
+            .from("student_grades")
+            .select("id, course_code, student_id, exam_term_id")
+            .eq("course_code", grp.courseCode)
+            .in("student_id", studentIds);
+          sel = grp.examTermId
+            ? sel.eq("exam_term_id", grp.examTermId)
+            : sel.is("exam_term_id", null);
+          const { data: existingRows, error: selErr } = await sel;
+          if (selErr) return false;
+          for (const existing of (existingRows || []) as Record<string, unknown>[]) {
+            const key = `${String(existing.course_code)}::${String(existing.student_id)}::${
+              existing.exam_term_id ? String(existing.exam_term_id) : "NULL"
+            }`;
+            existingIdMap.set(key, String(existing.id));
+          }
+        }
+
+        const toInsert: Record<string, unknown>[] = [];
+        const toUpdate: Array<{ id: string; payload: Record<string, unknown> }> = [];
+
+        for (const r of deduped.values()) {
+          const normalizedExamTermId = isUuid(r.examTermId) ? r.examTermId! : null;
+          const payload: Record<string, unknown> = {
+            student_id: r.studentId,
+            student_profile_id: isUuid(r.studentProfileId) ? r.studentProfileId : null,
+            student_name: r.studentName,
+            department_id: isUuid(r.departmentId) ? r.departmentId : null,
+            semester_name: r.semesterName || "1st Semester",
+            course_code: r.courseCode,
+            course_title: r.courseTitle,
+            credits: r.credits || 3.0,
+            section: r.section || "Section A",
+            instructor_name: r.instructorName || "Department Faculty",
+            grading_scale: r.gradingScale || "cgpa_4",
+            attendance: r.attendance,
+            quiz: r.quiz,
+            midterm: r.midterm,
+            lab: r.lab,
+            final_exam: r.finalExam,
+            cq_marks: r.cqMarks ?? 0,
+            mcq_marks: r.mcqMarks ?? 0,
+            practical_marks: r.practicalMarks ?? 0,
+            class_test_marks: r.classTestMarks ?? 0,
+            total: r.total,
+            gpa: r.gpa,
+            letter_grade: r.letterGrade,
+            is_submitted: r.isSubmitted,
+            exam_term_id: normalizedExamTermId,
+            exam_term_name: r.examTermName || "Annual Exam 2026",
+            is_optional_subject: Boolean(r.isOptionalSubject ?? false),
+            cq_passed: r.cqPassed ?? true,
+            mcq_passed: r.mcqPassed ?? true,
+            practical_passed: r.practicalPassed ?? true,
+            updated_at: now,
+          };
+
+          const existingId = existingIdMap.get(
+            `${r.courseCode}::${r.studentId}::${normalizedExamTermId ?? "NULL"}`
+          );
+          if (existingId) {
+            toUpdate.push({ id: existingId, payload });
+          } else {
+            toInsert.push(payload);
+          }
+        }
+
+        if (toInsert.length > 0) {
+          const { error: insErr } = await client
+            .from("student_grades")
+            .insert(toInsert);
+          if (insErr) return false;
+        }
+
+        if (toUpdate.length > 0) {
+          const updateResults = await Promise.all(
+            toUpdate.map((u) =>
+              client.from("student_grades").update(u.payload).eq("id", u.id)
+            )
+          );
+          if (updateResults.some((res) => Boolean(res.error))) return false;
+        }
+
         invalidateQueryCache("grades:");
         return true;
       },
@@ -3252,45 +4193,76 @@ export const supabaseSyncBridge = {
     );
   },
 
-  // ============================================================================
   // WAVE C: AVATARS, ASSIGNMENT SUBMISSIONS, EXTENDED PROFILE & DIRECT MESSAGES
-  // ============================================================================
 
   async uploadAvatarFile(file: File, userId: string): Promise<string | null> {
     const client = getSupabaseClient();
     if (!client) return null;
-    try {
-      const ext = file.name.split(".").pop() || "png";
-      const safeId = (userId || "user").replace(/[^a-zA-Z0-9_-]/g, "_");
-      const path = `${safeId}/avatar-${Date.now()}.${ext}`;
 
-      const primary = await client.storage
-        .from("avatars")
-        .upload(path, file, { upsert: true, cacheControl: "3600" });
-
-      if (!primary.error && primary.data) {
-        const { data: pub } = client.storage.from("avatars").getPublicUrl(primary.data.path);
-        return pub.publicUrl;
-      }
-
-      const fallback = await client.storage
-        .from("academic-documents")
-        .upload(`avatars/${path}`, file, { upsert: true, cacheControl: "3600" });
-
-      if (!fallback.error && fallback.data) {
-        const signed = await client.storage
-          .from("academic-documents")
-          .createSignedUrl(fallback.data.path, 60 * 60 * 24 * 365);
-        if (signed.data?.signedUrl) return signed.data.signedUrl;
-        const { data: pub } = client.storage
-          .from("academic-documents")
-          .getPublicUrl(fallback.data.path);
-        return pub.publicUrl;
-      }
-      return null;
-    } catch {
-      return null;
+    const { data: sessionData } = await client.auth.getSession();
+    const authUserId = sessionData.session?.user?.id || userId;
+    if (!authUserId) {
+      throw new Error("Authentication required to upload avatar.");
     }
+
+    const ext = (file.name.split(".").pop() || "png").toLowerCase();
+    const safeId = authUserId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const path = `${safeId}/avatar-${Date.now()}.${ext}`;
+
+    const primary = await client.storage
+      .from("avatars")
+      .upload(path, file, { upsert: true, cacheControl: "3600" });
+
+    if (primary.error || !primary.data) {
+      throw new Error(primary.error?.message || "Failed to upload avatar.");
+    }
+
+    const { data: pub } = client.storage.from("avatars").getPublicUrl(primary.data.path);
+    return pub.publicUrl;
+  },
+
+  async uploadAcademicDocumentFile(
+    file: File,
+    authUserId: string,
+    category: string = "documents"
+  ): Promise<{ signedUrl: string; storagePath: string }> {
+    const client = getSupabaseClient();
+    if (!client) {
+      throw new Error("Supabase is not configured.");
+    }
+    if (!authUserId) {
+      throw new Error("Authenticated user ID is required for academic document upload.");
+    }
+
+    const ext = (file.name.split(".").pop() || "pdf").toLowerCase();
+    const safeName = file.name
+      .replace(/\.[^/.]+$/, "")
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 40);
+    const safeCat = category.replace(/[^a-zA-Z0-9_-]/g, "_") || "documents";
+    const path = `${authUserId}/${safeCat}/${Date.now()}-${safeName}.${ext}`;
+
+    const primary = await client.storage
+      .from("academic-documents")
+      .upload(path, file, { upsert: true, cacheControl: "3600" });
+
+    if (primary.error || !primary.data) {
+      throw new Error(
+        primary.error?.message || "Failed to upload academic document."
+      );
+    }
+
+    const { data: signedData, error: signedErr } = await client.storage
+      .from("academic-documents")
+      .createSignedUrl(primary.data.path, 60 * 60 * 24 * 365);
+
+    if (signedErr || !signedData?.signedUrl) {
+      throw new Error(
+        signedErr?.message || "Failed to generate signed URL for academic document."
+      );
+    }
+
+    return { signedUrl: signedData.signedUrl, storagePath: primary.data.path };
   },
 
   async uploadAssignmentSubmissionFile(
@@ -3298,47 +4270,52 @@ export const supabaseSyncBridge = {
     assignmentId: string,
     studentId: string
   ): Promise<string | null> {
+    void studentId;
     const client = getSupabaseClient();
     if (!client) return null;
-    try {
-      const ext = file.name.split(".").pop() || "pdf";
-      const safeName = file.name
-        .replace(/\.[^/.]+$/, "")
-        .replace(/[^a-zA-Z0-9_-]/g, "_")
-        .slice(0, 40);
-      const safeAsg = assignmentId.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const safeStudent = studentId.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const path = `${safeAsg}/${safeStudent}-${Date.now()}-${safeName}.${ext}`;
 
-      const primary = await client.storage
-        .from("assignment-submissions")
-        .upload(path, file, { upsert: true, cacheControl: "3600" });
-
-      if (!primary.error && primary.data) {
-        const { data: pub } = client.storage
-          .from("assignment-submissions")
-          .getPublicUrl(primary.data.path);
-        return pub.publicUrl;
-      }
-
-      const fallback = await client.storage
-        .from("academic-documents")
-        .upload(`submissions/${path}`, file, { upsert: true, cacheControl: "3600" });
-
-      if (!fallback.error && fallback.data) {
-        const signed = await client.storage
-          .from("academic-documents")
-          .createSignedUrl(fallback.data.path, 60 * 60 * 24 * 365);
-        if (signed.data?.signedUrl) return signed.data.signedUrl;
-        const { data: pub } = client.storage
-          .from("academic-documents")
-          .getPublicUrl(fallback.data.path);
-        return pub.publicUrl;
-      }
-      return null;
-    } catch {
-      return null;
+    const { data: sessionData } = await client.auth.getSession();
+    const authUserId = sessionData.session?.user?.id;
+    if (!authUserId) {
+      throw new Error("You must be signed in to upload an assignment submission.");
     }
+
+    const ext = (file.name.split(".").pop() || "pdf").toLowerCase();
+    const safeName = file.name
+      .replace(/\.[^/.]+$/, "")
+      .replace(/[^a-zA-Z0-9_-]/g, "_")
+      .slice(0, 40);
+    const safeAsg = assignmentId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const path = `${authUserId}/${safeAsg}/${Date.now()}-${safeName}.${ext}`;
+
+    const primary = await client.storage
+      .from("assignment-submissions")
+      .upload(path, file, { upsert: true, cacheControl: "3600" });
+
+    if (primary.error || !primary.data) {
+      throw new Error(
+        primary.error?.message || "Failed to upload assignment submission."
+      );
+    }
+
+    const { data: signedData, error: signedErr } = await client.storage
+      .from("assignment-submissions")
+      .createSignedUrl(primary.data.path, 60 * 60 * 24 * 7);
+
+    if (signedErr || !signedData?.signedUrl) {
+      throw new Error(
+        signedErr?.message || "Failed to create signed URL for assignment submission."
+      );
+    }
+
+    return signedData.signedUrl;
+  },
+
+  resolveStorageAccessUrl(
+    urlOrPath: string | null | undefined,
+    expiresInSeconds: number = 3600
+  ): Promise<string | null> {
+    return resolveStorageAccessUrl(urlOrPath, expiresInSeconds);
   },
 
   async updateExtendedProfile(

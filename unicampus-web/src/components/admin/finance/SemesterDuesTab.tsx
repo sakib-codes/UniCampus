@@ -9,7 +9,7 @@ import {
   ChevronDown,
   Users,
   Receipt,
-  Mail,
+  Bell,
   PlusCircle,
   CheckCircle2,
 } from "lucide-react";
@@ -256,7 +256,7 @@ export function SemesterDuesTab({
   overdueStudentsInSelectedSemester,
   onSendDueReminders,
 }: SemesterDuesTabProps) {
-  const [reminderChannel, setReminderChannel] = useState<"all" | "sms" | "email">("all");
+  const [reminderChannel, setReminderChannel] = useState<"portal_standard" | "portal_urgent">("portal_standard");
   const [isAdjustmentModalOpen, setIsAdjustmentModalOpen] = useState(false);
   const [adjType, setAdjType] = useState<"custom_fee" | "waiver">("custom_fee");
   const [adjStudentId, setAdjStudentId] = useState<string>(CANONICAL_STUDENT.studentId);
@@ -497,7 +497,7 @@ export function SemesterDuesTab({
             </div>
             <div>
               <h3 className="text-sm font-semibold text-fg">
-                Broadcast Due Payment Reminders
+                Publish Portal Dues Notice
               </h3>
               <p className="text-xs font-medium text-fg-muted">
                 {currentDeptObj.name} • {reminderModalSemester}
@@ -505,7 +505,7 @@ export function SemesterDuesTab({
             </div>
           </div>
         }
-        description="Notify students with outstanding tuition dues via official campus channels."
+        description="Publish an official in-app dues notice to the Student Portal Noticeboard for pending accounts."
         footer={
           <div className="flex items-center justify-end gap-2.5 w-full">
             <button
@@ -521,37 +521,35 @@ export function SemesterDuesTab({
               className="min-h-[40px] px-4 py-2 rounded-xl bg-brand text-on-brand hover:bg-brand-hover text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand flex items-center gap-1.5"
             >
               <Send className="w-3.5 h-3.5" />
-              Dispatch Reminders ({overdueStudentsInSelectedSemester.length})
+              Publish In-App Notice ({overdueStudentsInSelectedSemester.length})
             </button>
           </div>
         }
       >
         <div className="space-y-4">
-          {/* Dispatch Channel Options */}
+          {/* Notice Delivery Options */}
           <div>
             <label
               htmlFor="reminder-channel-select"
               className="block text-xs font-semibold text-fg-muted mb-1.5"
             >
-              Dispatch Channel
+              Delivery Channel
             </label>
             <Select
               id="reminder-channel-select"
-              ariaLabel="Dispatch Channel"
+              ariaLabel="Delivery Channel"
               value={reminderChannel}
-              onChange={(val) => setReminderChannel(val as "all" | "sms" | "email")}
+              onChange={(val) =>
+                setReminderChannel(val as "portal_standard" | "portal_urgent")
+              }
               options={[
                 {
-                  value: "all",
-                  label: "Multichannel (SMS Gateway + Student Portal In-App + Email)",
+                  value: "portal_standard",
+                  label: "Portal Noticeboard / In-App Dues Notice",
                 },
                 {
-                  value: "sms",
-                  label: "SMS Gateway Only (Urgent Overdue Notice)",
-                },
-                {
-                  value: "email",
-                  label: "Institutional Email Notification",
+                  value: "portal_urgent",
+                  label: "Portal Noticeboard — Pinned Urgent Dues Notice",
                 },
               ]}
               size="md"
@@ -585,11 +583,11 @@ export function SemesterDuesTab({
             ))}
           </div>
 
-          {/* Message Preview */}
+          {/* Notice Preview */}
           <div className="p-3 rounded-xl bg-surface border border-line text-xs space-y-1">
             <div className="flex items-center gap-1.5 text-fg-muted font-semibold">
-              <Mail className="w-3.5 h-3.5 text-brand" />
-              Template Preview
+              <Bell className="w-3.5 h-3.5 text-brand" />
+              Portal Noticeboard Preview
             </div>
             <p className="text-fg leading-relaxed">
               &quot;Dear Student, your semester fee payment for <strong>{reminderModalSemester}</strong> is currently pending. Please settle through bKash, SSLCommerz, or university bank counters to avoid academic holds.&quot;

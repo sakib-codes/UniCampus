@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Select } from "@/components/ui/Select";
 
 import { CalendarPlus, Send, CheckCircle2 } from "lucide-react";
@@ -12,6 +12,9 @@ interface CalendarSyncModalProps {
   syncSuccess: boolean;
   onClose: () => void;
   onSync: () => void;
+  targetEmail?: string;
+  eventCount?: number;
+  semesterLabel?: string;
 }
 
 export function CalendarSyncModal({
@@ -19,6 +22,9 @@ export function CalendarSyncModal({
   syncSuccess,
   onClose,
   onSync,
+  targetEmail,
+  eventCount = 0,
+  semesterLabel,
 }: CalendarSyncModalProps) {
   return (
     <Modal
@@ -30,18 +36,26 @@ export function CalendarSyncModal({
           <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand flex items-center justify-center shrink-0">
             <CalendarPlus className="w-4 h-4" aria-hidden="true" />
           </div>
-          <span>Google Calendar Sync</span>
+          <span>Calendar Export (.ICS)</span>
         </div>
       }
-      description={`Semester ${ACTIVE_TERM} • 18 Weekly Events`}
+      description={`${semesterLabel || ACTIVE_TERM} • ${eventCount} Weekly ${
+        eventCount === 1 ? "Event" : "Events"
+      }`}
       footer={
         <div className="flex items-center justify-end gap-2.5 w-full">
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>
             Close
           </Button>
           {!syncSuccess && (
-            <Button type="button" variant="primary" size="sm" onClick={onSync}>
-              Sync Now
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={eventCount === 0}
+              onClick={onSync}
+            >
+              Download .ICS
             </Button>
           )}
         </div>
@@ -51,19 +65,19 @@ export function CalendarSyncModal({
         <div className="p-6 rounded-2xl bg-success-light border border-success/25 text-center space-y-2">
           <CheckCircle2 className="w-10 h-10 text-success mx-auto" aria-hidden="true" />
           <h3 className="font-semibold text-sm text-success">
-            Synced Successfully!
+            Calendar File Downloaded!
           </h3>
           <p className="text-xs text-fg-muted">
-            Your lectures and labs have been added to your linked Google Calendar with 10-minute notifications.
+            Import the downloaded .ics file into Google Calendar, Apple Calendar, or Outlook to enable 10-minute class reminders.
           </p>
         </div>
       ) : (
         <div className="space-y-4">
           <div className="p-4 rounded-2xl bg-surface-2 border border-line space-y-2.5 text-xs">
             <div className="flex items-center justify-between gap-2 text-fg">
-              <span>Target Calendar:</span>
-              <span className="font-sans font-semibold text-fg">
-                sakib.cse@unicampus.edu
+              <span>Account Profile:</span>
+              <span className="font-sans font-semibold text-fg truncate max-w-[200px]">
+                {targetEmail || "Not configured"}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 text-fg">
@@ -73,13 +87,15 @@ export function CalendarSyncModal({
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 text-fg">
-              <span>Automatic Updates:</span>
-              <span className="font-sans text-brand font-semibold">Enabled</span>
+              <span>Format:</span>
+              <span className="font-sans text-brand font-semibold">RFC 5545 (.ics)</span>
             </div>
           </div>
 
           <p className="text-xs text-fg-muted leading-relaxed">
-            Syncing imports all weekly lectures, room allocations, instructor names, and exam blackout slots directly into your calendar.
+            {eventCount > 0
+              ? "Downloading generates a recurring weekly calendar file with all scheduled classes, room locations, and instructor details."
+              : "No published weekly routine slots are available yet to export."}
           </p>
         </div>
       )}
@@ -91,7 +107,13 @@ interface SwapRequestModalProps {
   open: boolean;
   submitted: boolean;
   onClose: () => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (payload: {
+    courseSlot: string;
+    proposedTime: string;
+    reason: string;
+  }) => void;
+  courseOptions?: { value: string; label: string }[];
+  maintenanceLocked?: boolean;
 }
 
 export function SwapRequestModal({
@@ -99,8 +121,36 @@ export function SwapRequestModal({
   submitted,
   onClose,
   onSubmit,
+  courseOptions = [],
+  maintenanceLocked = false,
 }: SwapRequestModalProps) {
-  const [selectedSlot, setSelectedSlot] = useState("CSE-3101");
+  const [selectedSlot, setSelectedSlot] = useState(courseOptions[0]?.value || "");
+  const [proposedTime, setProposedTime] = useState("");
+  const [reason, setReason] = useState("");
+
+  useEffect(() => {
+    if (open) {
+      queueMicrotask(() => {
+        setSelectedSlot((prev) =>
+          courseOptions.some((opt) => opt.value === prev)
+            ? prev
+            : courseOptions[0]?.value || ""
+        );
+      });
+    }
+  }, [courseOptions, open]);
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (maintenanceLocked || !selectedSlot) return;
+    onSubmit({
+      courseSlot: selectedSlot,
+      proposedTime: proposedTime.trim(),
+      reason: reason.trim(),
+    });
+    setProposedTime("");
+    setReason("");
+  };
 
   return (
     <Modal
@@ -121,14 +171,14 @@ export function SwapRequestModal({
         <div className="p-6 rounded-2xl bg-success-light border border-success/25 text-center space-y-2">
           <CheckCircle2 className="w-10 h-10 text-success mx-auto" aria-hidden="true" />
           <h3 className="font-semibold text-sm text-success">
-            Request Submitted to Academic CR!
+            Request Logged for Review!
           </h3>
           <p className="text-xs text-fg-muted">
-            Your suggestion has been logged with the Department Routine Committee. You will receive a notification once reviewed.
+            Your reschedule proposal has been recorded locally for the Department Routine Committee.
           </p>
         </div>
       ) : (
-        <form onSubmit={onSubmit} className="space-y-4">
+        <form onSubmit={handleFormSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label
               htmlFor="swap-course-slot"
@@ -141,21 +191,14 @@ export function SwapRequestModal({
               ariaLabel="Select Course Slot to Adjust"
               value={selectedSlot}
               onChange={setSelectedSlot}
-              options={[
-                {
-                  value: "CSE-3101",
-                  label: "CSE-3101 • Design & Analysis of Algorithms (Monday 10:15 AM)",
-                },
-                {
-                  value: "CSE-3205",
-                  label: "CSE-3205 • Software Engineering & System Design (Monday 01:00 PM)",
-                },
-                {
-                  value: "CSE-3206",
-                  label: "CSE-3206 • Software Engineering Lab (Monday 02:45 PM)",
-                },
-              ]}
-              size="md"
+              disabled={courseOptions.length === 0 || maintenanceLocked}
+              placeholder={
+                courseOptions.length === 0
+                  ? "No scheduled slots available"
+                  : "Select a course slot..."
+              }
+              options={courseOptions}
+              size="lg"
               variant="surface2"
             />
           </div>
@@ -171,8 +214,11 @@ export function SwapRequestModal({
               id="swap-proposed-time"
               type="text"
               required
-              placeholder="e.g. Wednesday 03:00 PM - 04:30 PM (Lab 4 Available)"
-              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-xs text-fg placeholder:text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:border-brand"
+              disabled={maintenanceLocked || courseOptions.length === 0}
+              value={proposedTime}
+              onChange={(e) => setProposedTime(e.target.value)}
+              placeholder="e.g. Wednesday 03:00 PM - 04:30 PM"
+              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-xs text-fg placeholder:text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:border-brand disabled:opacity-50"
             />
           </div>
 
@@ -187,8 +233,11 @@ export function SwapRequestModal({
               id="swap-reason"
               rows={3}
               required
-              placeholder="e.g. Consecutive lab clashes with department programming contest preparation..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-surface-2 border border-line text-xs text-fg placeholder:text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:border-brand"
+              disabled={maintenanceLocked || courseOptions.length === 0}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Describe schedule conflict or room preference..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-surface-2 border border-line text-xs text-fg placeholder:text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:border-brand disabled:opacity-50"
             />
           </div>
 
@@ -196,7 +245,12 @@ export function SwapRequestModal({
             <Button type="button" variant="ghost" size="sm" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="sm">
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={maintenanceLocked || courseOptions.length === 0 || !selectedSlot}
+            >
               Submit Proposal
             </Button>
           </div>

@@ -1,6 +1,7 @@
 import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { fetchStudentInvoices, upsertStudentInvoice } from "@/lib/supabase/invoiceSync";
+import { isUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
   BillingModel,
   FeeCategory,
@@ -10,7 +11,21 @@ import {
   SemesterInvoice,
 } from "@/types/admin";
 
+export interface StudentInvoiceQueryContext {
+  id?: string;
+  studentId?: string;
+  name?: string;
+  departmentName?: string;
+  semesterName?: string;
+  billingModel?: BillingModel;
+  monthlyTuitionFee?: number | null;
+  perCreditRate?: number | null;
+  baseTermFee?: number | null;
+  enrolledCredits?: number | null;
+}
+
 const INVOICES_STORAGE_KEY = "unicampus_student_invoices";
+const LIVE_INVOICES_CACHE_PREFIX = "unicampus_live_student_invoices";
 
 export const INITIAL_SEMESTER_INVOICES: SemesterInvoice[] = [
   {
@@ -235,9 +250,58 @@ export const INITIAL_STUDENT_TRANSACTIONS: PaymentTransaction[] = [
 ];
 
 class StudentPaymentService {
+  private hydratePromise: Promise<SemesterInvoice[]> | null = null;
+
   private getInvoicesKey(studentKey?: string): string {
     if (!supabaseSyncBridge.isLive() || !studentKey) return INVOICES_STORAGE_KEY;
     return `${INVOICES_STORAGE_KEY}:${studentKey}`;
+  }
+
+  private getLiveInvoicesCacheKey(studentKey?: string): string {
+    return `${LIVE_INVOICES_CACHE_PREFIX}:${studentKey || "default"}`;
+  }
+
+  async hydrateFromSupabase(
+    student?: StudentInvoiceQueryContext,
+    force: boolean = false
+  ): Promise<SemesterInvoice[]> {
+    if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) {
+      return this.getInvoices(student);
+    }
+    if (this.hydratePromise && !force) {
+      return this.hydratePromise;
+    }
+
+    this.hydratePromise = (async () => {
+      try {
+        const [, liveDbInvoices] = await Promise.all([
+          adminService.hydrateFromSupabase(force),
+          fetchStudentInvoices(student?.id, student?.studentId),
+        ]);
+
+        const studentKey = student?.id || student?.studentId;
+        if (studentKey) {
+          try {
+            localStorage.setItem(
+              this.getLiveInvoicesCacheKey(studentKey),
+              JSON.stringify(liveDbInvoices)
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+
+        const reconciled = this.getInvoices(student);
+        window.dispatchEvent(new Event("unicampus:finance-updated"));
+        return reconciled;
+      } catch {
+        return this.getInvoices(student);
+      } finally {
+        this.hydratePromise = null;
+      }
+    })();
+
+    return this.hydratePromise;
   }
 
   private buildLiveDefaultInvoice(student: {
@@ -402,18 +466,7 @@ class StudentPaymentService {
     }
   }
 
-  getInvoices(student?: {
-    id?: string;
-    studentId?: string;
-    name?: string;
-    departmentName?: string;
-    semesterName?: string;
-    billingModel?: BillingModel;
-    monthlyTuitionFee?: number | null;
-    perCreditRate?: number | null;
-    baseTermFee?: number | null;
-    enrolledCredits?: number | null;
-  }): SemesterInvoice[] {
+  getInvoices(student?: StudentInvoiceQueryContext): SemesterInvoice[] {
     const isLive = supabaseSyncBridge.isLive();
     if (!isLive) {
       if (typeof window === "undefined") return INITIAL_SEMESTER_INVOICES;
@@ -439,38 +492,160 @@ class StudentPaymentService {
     if (typeof window === "undefined") return [];
     if (!student?.id && !student?.studentId) return [];
 
-    const storageKey = this.getInvoicesKey(student.id || student.studentId);
+    const studentKey = student.id || student.studentId;
+    const storageKey = this.getInvoicesKey(studentKey);
+    const liveCacheKey = this.getLiveInvoicesCacheKey(studentKey);
     const liveTxns = this.getStudentTransactions(student);
-    try {
-      const stored = localStorage.getItem(storageKey);
-      let invoices: SemesterInvoice[] = stored
-        ? (JSON.parse(stored) as SemesterInvoice[])
-        : [this.buildLiveDefaultInvoice(student)];
 
-      // If student's billing model changed (e.g. switched to monthly) and no payments made yet, refresh default invoice
+    try {
+      const liveRaw = localStorage.getItem(liveCacheKey);
+      const liveDbInvoices = liveRaw ? (JSON.parse(liveRaw) as SemesterInvoice[]) : [];
+      const storedRaw = localStorage.getItem(storageKey);
+      const storedInvoices = storedRaw ? (JSON.parse(storedRaw) as SemesterInvoice[]) : [];
+
+      let invoices: SemesterInvoice[] =
+        liveDbInvoices.length > 0
+          ? liveDbInvoices
+          : storedInvoices.length > 0
+            ? storedInvoices
+            : [this.buildLiveDefaultInvoice(student)];
+
+      // Refresh synthesized default invoice if billing model or approved enrolledCredits changed while unpaid
       if (
+        liveDbInvoices.length === 0 &&
         invoices.length === 1 &&
-        student.billingModel &&
-        invoices[0].billing_model &&
-        invoices[0].billing_model !== student.billingModel &&
+        !isUuid(invoices[0].id) &&
         invoices[0].paid_amount === 0
       ) {
-        invoices = [this.buildLiveDefaultInvoice(student)];
+        const modelChanged =
+          student.billingModel &&
+          invoices[0].billing_model &&
+          invoices[0].billing_model !== student.billingModel;
+        const creditsChanged =
+          student.billingModel === "per_credit" &&
+          typeof student.enrolledCredits === "number" &&
+          student.enrolledCredits > 0 &&
+          invoices[0].enrolled_credits !== student.enrolledCredits;
+        if (modelChanged || creditsChanged) {
+          invoices = [this.buildLiveDefaultInvoice(student)];
+        }
       }
 
-      // Reconcile paid amount with authoritative Supabase payment rows
+      // 1. Reconcile Paid transactions against matching invoices
       invoices = invoices.map((inv) => {
-        const paidInSem = liveTxns
-          .filter((t) => t.semester_name === inv.semester_name && t.status === "Paid")
+        const isPrimaryTermInvoice =
+          !inv.invoice_type ||
+          inv.invoice_type === "tuition" ||
+          inv.invoice_type === "per_credit" ||
+          inv.invoice_type === "monthly";
+
+        const paidMatchingTxns = liveTxns
+          .filter((t) => {
+            if (t.status !== "Paid") return false;
+            if (t.invoice_id && t.invoice_id === inv.id) return true;
+            if (t.receipt_number && t.receipt_number === inv.invoice_no) return true;
+            if (
+              isPrimaryTermInvoice &&
+              !t.invoice_id &&
+              t.semester_name &&
+              t.semester_name === inv.semester_name
+            ) {
+              return true;
+            }
+            return false;
+          })
           .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-        const effectivePaid = Math.max(inv.paid_amount || 0, paidInSem);
-        const effectiveDue = Math.max(0, (inv.total_amount || 0) - effectivePaid);
+
+        const effectivePaid = isUuid(inv.id)
+          ? Math.max(Number(inv.paid_amount || 0), paidMatchingTxns)
+          : Math.max(Number(inv.paid_amount || 0), paidMatchingTxns);
+        const effectiveDue = Math.max(0, Number(inv.total_amount || 0) - effectivePaid);
         return {
           ...inv,
           paid_amount: effectivePaid,
           due_amount: effectiveDue,
-          status: effectiveDue === 0 ? "Paid" : "Pending",
+          status: effectiveDue === 0 ? "Paid" : inv.status === "Overdue" ? "Overdue" : "Pending",
         };
+      });
+
+      // 2. Reconcile Admin-created Pending/Overdue payments rows not yet linked to a student_invoices row
+      const unlinkedAdminDueTxns = liveTxns.filter((t) => {
+        if (t.type !== "student_fee" && t.type !== "late_fine") return false;
+        if (t.status !== "Pending" && t.status !== "Overdue") return false;
+
+        const alreadyRepresented =
+          Boolean(t.invoice_id && invoices.some((inv) => inv.id === t.invoice_id)) ||
+          invoices.some(
+            (inv) =>
+              inv.invoice_no === t.receipt_number ||
+              (inv.receipt_number && inv.receipt_number === t.receipt_number) ||
+              inv.line_items.some((li) => t.receipt_number && li.id.includes(t.receipt_number))
+          );
+
+        return !alreadyRepresented;
+      });
+
+      if (unlinkedAdminDueTxns.length > 0) {
+        const extraInvoices: SemesterInvoice[] = unlinkedAdminDueTxns.map((t) => {
+          const amt = Math.max(0, Number(t.amount || 0));
+          const semLabel = t.semester_name || student.semesterName || "1st Semester";
+          const periodLabel = t.billing_period || semLabel;
+          const isLateFine = t.type === "late_fine";
+          const isMonthly = Boolean(t.billing_period);
+          const createdDate = t.created_at ? new Date(t.created_at) : new Date();
+          const dueDate = new Date(createdDate.getTime() + 14 * 86400000)
+            .toISOString()
+            .slice(0, 10);
+
+          return {
+            id: t.id,
+            invoice_no: t.receipt_number || t.transaction_id,
+            student_profile_id: t.user_id || student.id || null,
+            student_id: t.student_id || student.studentId || "Pending ID",
+            student_name: t.user_name || student.name || "Student",
+            department_name:
+              t.department_name || student.departmentName || "Academic Department",
+            semester_name: semLabel,
+            term_label: isLateFine
+              ? `Late Fine · ${periodLabel}`
+              : isMonthly
+                ? `${periodLabel} · ${semLabel}`
+                : `Admin Fee · ${semLabel}`,
+            invoice_type: isLateFine ? "late_fine" : isMonthly ? "monthly" : "custom",
+            billing_model: isMonthly ? "monthly" : "fixed_term",
+            billing_period: t.billing_period ?? null,
+            due_date: dueDate,
+            line_items: [
+              {
+                id: `fee-txn-${t.id}`,
+                label: isLateFine
+                  ? `Late Fine (${t.receipt_number || t.transaction_id})`
+                  : isMonthly
+                    ? `Monthly Tuition & Fees (${t.billing_period})`
+                    : `Institutional Fee (${t.receipt_number || t.transaction_id})`,
+                category: isLateFine ? "Late Fine" : "Tuition",
+                amount: amt,
+              },
+            ],
+            total_amount: amt,
+            paid_amount: 0,
+            due_amount: amt,
+            status: t.status,
+            payment_id: t.id,
+            transaction_id: t.transaction_id,
+            receipt_number: t.receipt_number,
+            last_paid_at: null,
+          };
+        });
+
+        invoices = [...invoices, ...extraInvoices];
+      }
+
+      // Sort unpaid invoices before fully cleared invoices
+      invoices.sort((a, b) => {
+        const aUnpaid = (a.due_amount || 0) > 0 ? 0 : 1;
+        const bUnpaid = (b.due_amount || 0) > 0 ? 0 : 1;
+        return aUnpaid - bUnpaid;
       });
 
       localStorage.setItem(storageKey, JSON.stringify(invoices));
@@ -581,6 +756,32 @@ class StudentPaymentService {
       } catch {
         // storage quota
       }
+    }
+
+    if (supabaseSyncBridge.isLive()) {
+      void upsertStudentInvoice(updatedInvoice, {
+        studentProfileId: params.studentProfileId,
+        departmentId: params.departmentId,
+        invoiceType: "per_credit",
+        baseTermFee: baseFee,
+      }).then((savedInv) => {
+        if (savedInv && typeof window !== "undefined") {
+          try {
+            const cacheKey = this.getLiveInvoicesCacheKey(
+              params.studentProfileId || params.studentId
+            );
+            const raw = localStorage.getItem(cacheKey);
+            const existingList = raw ? (JSON.parse(raw) as SemesterInvoice[]) : [];
+            const merged = existingList.some((i) => i.invoice_no === savedInv.invoice_no)
+              ? existingList.map((i) => (i.invoice_no === savedInv.invoice_no ? savedInv : i))
+              : [savedInv, ...existingList];
+            localStorage.setItem(cacheKey, JSON.stringify(merged));
+            window.dispatchEvent(new Event("unicampus:finance-updated"));
+          } catch {
+            // ignore
+          }
+        }
+      });
     }
 
     adminService.logAction({
@@ -768,8 +969,11 @@ class StudentPaymentService {
       (invoiceIndex >= 0 ? invoices[invoiceIndex] : null) ||
       (studentCtx ? this.buildLiveDefaultInvoice(studentCtx) : INITIAL_SEMESTER_INVOICES[0]);
     const feeAmount = Number(amount);
+    const nowTag = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    const customTxnId = `DUE-${nowTag}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const customRecNo = `INV-${Math.floor(100000 + Math.random() * 900000)}`;
     const newLineItem: FeeLineItem = {
-      id: `fee-custom-${Date.now()}`,
+      id: `fee-custom-${customRecNo}-${Date.now()}`,
       label,
       category,
       amount: feeAmount,
@@ -800,22 +1004,54 @@ class StudentPaymentService {
       }
     }
 
-    // Persist a Pending fee/fine row in Supabase `payments` so Admin Finance & Student Dues stay synced across devices
-    const nowTag = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    adminService.createTransaction({
-      transaction_id: `DUE-${nowTag}-${Math.floor(1000 + Math.random() * 9000)}`,
-      receipt_number: `INV-${Math.floor(100000 + Math.random() * 900000)}`,
+    const txnPayload = {
+      transaction_id: customTxnId,
+      receipt_number: customRecNo,
       user_name: studentCtx?.name || targetInvoice.student_name,
       student_id: studentCtx?.studentId || targetInvoice.student_id,
       user_id: studentCtx?.id || "",
       department_name: studentCtx?.departmentName || targetInvoice.department_name,
       semester_name: (studentCtx?.semesterName ||
         targetInvoice.semester_name) as OrdinalSemesterName,
-      type: category === "Late Fine" ? "late_fine" : "student_fee",
+      type: (category === "Late Fine" ? "late_fine" : "student_fee") as
+        | "late_fine"
+        | "student_fee",
       amount: feeAmount,
-      payment_method: "Bank Transfer",
-      status: "Pending",
-    });
+      payment_method: "Bank Transfer" as const,
+      status: "Pending" as const,
+    };
+
+    // Persist invoice & linked Pending fee/fine row in Supabase so Admin Finance & Student Dues stay synced
+    if (supabaseSyncBridge.isLive()) {
+      void upsertStudentInvoice(updatedInvoice, {
+        studentProfileId: matchedProfile?.id || studentCtx?.id || null,
+        departmentId: matchedProfile?.department_id || null,
+        invoiceType: category === "Late Fine" ? "late_fine" : "custom",
+      }).then((savedInv) => {
+        if (savedInv && typeof window !== "undefined") {
+          try {
+            const cacheKey = this.getLiveInvoicesCacheKey(
+              studentCtx?.id || studentCtx?.studentId
+            );
+            const raw = localStorage.getItem(cacheKey);
+            const existingList = raw ? (JSON.parse(raw) as SemesterInvoice[]) : [];
+            const merged = existingList.some((i) => i.invoice_no === savedInv.invoice_no)
+              ? existingList.map((i) => (i.invoice_no === savedInv.invoice_no ? savedInv : i))
+              : [savedInv, ...existingList];
+            localStorage.setItem(cacheKey, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+        }
+        adminService.createTransaction({
+          ...txnPayload,
+          invoice_id:
+            savedInv?.id || (isUuid(updatedInvoice.id) ? updatedInvoice.id : null),
+        });
+      });
+    } else {
+      adminService.createTransaction(txnPayload);
+    }
 
     adminService.logAction({
       category: "Finance",
@@ -902,6 +1138,30 @@ class StudentPaymentService {
       } catch {
         // quota
       }
+    }
+
+    if (supabaseSyncBridge.isLive()) {
+      void upsertStudentInvoice(updatedInvoice, {
+        studentProfileId: matchedProfile?.id || studentCtx?.id || null,
+        departmentId: matchedProfile?.department_id || null,
+      }).then((savedInv) => {
+        if (savedInv && typeof window !== "undefined") {
+          try {
+            const cacheKey = this.getLiveInvoicesCacheKey(
+              studentCtx?.id || studentCtx?.studentId
+            );
+            const raw = localStorage.getItem(cacheKey);
+            const existingList = raw ? (JSON.parse(raw) as SemesterInvoice[]) : [];
+            const merged = existingList.some((i) => i.invoice_no === savedInv.invoice_no)
+              ? existingList.map((i) => (i.invoice_no === savedInv.invoice_no ? savedInv : i))
+              : [savedInv, ...existingList];
+            localStorage.setItem(cacheKey, JSON.stringify(merged));
+            window.dispatchEvent(new Event("unicampus:finance-updated"));
+          } catch {
+            // ignore
+          }
+        }
+      });
     }
 
     // Apply waiver reduction against any open Pending/Overdue Supabase payment rows for this student

@@ -28,6 +28,7 @@ import {
 } from "@/lib/services/materialsService";
 import type { SyncCourseMaterial } from "@/lib/supabase/syncBridge";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import {
   Modal,
   Toast,
@@ -57,6 +58,7 @@ interface CourseMaterial {
 type ToastState =
   | { kind: "uploaded"; title: string; courseCode: string }
   | { kind: "deleted"; item: CourseMaterial; index: number }
+  | { kind: "error"; message: string }
   | null;
 
 const MATERIAL_TYPES: readonly MaterialType[] = [
@@ -152,10 +154,12 @@ function formatFileSize(bytes: number): string {
 
 const MaterialCard = memo(function MaterialCard({
   item,
+  disabled = false,
   onDownload,
   onDelete,
 }: {
   item: CourseMaterial;
+  disabled?: boolean;
   onDownload: (item: CourseMaterial) => void;
   onDelete: (id: string) => void;
 }) {
@@ -212,10 +216,11 @@ const MaterialCard = memo(function MaterialCard({
         </button>
         <button
           type="button"
+          disabled={disabled}
           onClick={() => onDelete(item.id)}
-          title="Remove Document"
+          title={disabled ? "Disabled during Maintenance Lockdown" : "Remove Document"}
           aria-label={`Remove ${item.title}`}
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-danger hover:bg-danger-light rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         >
           <Trash2 className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -226,6 +231,8 @@ const MaterialCard = memo(function MaterialCard({
 
 export default function TeacherMaterialsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const faculty = useMemo(
     () =>
       resolveFacultyIdentity(
@@ -320,6 +327,7 @@ export default function TeacherMaterialsPage() {
     rawFile?: File;
   } | null>(null);
   const [uploadError, setUploadError] = useState("");
+  const [isPublishing, setIsPublishing] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -423,6 +431,10 @@ export default function TeacherMaterialsPage() {
 
   const handleDelete = useCallback(
     (id: string) => {
+      if (isMaintenanceLocked) {
+        showTimedToast({ kind: "error", message: maintenanceReason }, 4500);
+        return;
+      }
       const idx = materials.findIndex((m) => m.id === id);
       if (idx === -1) return;
       const target = materials[idx];
@@ -430,10 +442,14 @@ export default function TeacherMaterialsPage() {
       materialsService.deleteMaterial(id);
       showTimedToast({ kind: "deleted", item: target, index: idx }, 6000);
     },
-    [materials, showTimedToast]
+    [isMaintenanceLocked, maintenanceReason, materials, showTimedToast]
   );
 
   const handleUndoDelete = useCallback(() => {
+    if (isMaintenanceLocked) {
+      showTimedToast({ kind: "error", message: maintenanceReason }, 4500);
+      return;
+    }
     if (toastState?.kind !== "deleted") return;
     const { item, index } = toastState;
     if (item.rawSync) {
@@ -447,9 +463,13 @@ export default function TeacherMaterialsPage() {
       return next;
     });
     dismissToast();
-  }, [toastState, dismissToast]);
+  }, [toastState, dismissToast, isMaintenanceLocked, maintenanceReason, showTimedToast]);
 
   const openUploadModal = useCallback(() => {
+    if (isMaintenanceLocked) {
+      showTimedToast({ kind: "error", message: maintenanceReason }, 4500);
+      return;
+    }
     setUploadCourse(
       selectedCourse === "all" ? (assignedCourses[0]?.code || "CSE-3101") : selectedCourse
     );
@@ -459,7 +479,14 @@ export default function TeacherMaterialsPage() {
     setUploadError("");
     setIsDraggingFile(false);
     setUploadOpen(true);
-  }, [selectedCourse, selectedType, assignedCourses]);
+  }, [
+    assignedCourses,
+    isMaintenanceLocked,
+    maintenanceReason,
+    selectedCourse,
+    selectedType,
+    showTimedToast,
+  ]);
 
   const applyPickedFile = useCallback((file: File | undefined | null) => {
     if (!file) return;
@@ -475,6 +502,11 @@ export default function TeacherMaterialsPage() {
   const handlePublishMaterial = useCallback(
     async (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
+      if (isMaintenanceLocked) {
+        showTimedToast({ kind: "error", message: maintenanceReason }, 4500);
+        return;
+      }
+      if (isPublishing) return;
       const resolvedTitle = uploadTitle.trim() || selectedFile?.name || "";
       if (!resolvedTitle) {
         setUploadError("Enter a document title or choose a file to publish.");
@@ -482,31 +514,47 @@ export default function TeacherMaterialsPage() {
       }
 
       const courseObj = assignedCourses.find((c) => c.code === uploadCourse);
-      setUploadOpen(false);
+      setUploadError("");
+      setIsPublishing(true);
 
-      await materialsService.publishMaterial({
-        courseCode: uploadCourse,
-        courseTitle: courseObj?.title || uploadCourse,
-        title: resolvedTitle,
-        type: uploadType,
-        fileSize: selectedFile?.sizeLabel ?? "2.4 MB",
-        file: selectedFile?.rawFile,
-        departmentId: faculty.departmentId || null,
-        instructorId: currentUser?.id || null,
-        instructorName: faculty.name,
-      });
+      try {
+        await materialsService.publishMaterial({
+          courseCode: uploadCourse,
+          courseTitle: courseObj?.title || uploadCourse,
+          title: resolvedTitle,
+          type: uploadType,
+          fileSize: selectedFile?.sizeLabel ?? "2.4 MB",
+          file: selectedFile?.rawFile,
+          departmentId: faculty.departmentId || null,
+          instructorId: currentUser?.id || null,
+          instructorName: faculty.name,
+        });
 
-      syncMaterialsList();
-      showTimedToast(
-        { kind: "uploaded", title: resolvedTitle, courseCode: uploadCourse },
-        4000
-      );
+        setUploadOpen(false);
+        syncMaterialsList();
+        showTimedToast(
+          { kind: "uploaded", title: resolvedTitle, courseCode: uploadCourse },
+          4000
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Failed to upload course material. Please try again.";
+        setUploadError(msg);
+        showTimedToast({ kind: "error", message: msg }, 5000);
+      } finally {
+        setIsPublishing(false);
+      }
     },
     [
       assignedCourses,
-      currentUser?.id,
+      currentUser,
       faculty.departmentId,
       faculty.name,
+      isMaintenanceLocked,
+      isPublishing,
+      maintenanceReason,
       selectedFile,
       showTimedToast,
       syncMaterialsList,
@@ -532,8 +580,9 @@ export default function TeacherMaterialsPage() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            disabled={isMaintenanceLocked}
             onClick={openUploadModal}
-            className="min-h-[44px] bg-brand text-on-brand hover:bg-brand-hover rounded-xl font-semibold px-4 py-2 text-xs inline-flex items-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+            className="min-h-[44px] bg-brand text-on-brand hover:bg-brand-hover disabled:opacity-40 disabled:cursor-not-allowed rounded-xl font-semibold px-4 py-2 text-xs inline-flex items-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
           >
             <UploadCloud className="w-4 h-4" aria-hidden="true" />
             <span>Upload New Document</span>
@@ -648,8 +697,9 @@ export default function TeacherMaterialsPage() {
               ) : (
                 <button
                   type="button"
+                  disabled={isMaintenanceLocked}
                   onClick={openUploadModal}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-on-brand disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 >
                   Upload New Document
                 </button>
@@ -663,6 +713,7 @@ export default function TeacherMaterialsPage() {
             <MaterialCard
               key={item.id}
               item={item}
+              disabled={isMaintenanceLocked}
               onDownload={handleDownload}
               onDelete={handleDelete}
             />
@@ -681,17 +732,19 @@ export default function TeacherMaterialsPage() {
           <>
             <button
               type="button"
+              disabled={isPublishing}
               onClick={() => setUploadOpen(false)}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-surface-2 hover:bg-line/50 border border-line text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-surface-2 hover:bg-line/50 border border-line text-fg text-xs font-semibold cursor-pointer disabled:opacity-60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               Cancel
             </button>
             <button
               type="submit"
               form="upload-material-form"
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              disabled={isPublishing || isMaintenanceLocked}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold cursor-pointer disabled:opacity-60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
-              Publish Material
+              {isPublishing ? "Publishing..." : "Publish Material"}
             </button>
           </>
         }
@@ -867,12 +920,20 @@ export default function TeacherMaterialsPage() {
       <Toast
         open={toastState !== null}
         onClose={dismissToast}
-        tone={toastState?.kind === "uploaded" ? "success" : "neutral"}
+        tone={
+          toastState?.kind === "uploaded"
+            ? "success"
+            : toastState?.kind === "error"
+            ? "danger"
+            : "neutral"
+        }
         title={
           toastState?.kind === "uploaded"
             ? "Material published"
             : toastState?.kind === "deleted"
             ? "Document removed"
+            : toastState?.kind === "error"
+            ? "Upload failed"
             : undefined
         }
         message={
@@ -880,6 +941,8 @@ export default function TeacherMaterialsPage() {
             ? `Published "${toastState.title}" to ${toastState.courseCode}.`
             : toastState?.kind === "deleted"
             ? `Removed "${toastState.item.title}"`
+            : toastState?.kind === "error"
+            ? toastState.message
             : ""
         }
         action={

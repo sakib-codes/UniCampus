@@ -77,12 +77,16 @@ export function ContactVerificationStep({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ channel, target }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setState((prev) => ({
           ...prev,
           sending: false,
-          error: data.error || "Could not send verification code.",
+          error:
+            data.error ||
+            (res.status === 503
+              ? "Verification delivery service is temporarily unavailable."
+              : "Could not send verification code."),
         }));
         return;
       }
@@ -96,11 +100,13 @@ export function ContactVerificationStep({
         error: null,
         sandboxHint: data.sandboxCode || null,
         deliveryNote:
-          data.deliveryMode === "supabase-email"
-            ? "6-digit code sent via Supabase Auth email."
-            : data.deliveryMode === "supabase-sms"
-              ? "6-digit SMS code sent via Supabase Phone Auth."
-              : "Sandbox OTP active (configure SMTP/SMS provider in Supabase for live delivery).",
+          data.deliveryMode === "email-provider"
+            ? "6-digit verification code sent to your email."
+            : data.deliveryMode === "supabase-email"
+              ? "6-digit code sent via Supabase Auth email."
+              : data.deliveryMode === "supabase-sms"
+                ? "6-digit SMS code sent via Supabase Phone Auth."
+                : "Sandbox OTP active (configure Resend/SMS provider for live delivery).",
       }));
     } catch {
       setState((prev) => ({
@@ -193,7 +199,7 @@ export function ContactVerificationStep({
               leftIcon={
                 emailState.sent ? <RefreshCw className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />
               }
-              className="h-9 px-3 rounded-xl shrink-0 whitespace-nowrap"
+              className="min-h-[44px] px-3 rounded-xl shrink-0 whitespace-nowrap"
             >
               {emailState.cooldown > 0
                 ? `Resend (${emailState.cooldown}s)`
@@ -203,6 +209,12 @@ export function ContactVerificationStep({
             </Button>
           )}
         </div>
+
+        {!emailVerified && !emailState.sent && emailState.error && (
+          <p role="alert" className="mt-2.5 text-xs text-danger font-medium">
+            {emailState.error}
+          </p>
+        )}
 
         {!emailVerified && emailState.sent && (
           <div className="mt-3.5 pt-3.5 border-t border-line space-y-3">
@@ -248,7 +260,7 @@ export function ContactVerificationStep({
               loading={emailState.verifying}
               disabled={emailState.code.length !== 6}
               onClick={() => verifyOtp("email")}
-              className="h-10 rounded-xl"
+              className="min-h-[44px] rounded-xl"
             >
               Verify email code
             </Button>
@@ -298,7 +310,7 @@ export function ContactVerificationStep({
               leftIcon={
                 phoneState.sent ? <RefreshCw className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />
               }
-              className="h-9 px-3 rounded-xl shrink-0 whitespace-nowrap"
+              className="min-h-[44px] px-3 rounded-xl shrink-0 whitespace-nowrap"
             >
               {phoneState.cooldown > 0
                 ? `Resend (${phoneState.cooldown}s)`
@@ -308,6 +320,12 @@ export function ContactVerificationStep({
             </Button>
           )}
         </div>
+
+        {!phoneVerified && !phoneState.sent && phoneState.error && (
+          <p role="alert" className="mt-2.5 text-xs text-danger font-medium">
+            {phoneState.error}
+          </p>
+        )}
 
         {!phoneVerified && phoneState.sent && (
           <div className="mt-3.5 pt-3.5 border-t border-line space-y-3">
@@ -353,7 +371,7 @@ export function ContactVerificationStep({
               loading={phoneState.verifying}
               disabled={phoneState.code.length !== 6}
               onClick={() => verifyOtp("phone")}
-              className="h-10 rounded-xl"
+              className="min-h-[44px] rounded-xl"
             >
               Verify phone code
             </Button>

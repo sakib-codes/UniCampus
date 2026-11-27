@@ -21,7 +21,12 @@ import {
 } from "@/lib/adminSettings";
 import { INSTITUTION_PRESETS } from "@/lib/academicPrograms";
 import { adminService } from "@/lib/services/adminService";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import {
+  DIAGNOSTIC_SCHEMA_TABLES,
+  STORAGE_BUCKET_INVENTORY,
+  supabaseSyncBridge,
+  type SyncDatabaseDiagnostics,
+} from "@/lib/supabase/syncBridge";
 import {
   Monitor,
   Moon,
@@ -46,6 +51,7 @@ import {
   Layers,
   ArrowUpRight,
   Loader2,
+  RefreshCw,
 } from "lucide-react";
 import { Button, PageHeader, Toast } from "@/components/ui";
 import { AcademicIdFormatsPanel } from "@/components/admin/settings/AcademicIdFormatsPanel";
@@ -74,8 +80,11 @@ export default function AdminSettingsPage() {
     () => false
   );
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const { currentUser, switchUserRole } = useAdminAuth();
+  const [toastState, setToastState] = useState<{
+    message: string;
+    tone: "success" | "danger";
+  } | null>(null);
+  const { currentUser, isDemoMode, switchUserRole } = useAdminAuth();
 
   // Settings State & Persistence
   const [settings, setSettings] = useState<AdminSettingsData>(DEFAULT_SETTINGS);
@@ -85,6 +94,57 @@ export default function AdminSettingsPage() {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [showAnonKey, setShowAnonKey] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Database diagnostics state
+  const [dbDiagnostics, setDbDiagnostics] = useState<SyncDatabaseDiagnostics | null>(null);
+  const [isLoadingDiagnostics, setIsLoadingDiagnostics] = useState(false);
+
+  const envSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
+  const envSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || "";
+  const isEnvConfigured = Boolean(envSupabaseUrl && envSupabaseAnonKey);
+  const maskedAnonKey = envSupabaseAnonKey
+    ? showAnonKey
+      ? envSupabaseAnonKey
+      : `${envSupabaseAnonKey.slice(0, 12)}••••••••••••${envSupabaseAnonKey.slice(-6)}`
+    : "Not configured (Demo Mode active)";
+
+  const runDatabaseDiagnostics = async () => {
+    setIsLoadingDiagnostics(true);
+    try {
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        const liveDiag = await supabaseSyncBridge.fetchDatabaseDiagnostics();
+        setDbDiagnostics(liveDiag);
+      } else {
+        const demoCounts: Record<string, number> = {
+          profiles: adminService.getProfiles().length,
+          user_roles: adminService.getProfiles().length,
+          departments: adminService.getDepartments().length,
+          semesters: adminService.getSemesters().length,
+          subjects: adminService.getSubjects().length,
+          class_routines: adminService.getRoutines().length,
+          notices: adminService.getNotices().length,
+          payments: adminService.getTransactions().length,
+          teacher_wages: adminService.getTeacherWages().length,
+        };
+        const tables = DIAGNOSTIC_SCHEMA_TABLES.map((table) => ({
+          table,
+          rows: demoCounts[table] ?? 0,
+          ok: true,
+        }));
+        const totalRows = tables.reduce((sum, item) => sum + (item.rows ?? 0), 0);
+        setDbDiagnostics({
+          isLive: false,
+          latencyMs: 0,
+          totalRows,
+          tableCount: DIAGNOSTIC_SCHEMA_TABLES.length,
+          tables,
+          buckets: STORAGE_BUCKET_INVENTORY,
+        });
+      }
+    } finally {
+      setIsLoadingDiagnostics(false);
+    }
+  };
 
   // Branding logo upload state
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
@@ -97,20 +157,17 @@ export default function AdminSettingsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-      setToastMessage("Logo image must be under 2 MB.");
+      setToastState({
+        message: "Logo image must be under 2 MB.",
+        tone: "danger",
+      });
       e.target.value = "";
       return;
     }
 
     setIsUploadingLogo(true);
     try {
-      const uploadedUrl = await supabaseSyncBridge.uploadInstitutionLogo(file);
-      if (uploadedUrl) {
-        setSettings((prev) => ({ ...prev, institutionLogoUrl: uploadedUrl }));
-        setToastMessage(
-          "Institution logo uploaded. Click Save Changes to publish across portals."
-        );
-      } else {
+      if (!supabaseSyncBridge.isLive()) {
         const reader = new FileReader();
         reader.onload = () => {
           if (typeof reader.result === "string") {
@@ -118,13 +175,33 @@ export default function AdminSettingsPage() {
               ...prev,
               institutionLogoUrl: reader.result as string,
             }));
-            setToastMessage(
-              "Logo preview ready. Click Save Changes to apply locally."
-            );
+            setToastState({
+              message: "Logo preview ready. Click Save Changes to apply locally.",
+              tone: "success",
+            });
           }
         };
         reader.readAsDataURL(file);
+        return;
       }
+
+      const uploadedUrl = await supabaseSyncBridge.uploadInstitutionLogo(file);
+      if (!uploadedUrl) {
+        throw new Error("Failed to upload institution logo to storage.");
+      }
+      setSettings((prev) => ({ ...prev, institutionLogoUrl: uploadedUrl }));
+      setToastState({
+        message: "Institution logo uploaded. Click Save Changes to publish across portals.",
+        tone: "success",
+      });
+    } catch (err) {
+      setToastState({
+        message:
+          err instanceof Error
+            ? err.message
+            : "Failed to upload institution logo. Please check admin permissions.",
+        tone: "danger",
+      });
     } finally {
       setIsUploadingLogo(false);
       e.target.value = "";
@@ -154,6 +231,15 @@ export default function AdminSettingsPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (activeTab === "database" && !dbDiagnostics && !isLoadingDiagnostics) {
+      queueMicrotask(() => {
+        void runDatabaseDiagnostics();
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
   const activeTheme = mounted ? theme : undefined;
 
   const isDirty = useMemo(
@@ -176,13 +262,19 @@ export default function AdminSettingsPage() {
       }, Holidays: ${normalized.weeklyHolidays.join(", ") || "None"}).`,
       actor_name: currentUser?.full_name || "Admin",
     });
-    setToastMessage("System settings saved and synced across portals.");
+    setToastState({
+      message: "System settings saved and synced across portals.",
+      tone: "success",
+    });
   };
 
   const handleReset = () => {
     setSettings(savedSettings);
     applyAdminDensity(savedSettings.highDensityTable);
-    setToastMessage("Changes reverted.");
+    setToastState({
+      message: "Changes reverted.",
+      tone: "success",
+    });
   };
 
   const handleCopy = async (field: string, text: string) => {
@@ -218,11 +310,11 @@ export default function AdminSettingsPage() {
     <SuperAdminGate featureName="System Settings & Infrastructure">
       <div className="space-y-6 w-full pb-28">
         <Toast
-          open={Boolean(toastMessage)}
-          message={toastMessage ?? ""}
-          tone="success"
+          open={Boolean(toastState)}
+          message={toastState?.message ?? ""}
+          tone={toastState?.tone ?? "success"}
           durationMs={3500}
-          onClose={() => setToastMessage(null)}
+          onClose={() => setToastState(null)}
         />
 
         {/* Page Header Directly on Canvas */}
@@ -379,7 +471,7 @@ export default function AdminSettingsPage() {
                               Institution Crest / Logo
                             </h3>
                             <p className="text-xs text-fg-muted mt-0.5">
-                              PNG, SVG, JPG, or WebP (max 2 MB). Square transparent logos look sharpest.
+                              PNG, JPG, or WebP (max 2 MB). Square transparent logos look sharpest.
                             </p>
                           </div>
 
@@ -416,7 +508,7 @@ export default function AdminSettingsPage() {
                           <input
                             ref={logoInputRef}
                             type="file"
-                            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                            accept="image/png,image/jpeg,image/webp"
                             onChange={handleLogoFileChange}
                             className="hidden"
                           />
@@ -533,7 +625,9 @@ export default function AdminSettingsPage() {
                   <AcademicIdFormatsPanel
                     settings={settings}
                     onChange={setSettings}
-                    onNotify={setToastMessage}
+                    onNotify={(msg) =>
+                      setToastState({ message: msg, tone: "success" })
+                    }
                   />
                 )}
 
@@ -801,7 +895,11 @@ export default function AdminSettingsPage() {
                                 setSettings((prev) => {
                                   const exists = prev.weeklyHolidays.includes(day);
                                   if (!exists && prev.weeklyHolidays.length >= 6) {
-                                    setToastMessage("At least 1 working day must remain active.");
+                                    setToastState({
+                                      message:
+                                        "At least 1 working day must remain active.",
+                                      tone: "danger",
+                                    });
                                     return prev;
                                   }
                                   const next = exists
@@ -903,44 +1001,67 @@ export default function AdminSettingsPage() {
                         </p>
                       </div>
 
-                      {/* Demo Role Switcher for Test Evaluation */}
+                      {/* Role Preview Control */}
                       <div className="pt-4 border-t border-line space-y-3">
                         <div className="text-sm font-medium text-fg">
                           Switch Portal Preview Role
                         </div>
-                        <p className="text-xs text-fg-muted mt-1">
-                          Switch your current session role to evaluate strict route gating and approval redirects.
-                        </p>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => switchUserRole("admin", true)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-success-light border border-success/30 text-success text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                          >
-                            System Administrator
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => switchUserRole("teacher", true)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-brand-soft border border-brand/30 text-brand text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                          >
-                            Faculty (Teacher)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => switchUserRole("student", true)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-surface-2 border border-line text-fg text-sm font-semibold hover:bg-canvas transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                          >
-                            Student Account
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => switchUserRole("admin", false)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-lg bg-danger-light border border-danger/30 text-danger text-sm font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                          >
-                            Restricted Admin (Pending Approval)
-                          </button>
-                        </div>
+                        {isDemoMode ? (
+                          <>
+                            <p className="text-xs text-fg-muted mt-1">
+                              Demo Mode only: switch your local preview persona to evaluate route gating and approval redirects.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => switchUserRole("admin", true)}
+                                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-success-light border border-success/30 text-success text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                              >
+                                System Administrator
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchUserRole("teacher", true)}
+                                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-brand-soft border border-brand/30 text-brand text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                              >
+                                Faculty (Teacher)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchUserRole("student", true)}
+                                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-fg text-xs font-semibold hover:bg-canvas transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                              >
+                                Student Account
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchUserRole("admin", false)}
+                                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-danger-light border border-danger/30 text-danger text-xs font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                              >
+                                Restricted Admin (Pending Approval)
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="p-4 rounded-xl bg-canvas border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="space-y-1 min-w-0">
+                              <p className="text-xs font-semibold text-fg">
+                                Live Mode Role Switcher Disabled
+                              </p>
+                              <p className="text-xs text-fg-muted">
+                                Demo role switching is blocked when connected to Supabase Auth. Use{" "}
+                                <strong className="text-fg">Role Preview</strong> on any verified account in User Accounts.
+                              </p>
+                            </div>
+                            <Link
+                              href="/admin/users"
+                              className="min-h-[44px] px-4 py-2 rounded-xl bg-brand-soft hover:bg-brand/15 text-brand border border-brand/30 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                            >
+                              <span>Open Role Preview</span>
+                              <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                            </Link>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -957,53 +1078,118 @@ export default function AdminSettingsPage() {
                             PostgreSQL Database Cluster &amp; Storage
                           </h3>
                           <p className="text-xs text-fg-muted mt-1">
-                            Live cluster metrics and verified entity tables.
+                            {dbDiagnostics?.isLive
+                              ? "Live row counts, round-trip latency, and verified Supabase schemas."
+                              : "Local Demo Mode counts across core institutional schemas and storage buckets."}
                           </p>
                         </div>
-                        <span className="flex items-center gap-1.5 text-xs font-semibold text-success bg-success-light border border-success/20 px-2.5 py-1 rounded-full">
-                          <span className="w-1.5 h-1.5 rounded-full bg-success" />
-                          Operational
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={isLoadingDiagnostics}
+                            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+                            onClick={() => void runDatabaseDiagnostics()}
+                          >
+                            Refresh
+                          </Button>
+                          <span className="flex items-center gap-1.5 text-xs font-semibold text-success bg-success-light border border-success/20 px-2.5 py-1 rounded-full">
+                            <span className="w-1.5 h-1.5 rounded-full bg-success" />
+                            {dbDiagnostics?.isLive ? "Live Connected" : "Demo Mode"}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className="p-4 rounded-xl bg-canvas border border-line">
                           <div className="text-xs font-sans text-fg-muted">Total Rows Indexed</div>
-                          <div className="text-xl font-sans tabular-nums font-bold mt-1 text-fg">14,892</div>
-                          <div className="text-xs text-success mt-1">Across 9 core schemas</div>
+                          <div className="text-xl font-sans tabular-nums font-bold mt-1 text-fg">
+                            {dbDiagnostics ? dbDiagnostics.totalRows.toLocaleString() : "—"}
+                          </div>
+                          <div className="text-xs text-success mt-1">
+                            Across {dbDiagnostics?.tableCount ?? DIAGNOSTIC_SCHEMA_TABLES.length} core schemas
+                          </div>
                         </div>
                         <div className="p-4 rounded-xl bg-canvas border border-line">
-                          <div className="text-xs font-sans text-fg-muted">Storage Bucket</div>
-                          <div className="text-xl font-sans font-bold mt-1 text-fg">notices (Public)</div>
-                          <div className="text-xs mt-1 text-fg-muted">PDF &amp; Image attachments</div>
+                          <div className="text-xs font-sans text-fg-muted">Storage Buckets</div>
+                          <div className="text-xl font-sans tabular-nums font-bold mt-1 text-fg">
+                            {STORAGE_BUCKET_INVENTORY.length} Provisioned
+                          </div>
+                          <div className="text-xs mt-1 text-fg-muted">Public &amp; Private Storage</div>
                         </div>
                         <div className="p-4 rounded-xl bg-canvas border border-line">
                           <div className="text-xs font-sans text-fg-muted">Query Latency</div>
-                          <div className="text-xl font-sans tabular-nums font-bold mt-1 text-fg">18 ms</div>
-                          <div className="text-xs text-success mt-1">Edge Cache Active</div>
+                          <div className="text-xl font-sans tabular-nums font-bold mt-1 text-fg">
+                            {isLoadingDiagnostics
+                              ? "..."
+                              : dbDiagnostics?.isLive
+                              ? `${dbDiagnostics.latencyMs} ms`
+                              : "Local Cache"}
+                          </div>
+                          <div className="text-xs text-success mt-1">
+                            {dbDiagnostics?.isLive ? "Measured Supabase RTT" : "Offline Demo Storage"}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 space-y-3">
+                        <div className="text-sm font-medium text-fg">
+                          Supabase Storage Buckets ({STORAGE_BUCKET_INVENTORY.length})
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                          {(dbDiagnostics?.buckets ?? STORAGE_BUCKET_INVENTORY).map((bucket) => (
+                            <div
+                              key={bucket.name}
+                              className="p-3 rounded-xl bg-canvas border border-line space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono font-semibold text-fg truncate">
+                                  {bucket.name}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                                    bucket.visibility === "Public"
+                                      ? "bg-success-light text-success"
+                                      : "bg-brand-soft text-brand"
+                                  }`}
+                                >
+                                  {bucket.visibility}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-fg-muted">{bucket.purpose}</p>
+                            </div>
+                          ))}
                         </div>
                       </div>
 
                       <div className="pt-2 space-y-3">
                         <div className="text-sm font-medium text-fg">Schema Integrity Check</div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-sans">
-                          {[
-                            "profiles",
-                            "user_roles",
-                            "departments",
-                            "semesters",
-                            "subjects",
-                            "class_routines",
-                            "notices",
-                            "admin_transactions",
-                            "teacher_wages",
-                          ].map((tbl) => (
+                          {(
+                            dbDiagnostics?.tables ??
+                            DIAGNOSTIC_SCHEMA_TABLES.map((table) => ({
+                              table,
+                              rows: null,
+                              ok: true,
+                            }))
+                          ).map((item) => (
                             <div
-                              key={tbl}
-                              className="p-2.5 rounded-xl bg-canvas border border-line flex items-center justify-between text-fg"
+                              key={item.table}
+                              className="p-2.5 rounded-xl bg-canvas border border-line flex items-center justify-between gap-2 text-fg"
                             >
-                              <span className="truncate">{tbl}</span>
-                              <Check className="w-3.5 h-3.5 text-success shrink-0" />
+                              <span className="truncate font-mono text-[11px]">{item.table}</span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {item.rows !== null && (
+                                  <span className="text-[11px] text-fg-muted tabular-nums">
+                                    {item.rows}
+                                  </span>
+                                )}
+                                {item.ok ? (
+                                  <Check className="w-3.5 h-3.5 text-success shrink-0" />
+                                ) : (
+                                  <AlertTriangle className="w-3.5 h-3.5 text-warning shrink-0" />
+                                )}
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -1016,14 +1202,25 @@ export default function AdminSettingsPage() {
                 {activeTab === "api" && (
                   <div className="space-y-6">
                     <div className="p-6 space-y-5 rounded-2xl bg-surface border border-line">
-                      <div>
-                        <h3 className="text-sm font-semibold flex items-center gap-2 text-fg">
-                          <Key className="w-4 h-4 text-brand" />
-                          Database Project Credentials &amp; API Keys
-                        </h3>
-                        <p className="text-xs text-fg-muted mt-1">
-                          Production connection string tokens configured in system environment.
-                        </p>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-semibold flex items-center gap-2 text-fg">
+                            <Key className="w-4 h-4 text-brand" />
+                            Database Project Credentials &amp; API Keys
+                          </h3>
+                          <p className="text-xs text-fg-muted mt-1">
+                            Runtime environment status for public Supabase client keys.
+                          </p>
+                        </div>
+                        <span
+                          className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                            isEnvConfigured
+                              ? "bg-success-light text-success border-success/25"
+                              : "bg-warning-light text-warning border-warning/25"
+                          }`}
+                        >
+                          {isEnvConfigured ? "Configured (Live Mode)" : "Not configured (Demo Mode active)"}
+                        </span>
                       </div>
 
                       <div className="space-y-4">
@@ -1032,26 +1229,26 @@ export default function AdminSettingsPage() {
                             htmlFor="admin-db-endpoint"
                             className="block text-sm font-medium text-fg"
                           >
-                            Database Connection Endpoint
+                            NEXT_PUBLIC_SUPABASE_URL
                           </label>
                           <div className="relative flex items-center">
                             <input
                               id="admin-db-endpoint"
                               type="text"
                               readOnly
-                              value="https://unicampus-core-cluster.supabase.co"
+                              value={envSupabaseUrl || "Not configured (Demo Mode active)"}
                               className="w-full min-h-[44px] px-3.5 pr-24 py-2.5 font-sans rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
                             />
                             <div className="absolute right-2 flex items-center">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleCopy(
-                                    "endpoint",
-                                    "https://unicampus-core-cluster.supabase.co"
-                                  )
-                                }
-                                className="h-8 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                                disabled={!envSupabaseUrl}
+                                onClick={() => {
+                                  if (envSupabaseUrl) {
+                                    void handleCopy("endpoint", envSupabaseUrl);
+                                  }
+                                }}
+                                className="h-8 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                               >
                                 {copiedField === "endpoint" ? (
                                   <span className="flex items-center gap-1 text-success">
@@ -1074,23 +1271,24 @@ export default function AdminSettingsPage() {
                             htmlFor="admin-anon-key"
                             className="block text-sm font-medium text-fg"
                           >
-                            Public Anon API Key
+                            NEXT_PUBLIC_SUPABASE_ANON_KEY
                           </label>
                           <div className="relative flex items-center">
                             <input
                               id="admin-anon-key"
-                              type={showAnonKey ? "text" : "password"}
+                              type="text"
                               readOnly
-                              value="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.unicampus-anon-public-key"
+                              value={maskedAnonKey}
                               className="w-full min-h-[44px] px-3.5 pr-32 py-2.5 font-sans rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
                             />
                             <div className="absolute right-2 flex items-center gap-1">
                               <button
                                 type="button"
+                                disabled={!envSupabaseAnonKey}
                                 onClick={() => setShowAnonKey((prev) => !prev)}
                                 title={showAnonKey ? "Hide API key" : "Show API key"}
                                 aria-label={showAnonKey ? "Hide API key" : "Show API key"}
-                                className="h-8 w-8 rounded-lg flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                                className="h-8 w-8 rounded-lg flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                               >
                                 {showAnonKey ? (
                                   <EyeOff className="w-4 h-4" />
@@ -1100,13 +1298,13 @@ export default function AdminSettingsPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleCopy(
-                                    "anon_key",
-                                    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.unicampus-anon-public-key"
-                                  )
-                                }
-                                className="h-8 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                                disabled={!envSupabaseAnonKey}
+                                onClick={() => {
+                                  if (envSupabaseAnonKey) {
+                                    void handleCopy("anon_key", envSupabaseAnonKey);
+                                  }
+                                }}
+                                className="h-8 px-2.5 rounded-lg inline-flex items-center justify-center gap-1 text-xs font-medium text-fg-muted hover:text-fg hover:bg-surface-2 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                               >
                                 {copiedField === "anon_key" ? (
                                   <span className="flex items-center gap-1 text-success">

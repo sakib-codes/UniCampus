@@ -8,7 +8,9 @@ import {
   bdEducationService,
   WAIVER_PRESETS,
 } from "@/lib/services/bdEducationService";
-import type { StudentWaiverType } from "@/types/admin";
+import { upsertStudentInvoice } from "@/lib/supabase/invoiceSync";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import type { FeeLineItem, SemesterInvoice, StudentWaiverType } from "@/types/admin";
 
 interface MonthlyBatchFeeModalProps {
   open: boolean;
@@ -30,6 +32,21 @@ const MONTHS = [
   "November 2026",
   "December 2026",
 ];
+
+function createBatchStampAndToken() {
+  const batchNow = new Date();
+  const stamp = batchNow.toISOString().slice(0, 10).replace(/-/g, "");
+  const timePart = batchNow.getTime().toString(36).slice(-4);
+  const randPart =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 3)
+      : Math.random().toString(36).slice(2, 5);
+  const batchToken = `${timePart}${randPart}`.toUpperCase();
+  const dueDateStr = new Date(batchNow.getTime() + 14 * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  return { stamp, batchToken, dueDateStr };
+}
 
 export function MonthlyBatchFeeModal({
   open,
@@ -81,7 +98,8 @@ export function MonthlyBatchFeeModal({
     if (targetStudents.length === 0) return;
 
     let totalGenerated = 0;
-    const baseSeq = 1001 + adminService.getTransactions().length;
+    const { stamp, batchToken, dueDateStr } = createBatchStampAndToken();
+
     for (let idx = 0; idx < targetStudents.length; idx++) {
       const st = targetStudents[idx];
       const waiverPct = st.waiver_percent ?? 0;
@@ -89,22 +107,100 @@ export function MonthlyBatchFeeModal({
       const netAmount = Math.max(0, discountedTuition + addonAmt + fineAmt);
       if (netAmount <= 0) continue;
 
-      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-      const seq4 = String((baseSeq + idx) % 10000).padStart(4, "0");
-      adminService.createTransaction({
-        transaction_id: `TXN-${stamp}-${seq4}`,
-        receipt_number: `REC-${stamp.slice(2)}${seq4.slice(0, 2)}`,
-        user_name: st.full_name,
-        student_id: st.student_id || "STU-0001",
-        user_id: st.id,
-        department_name: activeDept?.name || st.department_name || "Primary Wing",
-        semester_name: st.semester_name || "Class 1",
+      const rowSuffix = String(idx + 1).padStart(2, "0");
+      const txnId = `TXN-${stamp}-${batchToken}-${rowSuffix}`;
+      const receiptNo = `REC-${stamp.slice(2)}-${batchToken}-${rowSuffix}`;
+      const deptName = activeDept?.name || st.department_name || "Primary Wing";
+      const semName = st.semester_name || "Class 1";
+      const studentIdStr = st.student_id || "STU-0001";
+
+      const lineItems: FeeLineItem[] = [
+        ...(discountedTuition > 0
+          ? [
+              {
+                id: `fee-monthly-tuition-${receiptNo}`,
+                label:
+                  waiverPct > 0
+                    ? `Monthly Tuition (${billingMonth}, ${waiverPct}% Waiver)`
+                    : `Monthly Tuition (${billingMonth})`,
+                category: "Tuition" as const,
+                amount: discountedTuition,
+              },
+            ]
+          : []),
+        ...(addonAmt > 0
+          ? [
+              {
+                id: `fee-monthly-addon-${receiptNo}`,
+                label: `Exam / Session Fee Add-on (${billingMonth})`,
+                category: "Exam" as const,
+                amount: addonAmt,
+              },
+            ]
+          : []),
+        ...(fineAmt > 0
+          ? [
+              {
+                id: `fee-monthly-fine-${receiptNo}`,
+                label: `Late Fine (${billingMonth})`,
+                category: "Late Fine" as const,
+                amount: fineAmt,
+              },
+            ]
+          : []),
+      ];
+
+      const monthlyInvoice: SemesterInvoice = {
+        id: `inv-monthly-${st.id}-${stamp}-${batchToken}-${rowSuffix}`,
+        invoice_no: receiptNo,
+        student_profile_id: st.id,
+        student_id: studentIdStr,
+        student_name: st.full_name,
+        department_id: activeDept?.id || st.department_id || null,
+        department_name: deptName,
+        semester_name: semName,
+        term_label: `${billingMonth} · ${semName}`,
+        invoice_type: "monthly",
+        billing_model: "monthly",
         billing_period: billingMonth,
-        type: "student_fee",
-        amount: netAmount,
-        payment_method: "bKash",
+        due_date: dueDateStr,
+        line_items: lineItems,
+        total_amount: netAmount,
+        paid_amount: 0,
+        due_amount: netAmount,
         status: "Pending",
-      });
+        last_paid_at: null,
+      };
+
+      const txnPayload = {
+        transaction_id: txnId,
+        receipt_number: receiptNo,
+        user_name: st.full_name,
+        student_id: studentIdStr,
+        user_id: st.id,
+        department_name: deptName,
+        semester_name: semName,
+        billing_period: billingMonth,
+        type: "student_fee" as const,
+        amount: netAmount,
+        payment_method: "bKash" as const,
+        status: "Pending" as const,
+      };
+
+      if (supabaseSyncBridge.isLive()) {
+        void upsertStudentInvoice(monthlyInvoice, {
+          studentProfileId: st.id,
+          departmentId: activeDept?.id || st.department_id || null,
+          invoiceType: "monthly",
+        }).then((savedInv) => {
+          adminService.createTransaction({
+            ...txnPayload,
+            invoice_id: savedInv?.id || null,
+          });
+        });
+      } else {
+        adminService.createTransaction(txnPayload);
+      }
       totalGenerated += 1;
     }
 

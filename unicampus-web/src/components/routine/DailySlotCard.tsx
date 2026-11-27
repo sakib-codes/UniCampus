@@ -119,7 +119,7 @@ export const DailySlotCard = memo(function DailySlotCard({
             {slot.secondaryAction && (
               <Link
                 href={slot.secondaryAction.href || "/materials"}
-                className="min-h-[36px] px-3 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
                 <span>Materials</span>
@@ -135,7 +135,7 @@ export const DailySlotCard = memo(function DailySlotCard({
                     `Live lecture room ready for ${slot.courseCode} with ${slot.instructorName || "Instructor"} (${slot.room}).`
                   )
                 }
-                className="min-h-[36px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="min-h-[44px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <Video className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Join Live</span>
@@ -240,7 +240,7 @@ export const DailySlotCard = memo(function DailySlotCard({
           {slot.secondaryAction && (
             <Link
               href={slot.secondaryAction.href || "/materials"}
-              className="min-h-[36px] px-3 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <FolderOpen className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
               <span>Materials</span>
@@ -256,7 +256,7 @@ export const DailySlotCard = memo(function DailySlotCard({
                   `${slot.courseCode} (${slot.courseTitle}) is scheduled in ${slot.room} with ${slot.instructorName || "Instructor"}.`
                 )
               }
-              className="min-h-[36px] px-3 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <ExternalLink className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
               <span>Classroom</span>

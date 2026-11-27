@@ -25,6 +25,7 @@ export interface NoticeItem {
   targetAudience: string;
   attachmentName?: string;
   attachmentSize?: string;
+  attachments?: { name: string; url: string }[];
   pinnedUrgent?: boolean;
   sha256: string;
   protocols?: {

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { CheckCircle2, Landmark, RotateCcw, Save, ShieldCheck, Wallet, CreditCard } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import type { ToastTone } from "@/components/ui/Toast";
 
 export interface PayoutPreferences {
   channel: "bank" | "bkash" | "sslcommerz";
@@ -18,7 +19,7 @@ export interface PayoutPreferences {
   sslLinkedCard: string;
 }
 
-const DEFAULT_PREFERENCES: PayoutPreferences = {
+const DEMO_DEFAULT_PREFERENCES: PayoutPreferences = {
   channel: "bank",
   bankName: "Dutch-Bangla Bank PLC (DBBL)",
   accountHolder: "Dr. Asif Rahman",
@@ -31,29 +32,54 @@ const DEFAULT_PREFERENCES: PayoutPreferences = {
   sslLinkedCard: "Visa Debit •••• 9942",
 };
 
-const STORAGE_KEY = "unicampus_faculty_payout_pref_FAC-1042";
+const EMPTY_PREFERENCES: PayoutPreferences = {
+  channel: "bank",
+  bankName: "",
+  accountHolder: "",
+  accountNumber: "",
+  branchName: "",
+  routingNumber: "",
+  bkashNumber: "",
+  bkashWalletType: "Faculty Payroll Direct",
+  sslPayoutId: "",
+  sslLinkedCard: "",
+};
+
+const LEGACY_DEMO_STORAGE_KEY = "unicampus_faculty_payout_pref_FAC-1042";
 
 interface PayoutPreferencesFormProps {
   onSaved: (prefs: PayoutPreferences) => void;
-  onShowToast: (message: string) => void;
+  onShowToast: (message: string, tone?: ToastTone) => void;
+  maintenanceLocked?: boolean;
 }
 
 export function PayoutPreferencesForm({
   onSaved,
   onShowToast,
+  maintenanceLocked = false,
 }: PayoutPreferencesFormProps) {
-  const { currentUser } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
   const storageKey = useMemo(
-    () => `unicampus_faculty_payout_pref_${currentUser?.id || "FAC-1042"}`,
-    [currentUser?.id]
+    () =>
+      `unicampus_faculty_payout_pref_${
+        currentUser?.id || (isDemoMode ? "FAC-1042" : "default")
+      }`,
+    [currentUser?.id, isDemoMode]
   );
-  const baseDefaults = useMemo<PayoutPreferences>(
-    () => ({
-      ...DEFAULT_PREFERENCES,
-      accountHolder: currentUser?.full_name || DEFAULT_PREFERENCES.accountHolder,
-    }),
-    [currentUser?.full_name]
-  );
+  const baseDefaults = useMemo<PayoutPreferences>(() => {
+    const seededBase = isDemoMode ? DEMO_DEFAULT_PREFERENCES : EMPTY_PREFERENCES;
+    const remotePrefs =
+      currentUser?.payout_preferences &&
+      typeof currentUser.payout_preferences === "object"
+        ? (currentUser.payout_preferences as Partial<PayoutPreferences>)
+        : {};
+    return {
+      ...seededBase,
+      accountHolder:
+        currentUser?.full_name || seededBase.accountHolder,
+      ...remotePrefs,
+    };
+  }, [currentUser, isDemoMode]);
 
   const [initialPrefs, setInitialPrefs] = useState<PayoutPreferences>(baseDefaults);
   const [formData, setFormData] = useState<PayoutPreferences>(baseDefaults);
@@ -63,7 +89,9 @@ export function PayoutPreferencesForm({
   useEffect(() => {
     if (typeof window !== "undefined") {
       try {
-        const raw = localStorage.getItem(storageKey) || localStorage.getItem(STORAGE_KEY);
+        const raw =
+          localStorage.getItem(storageKey) ||
+          (isDemoMode ? localStorage.getItem(LEGACY_DEMO_STORAGE_KEY) : null);
         if (raw) {
           const parsed = { ...baseDefaults, ...JSON.parse(raw) } as PayoutPreferences;
           queueMicrotask(() => {
@@ -79,15 +107,25 @@ export function PayoutPreferencesForm({
       queueMicrotask(() => {
         setInitialPrefs(baseDefaults);
         setFormData(baseDefaults);
+        if (currentUser?.payout_preferences) {
+          onSaved(baseDefaults);
+        }
       });
     }
-  }, [onSaved, storageKey, baseDefaults]);
+  }, [onSaved, storageKey, baseDefaults, isDemoMode, currentUser?.payout_preferences]);
 
   // Dirty state checking
   const isDirty = JSON.stringify(initialPrefs) !== JSON.stringify(formData);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (maintenanceLocked) {
+      onShowToast(
+        "Maintenance mode is active. Payout settings cannot be modified right now.",
+        "warning"
+      );
+      return;
+    }
     try {
       localStorage.setItem(storageKey, JSON.stringify(formData));
       setInitialPrefs(formData);
@@ -172,7 +210,7 @@ export function PayoutPreferencesForm({
               </div>
               <span className="text-sm font-semibold text-fg">Bank Transfer (EFTN)</span>
               <span className="text-xs text-fg-muted mt-1">
-                Direct scheduled deposit to DBBL account
+                Direct scheduled deposit to your designated bank account
               </span>
             </label>
 
@@ -244,7 +282,10 @@ export function PayoutPreferencesForm({
             <div className="border-b border-line pb-3">
               <h3 className="text-sm font-semibold text-fg">Bank Account Parameters</h3>
               <p className="text-xs text-fg-muted mt-0.5">
-                Institutional salary account registered under faculty code FAC-1042.
+                Institutional salary account registered under{" "}
+                {currentUser?.teacher_code ||
+                  (isDemoMode ? "faculty code FAC-1042" : "your faculty profile")}
+                .
               </p>
             </div>
 
@@ -429,9 +470,9 @@ export function PayoutPreferencesForm({
 
             <button
               type="submit"
-              disabled={!isDirty}
+              disabled={!isDirty || maintenanceLocked}
               className={`min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand cursor-pointer ${
-                isDirty
+                isDirty && !maintenanceLocked
                   ? "bg-brand text-on-brand hover:opacity-90 shadow-sm"
                   : "bg-surface-2 text-fg-muted border border-line cursor-not-allowed opacity-60"
               }`}

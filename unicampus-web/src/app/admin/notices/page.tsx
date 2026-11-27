@@ -276,7 +276,7 @@ export default function AdminNoticesPage() {
   };
 
   const pinnedCount = scopedNotices.filter((n) => n.pinned).length;
-  const totalViews = scopedNotices.reduce((sum, n) => sum + (n.views || 142), 0);
+  const totalViews = scopedNotices.reduce((sum, n) => sum + (n.views ?? 0), 0);
 
   return (
     <div className="w-full space-y-6 pb-12">

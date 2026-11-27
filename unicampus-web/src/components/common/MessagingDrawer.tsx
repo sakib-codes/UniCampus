@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import {
   messagesService,
   MESSAGES_UPDATED_EVENT,
@@ -32,6 +33,8 @@ export function MessagingDrawer({
   initialPeerName,
 }: MessagingDrawerProps) {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const isTeacher = currentUser?.role === "teacher";
 
   const [conversations, setConversations] = useState<Conversation[]>(() =>
@@ -39,6 +42,7 @@ export function MessagingDrawer({
   );
   const [activeConvId, setActiveConvId] = useState<string>("");
   const [inputText, setInputText] = useState("");
+  const [sendError, setSendError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [isMobileThreadOpen, setIsMobileThreadOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -95,17 +99,27 @@ export function MessagingDrawer({
 
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isMaintenanceLocked) {
+      setSendError(maintenanceReason);
+      return;
+    }
     if (!inputText.trim() || !activeConv) return;
 
     const text = inputText.trim();
-    const updated = messagesService.sendMessage({
-      currentUser,
-      isDemoMode,
-      peerId: activeConv.id,
-      text,
-    });
-    setConversations(updated);
-    setInputText("");
+    try {
+      setSendError(null);
+      const updated = messagesService.sendMessage({
+        currentUser,
+        isDemoMode,
+        peerId: activeConv.id,
+        text,
+      });
+      setConversations(updated);
+      setInputText("");
+    } catch (err) {
+      setSendError(err instanceof Error ? err.message : maintenanceReason);
+      return;
+    }
 
     if (isDemoMode) {
       setTimeout(() => {
@@ -389,6 +403,15 @@ export function MessagingDrawer({
             <div ref={messagesEndRef} />
           </div>
 
+          {(isMaintenanceLocked || sendError) && (
+            <div
+              role="alert"
+              className="mx-3 mt-2 px-3 py-2 rounded-xl bg-danger-light border border-danger/30 text-xs text-danger font-medium"
+            >
+              {sendError || maintenanceReason}
+            </div>
+          )}
+
           {/* Composer Input Area */}
           <form
             onSubmit={handleSendMessage}
@@ -399,9 +422,11 @@ export function MessagingDrawer({
               aria-label={`Message ${activeConv?.name ?? "conversation"}`}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              disabled={!activeConv}
+              disabled={!activeConv || isMaintenanceLocked}
               placeholder={
-                activeConv
+                isMaintenanceLocked
+                  ? "Messaging disabled during Maintenance Lockdown"
+                  : activeConv
                   ? `Message ${activeConv.name}...`
                   : "Select a contact to message..."
               }
@@ -409,8 +434,8 @@ export function MessagingDrawer({
             />
             <button
               type="submit"
-              disabled={!inputText.trim() || !activeConv}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 transition-colors cursor-pointer"
+              disabled={!inputText.trim() || !activeConv || isMaintenanceLocked}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-sm font-medium flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
               <Send className="w-4 h-4" />
               <span>Send</span>

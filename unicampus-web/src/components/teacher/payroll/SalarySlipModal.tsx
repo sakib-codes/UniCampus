@@ -3,10 +3,17 @@
 import React from "react";
 import { Download, Printer, ShieldCheck } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import type { TeacherWage } from "@/types/admin";
 
 interface SalarySlipModalProps {
   wage: TeacherWage | null;
+  faculty?: {
+    name?: string;
+    facultyCode?: string;
+    departmentName?: string;
+    designation?: string;
+  };
   open: boolean;
   onClose: () => void;
   onShowToast?: (message: string) => void;
@@ -14,10 +21,12 @@ interface SalarySlipModalProps {
 
 export function SalarySlipModal({
   wage,
+  faculty,
   open,
   onClose,
   onShowToast,
 }: SalarySlipModalProps) {
+  const branding = useInstitutionBranding();
   if (!wage) {
     return (
       <Modal
@@ -56,6 +65,12 @@ export function SalarySlipModal({
   const totalDeductions = wage.deductions;
 
   const netDisbursed = wage.net_amount;
+  const facultyName = wage.teacher_name || faculty?.name || "Faculty Member";
+  const facultyCode = wage.teacher_code || faculty?.facultyCode || "N/A";
+  const departmentName =
+    wage.department_name || faculty?.departmentName || "Academic Department";
+  const designation = faculty?.designation || "Faculty Member";
+  const payoutMethod = wage.payment_method || "Bank Transfer";
 
   const handlePrint = () => {
     window.print();
@@ -63,15 +78,15 @@ export function SalarySlipModal({
 
   const handleDownloadReceipt = () => {
     const receiptContent = `========================================================
-UNICAMPUS OFFICIAL FACULTY SALARY SLIP
+${branding.name.toUpperCase()} OFFICIAL FACULTY SALARY SLIP
 ========================================================
-Faculty Member:   Dr. Asif Rahman
-Faculty Code:     FAC-1042
-Department:       Department of Computer Science & Engineering
-Designation:      Associate Professor
+Faculty Member:   ${facultyName}
+Faculty Code:     ${facultyCode}
+Department:       ${departmentName}
+Designation:      ${designation}
 Remuneration Month: ${wage.month}
 Status:           ${wage.status}
-Payout Method:    ${wage.payment_method || "Bank Transfer (DBBL •••• 4821)"}
+Payout Method:    ${payoutMethod}
 Transaction ID:   ${wage.transaction_id || "PENDING"}
 Disbursement Date: ${formattedDisbursedAt}
 
@@ -100,15 +115,16 @@ NET REMUNERATION DISBURSED:     BDT ৳${netDisbursed.toLocaleString()}
 
 Verified and certified by:
 Office of the Comptroller & Finance Director
-UniCampus University Management System
+${branding.name} Management System
 ========================================================`;
 
     const blob = new Blob([receiptContent], { type: "text/plain;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     const sanitizedMonth = wage.month.replace(/\s+/g, "_");
+    const safeCode = facultyCode.replace(/[^A-Za-z0-9_-]/g, "_");
     link.href = url;
-    link.download = `Payslip_${sanitizedMonth}_FAC-1042.txt`;
+    link.download = `Payslip_${sanitizedMonth}_${safeCode}.txt`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -141,7 +157,7 @@ UniCampus University Management System
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 w-full">
           <div className="text-xs text-fg-muted flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-brand shrink-0" aria-hidden="true" />
-            <span>Digital seal by UniCampus Comptroller & Payroll Division</span>
+            <span>Digital seal by {branding.name} Comptroller &amp; Payroll Division</span>
           </div>
           <div className="flex items-center justify-end gap-2 shrink-0">
             <button
@@ -170,16 +186,16 @@ UniCampus University Management System
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-line pb-3.5">
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-brand">
-                UniCampus Autonomous Faculty Payroll
+                {branding.name} Autonomous Faculty Payroll
               </div>
-              <h2 className="text-base font-bold text-fg mt-0.5">Dr. Asif Rahman</h2>
+              <h2 className="text-base font-bold text-fg mt-0.5">{facultyName}</h2>
               <p className="text-xs text-fg-muted">
-                Associate Professor • Department of Computer Science & Engineering
+                {designation} • {departmentName}
               </p>
             </div>
             <div className="text-left sm:text-right">
               <span className="text-xs text-fg-muted block">Faculty ID</span>
-              <span className="font-mono text-sm font-semibold text-fg">FAC-1042</span>
+              <span className="font-mono text-sm font-semibold text-fg">{facultyCode}</span>
             </div>
           </div>
 

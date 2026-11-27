@@ -92,6 +92,10 @@ export function buildLiveAdvisingOfferings(options: {
   semesterName?: string;
   effectiveMode?: CreditMode;
   lockedCourseCodes?: readonly string[];
+  approvedSubmissions?: ReadonlyArray<{
+    items: SelectedRegistrationItem[];
+    status: string;
+  }>;
 }): AdvisingCourse[] {
   const {
     subjects,
@@ -103,9 +107,19 @@ export function buildLiveAdvisingOfferings(options: {
     semesterName,
     effectiveMode,
     lockedCourseCodes,
+    approvedSubmissions = [],
   } = options;
 
   if (subjects.length === 0) return [];
+
+  const seatCounts = new Map<string, number>();
+  for (const sub of approvedSubmissions) {
+    if (sub.status !== "approved") continue;
+    for (const item of sub.items || []) {
+      const key = `${item.courseCode.toUpperCase()}::${item.sectionId}`;
+      seatCounts.set(key, (seatCounts.get(key) ?? 0) + 1);
+    }
+  }
 
   const deptMap = new Map(departments.map((d) => [d.id, d]));
   const semMap = new Map(semesters.map((s) => [s.id, s.name]));
@@ -157,8 +171,9 @@ export function buildLiveAdvisingOfferings(options: {
         const days = Array.from(
           new Set(rows.map((r) => DAY_FULL_NAMES[r.day_of_week] || "Monday"))
         );
+        const secId = `${sub.code.toLowerCase()}-sec-${sIdx + 1}`;
         return {
-          id: `${sub.code.toLowerCase()}-sec-${sIdx + 1}`,
+          id: secId,
           sectionName: secName.startsWith("Sec") ? secName : `Section ${secName}`,
           instructor:
             first.teacher_name ||
@@ -170,7 +185,8 @@ export function buildLiveAdvisingOfferings(options: {
           endMinutes: parseTimeMinutes(first.end_time),
           room: first.room || "Room 301",
           totalSeats: 45,
-          enrolledSeats: 18 + ((idx * 5 + sIdx * 3) % 20),
+          enrolledSeats:
+            seatCounts.get(`${sub.code.toUpperCase()}::${secId}`) ?? 0,
         };
       });
     } else {
@@ -183,9 +199,10 @@ export function buildLiveAdvisingOfferings(options: {
         const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
         return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${mer}`;
       };
+      const secId = `${sub.code.toLowerCase()}-sec-a`;
       sections = [
         {
-          id: `${sub.code.toLowerCase()}-sec-a`,
+          id: secId,
           sectionName: "Section A",
           instructor: sub.assigned_teacher_name || "Department Faculty",
           days:
@@ -197,7 +214,8 @@ export function buildLiveAdvisingOfferings(options: {
           endMinutes: defaultEnd,
           room: sub.type === "Lab" ? `Lab ${(idx % 4) + 1}` : `Room ${301 + idx}`,
           totalSeats: 45,
-          enrolledSeats: 15,
+          enrolledSeats:
+            seatCounts.get(`${sub.code.toUpperCase()}::${secId}`) ?? 0,
         },
       ];
     }

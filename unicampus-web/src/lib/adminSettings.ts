@@ -1,3 +1,6 @@
+"use client";
+
+import { useEffect, useState } from "react";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import type { InstitutionPresetKey } from "@/types/admin";
 
@@ -338,4 +341,45 @@ export async function hydrateAdminSettingsFromSupabase(): Promise<AdminSettingsD
   applyAdminDensity(merged.highDensityTable);
   window.dispatchEvent(new Event(ADMIN_SETTINGS_UPDATED_EVENT));
   return merged;
+}
+
+export function isMaintenanceLockdownActive(role?: string | null): boolean {
+  if (role === "admin") return false;
+  return readAdminSettings().maintenanceMode;
+}
+
+export function getMaintenanceLockdownReason(): string {
+  return (
+    readAdminSettings().maintenanceReason?.trim() ||
+    "Campus Maintenance Lockdown is active. Write actions are disabled for non-administrators."
+  );
+}
+
+export function useMaintenanceLockdown(role?: string | null): {
+  isLocked: boolean;
+  reason: string;
+} {
+  const [state, setState] = useState<{ isLocked: boolean; reason: string }>({
+    isLocked: false,
+    reason: DEFAULT_ADMIN_SETTINGS.maintenanceReason,
+  });
+
+  useEffect(() => {
+    const sync = () => {
+      setState({
+        isLocked: isMaintenanceLockdownActive(role),
+        reason: getMaintenanceLockdownReason(),
+      });
+    };
+
+    queueMicrotask(sync);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, [role]);
+
+  return state;
 }

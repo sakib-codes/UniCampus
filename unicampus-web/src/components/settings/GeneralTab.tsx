@@ -6,12 +6,14 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import { SETTINGS_INPUT_CLASS, type SettingsFormState } from "./settingsTypes";
 
 interface GeneralTabProps {
   form: SettingsFormState;
   isTeacher: boolean;
   isAdmin: boolean;
+  isMaintenanceLocked?: boolean;
   resolvedEmail: string;
   resolvedDepartment: string;
   teacherCode?: string | null;
@@ -29,6 +31,7 @@ export const GeneralTab = memo(function GeneralTab({
   form,
   isTeacher,
   isAdmin,
+  isMaintenanceLocked = false,
   resolvedEmail,
   resolvedDepartment,
   teacherCode,
@@ -38,6 +41,7 @@ export const GeneralTab = memo(function GeneralTab({
   onUpdateField,
   onNotifyPhotoSync,
 }: GeneralTabProps) {
+  const branding = useInstitutionBranding();
   const avatarInitialsName = form.displayName || "User";
   const resolvedTeacherCode = teacherCode || "Pending ID";
   const resolvedStudentId = studentId || "Pending ID";
@@ -56,6 +60,7 @@ export const GeneralTab = memo(function GeneralTab({
           variant="secondary"
           size="sm"
           className="mt-3"
+          disabled={isMaintenanceLocked}
           onClick={onNotifyPhotoSync}
         >
           <Camera className="w-3.5 h-3.5" />
@@ -137,6 +142,7 @@ export const GeneralTab = memo(function GeneralTab({
             <input
               id="settings-display-name"
               type="text"
+              disabled={isMaintenanceLocked}
               value={form.displayName}
               onChange={(e) => onUpdateField("displayName", e.target.value)}
               className={SETTINGS_INPUT_CLASS}
@@ -178,6 +184,7 @@ export const GeneralTab = memo(function GeneralTab({
             <input
               id="settings-phone"
               type="tel"
+              disabled={isMaintenanceLocked}
               value={form.phone}
               onChange={(e) => onUpdateField("phone", e.target.value)}
               className={SETTINGS_INPUT_CLASS}
@@ -195,6 +202,7 @@ export const GeneralTab = memo(function GeneralTab({
               <input
                 id="settings-office-room"
                 type="text"
+                disabled={isMaintenanceLocked}
                 value={form.officeRoom}
                 onChange={(e) => onUpdateField("officeRoom", e.target.value)}
                 className={SETTINGS_INPUT_CLASS}
@@ -212,11 +220,12 @@ export const GeneralTab = memo(function GeneralTab({
             <Select
               id="settings-campus"
               ariaLabel="Primary Campus"
+              disabled={isMaintenanceLocked}
               value={form.campus}
               onChange={(val) => onUpdateField("campus", val)}
               options={[
-                { value: "permanent", label: "Main Campus (Birulia)" },
-                { value: "city", label: "City Campus (Dhanmondi)" },
+                { value: "permanent", label: `${branding.name} — Main Campus` },
+                { value: "city", label: `${branding.name} — City Campus` },
               ]}
               size="md"
               variant="surface2"
@@ -233,6 +242,7 @@ export const GeneralTab = memo(function GeneralTab({
             <input
               id="settings-emergency-contact"
               type="text"
+              disabled={isMaintenanceLocked}
               placeholder="Name & phone number"
               value={form.emergencyContact}
               onChange={(e) =>

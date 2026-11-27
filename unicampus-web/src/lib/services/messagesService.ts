@@ -5,6 +5,10 @@ import {
   type MessageItem,
   type MessengerTheme,
 } from "@/components/messages/types";
+import {
+  getMaintenanceLockdownReason,
+  isMaintenanceLockdownActive,
+} from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { generateClientUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
@@ -232,6 +236,15 @@ class MessagesService {
   }): Conversation[] {
     const { currentUser, isDemoMode, peerId, text, isThumbsUp, imageAttachment, isVoiceNote, voiceDuration, replyTo } =
       params;
+    if (isMaintenanceLockdownActive(currentUser?.role)) {
+      const reason = getMaintenanceLockdownReason();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("unicampus:messenger-toast", { detail: reason })
+        );
+      }
+      throw new Error(reason);
+    }
     const convs = this.getConversations(currentUser, isDemoMode);
     const target = convs.find((c) => c.id === peerId);
     if (!target) return convs;

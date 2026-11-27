@@ -1,7 +1,7 @@
 "use client";
 
 import { memo } from "react";
-import { ArrowRight, CheckCircle2, Search, X } from "lucide-react";
+import { AlertCircle, ArrowRight, CheckCircle2, Clock, Search, X } from "lucide-react";
 import type { CourseRecord } from "./progressData";
 
 interface CourseBreakdownRowProps {
@@ -11,6 +11,9 @@ interface CourseBreakdownRowProps {
 export const CourseBreakdownRow = memo(function CourseBreakdownRow({
   course,
 }: CourseBreakdownRowProps) {
+  const isFailed = course.grade === "F";
+  const isUngraded = course.grade === "Not Graded";
+
   return (
     <tr className="hover:bg-surface-2/80 transition-colors group">
       <td className="py-3 px-5 font-mono font-semibold text-brand">
@@ -21,6 +24,7 @@ export const CourseBreakdownRow = memo(function CourseBreakdownRow({
         <span>{course.name}</span>
         <span className="block text-xs text-fg-muted font-normal mt-0.5">
           Instructor: {course.instructor} • {course.section}
+          {course.examTermName ? ` • ${course.examTermName}` : ""}
         </span>
       </td>
 
@@ -33,9 +37,17 @@ export const CourseBreakdownRow = memo(function CourseBreakdownRow({
           <span className="inline-flex items-center px-2 py-0.5 rounded font-sans tabular-nums text-xs font-semibold bg-success-light text-success border border-success/30">
             A+
           </span>
-        ) : course.grade === "A" ? (
+        ) : course.grade === "A" || course.grade === "A-" ? (
           <span className="inline-flex items-center px-2 py-0.5 rounded font-sans tabular-nums text-xs font-semibold bg-brand-soft text-brand border border-brand/30">
-            A
+            {course.grade}
+          </span>
+        ) : isFailed ? (
+          <span className="inline-flex items-center px-2 py-0.5 rounded font-sans tabular-nums text-xs font-semibold bg-danger-light text-danger border border-danger/30">
+            F
+          </span>
+        ) : isUngraded ? (
+          <span className="inline-flex items-center px-2 py-0.5 rounded font-sans text-xs font-semibold bg-surface-2 text-fg-muted border border-line">
+            Not Graded
           </span>
         ) : (
           <span className="inline-flex items-center px-2 py-0.5 rounded font-sans tabular-nums text-xs font-semibold bg-surface-2 text-fg border border-line">
@@ -45,37 +57,58 @@ export const CourseBreakdownRow = memo(function CourseBreakdownRow({
       </td>
 
       <td className="py-3 px-5 text-right font-sans tabular-nums font-semibold text-fg">
-        {course.gradePoint.toFixed(2)}
+        {isUngraded ? "—" : course.gradePoint.toFixed(2)}
       </td>
 
       <td className="py-3 px-5 text-center">
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-success-light text-success font-sans text-xs font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-success" />
-          {course.status}
-        </span>
+        {isFailed ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-danger-light text-danger font-sans text-xs font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-danger" />
+            Retake Needed
+          </span>
+        ) : isUngraded ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface-2 text-fg-muted font-sans text-xs font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-fg-muted" />
+            Pending
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-success-light text-success font-sans text-xs font-semibold">
+            <span className="w-1.5 h-1.5 rounded-full bg-success" />
+            {course.status}
+          </span>
+        )}
       </td>
     </tr>
   );
 });
+
+export interface ProgressSemesterTab {
+  id: string;
+  label: string;
+  pill: string;
+  tone: "neutral" | "brand" | "success";
+}
 
 interface CourseBreakdownTableProps {
   selectedSemesterTab: string;
   searchFilter: string;
   filteredCourses: CourseRecord[];
   tableSummary: { totalCredits: number; sgpa: string };
+  semesterTabs?: ProgressSemesterTab[];
+  isDemoMode?: boolean;
   onSelectSemesterTab: (tab: string) => void;
   onSearchFilterChange: (value: string) => void;
   onOpenTranscript: () => void;
 }
 
-const SEMESTER_TABS = [
-  { id: "all", label: "All Courses", pill: "96.0 Cr", tone: "neutral" as const },
-  { id: "sem-6", label: "3rd Year · 6th Sem (Active)", pill: "Proj 3.85", tone: "success" as const },
-  { id: "sem-5", label: "3rd Year · 5th Sem", pill: "SGPA 3.84", tone: "brand" as const },
-  { id: "sem-4", label: "2nd Year · 4th Sem", pill: "SGPA 3.81", tone: "neutral" as const },
-  { id: "sem-3", label: "2nd Year · 3rd Sem", pill: "SGPA 3.68", tone: "neutral" as const },
-  { id: "sem-2", label: "1st Year · 2nd Sem", pill: "SGPA 3.70", tone: "neutral" as const },
-  { id: "sem-1", label: "1st Year · 1st Sem", pill: "SGPA 3.62", tone: "neutral" as const },
+const SEMESTER_TABS: ProgressSemesterTab[] = [
+  { id: "all", label: "All Courses", pill: "96.0 Cr", tone: "neutral" },
+  { id: "sem-6", label: "3rd Year · 6th Sem (Active)", pill: "Proj 3.85", tone: "success" },
+  { id: "sem-5", label: "3rd Year · 5th Sem", pill: "SGPA 3.84", tone: "brand" },
+  { id: "sem-4", label: "2nd Year · 4th Sem", pill: "SGPA 3.81", tone: "neutral" },
+  { id: "sem-3", label: "2nd Year · 3rd Sem", pill: "SGPA 3.68", tone: "neutral" },
+  { id: "sem-2", label: "1st Year · 2nd Sem", pill: "SGPA 3.70", tone: "neutral" },
+  { id: "sem-1", label: "1st Year · 1st Sem", pill: "SGPA 3.62", tone: "neutral" },
 ];
 
 export const CourseBreakdownTable = memo(function CourseBreakdownTable({
@@ -83,10 +116,21 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
   searchFilter,
   filteredCourses,
   tableSummary,
+  semesterTabs,
+  isDemoMode = true,
   onSelectSemesterTab,
   onSearchFilterChange,
   onOpenTranscript,
 }: CourseBreakdownTableProps) {
+  const tabsToRender =
+    semesterTabs ??
+    (isDemoMode
+      ? SEMESTER_TABS
+      : [{ id: "all", label: "All Courses", pill: "0.0 Cr", tone: "neutral" as const }]);
+  const hasFailed = filteredCourses.some((c) => c.grade === "F");
+  const hasUngraded = filteredCourses.some((c) => c.grade === "Not Graded");
+  const allMet = filteredCourses.length > 0 && !hasFailed && !hasUngraded;
+
   return (
     <div className="w-full">
       <div className="bg-surface border border-line hover:border-brand/40 rounded-2xl overflow-hidden transition-colors duration-150">
@@ -94,7 +138,7 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
           {/* Controls Bar: Semester Selector Tabs & Course Search */}
           <div className="p-3.5 sm:p-4 border-b border-line flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-surface">
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0 custom-scrollbar">
-              {SEMESTER_TABS.map((tab) => {
+              {tabsToRender.map((tab) => {
                 const isSelected = selectedSemesterTab === tab.id;
                 const activeBorder =
                   tab.tone === "success" ? "border-success/60" : "border-brand/60";
@@ -164,13 +208,15 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
                 {filteredCourses.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-fg-muted font-sans">
-                      No courses match your filter query.
+                      {isDemoMode
+                        ? "No courses match your filter query."
+                        : "No published course grades found for this selection yet."}
                     </td>
                   </tr>
                 ) : (
-                  filteredCourses.map((course) => (
+                  filteredCourses.map((course, idx) => (
                     <CourseBreakdownRow
-                      key={course.code + course.semester}
+                      key={`${course.code}-${course.semester}-${course.examTermName || idx}`}
                       course={course}
                     />
                   ))
@@ -194,11 +240,27 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
                   {tableSummary.sgpa}
                 </span>
               </div>
-              <div className="hidden md:block h-3.5 w-px bg-line" />
-              <div className="hidden md:flex items-center gap-1 text-success font-semibold">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>All Grade Prerequisites Met</span>
-              </div>
+              {filteredCourses.length > 0 && (
+                <>
+                  <div className="hidden md:block h-3.5 w-px bg-line" />
+                  {allMet ? (
+                    <div className="hidden md:flex items-center gap-1 text-success font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>All Grade Prerequisites Met</span>
+                    </div>
+                  ) : hasFailed ? (
+                    <div className="hidden md:flex items-center gap-1 text-danger font-semibold">
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      <span>Retake / Improvement Check Needed</span>
+                    </div>
+                  ) : (
+                    <div className="hidden md:flex items-center gap-1 text-fg-muted font-semibold">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Awaiting Published Grades</span>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
 
             <button

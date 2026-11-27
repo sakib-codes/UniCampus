@@ -275,7 +275,7 @@ export default function StudentsPage() {
             <button
               type="button"
               onClick={() => setIsInviteModalOpen(true)}
-              className="min-h-[40px] px-4 rounded-xl bg-surface hover:bg-surface-2 border border-line text-xs font-semibold text-fg flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-[44px] px-4 rounded-xl bg-surface hover:bg-surface-2 border border-line text-xs font-semibold text-fg flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <UserPlus className="w-4 h-4 text-fg-muted" aria-hidden="true" />
               <span>Invite Peer</span>
@@ -283,7 +283,7 @@ export default function StudentsPage() {
             <button
               type="button"
               onClick={handleExportCSV}
-              className="min-h-[40px] px-4 rounded-xl bg-surface hover:bg-surface-2 border border-line text-xs font-semibold text-fg flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-[44px] px-4 rounded-xl bg-surface hover:bg-surface-2 border border-line text-xs font-semibold text-fg flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <Download className="w-4 h-4 text-fg-muted" aria-hidden="true" />
               <span>Export CSV</span>
@@ -342,7 +342,7 @@ export default function StudentsPage() {
                     setActiveFilter(tab.id);
                     setCurrentPage(1);
                   }}
-                  className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                  className={`min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     isActive
                       ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
                       : "text-fg-muted hover:text-fg"
@@ -379,7 +379,7 @@ export default function StudentsPage() {
                 setSearchQuery("");
                 setActiveFilter("all");
               }}
-              className="min-h-[40px] px-4 py-2 rounded-xl bg-brand text-on-brand text-xs font-semibold hover:bg-brand-hover transition-colors cursor-pointer"
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-brand text-on-brand text-xs font-semibold hover:bg-brand-hover transition-colors cursor-pointer"
             >
               Reset Filters
             </button>
@@ -413,7 +413,10 @@ export default function StudentsPage() {
             <span className="font-semibold text-fg">
               {filteredStudents.length}
             </span>{" "}
-            enrolled peers • 3rd Year · 6th Semester Batch Directory
+            enrolled peers •{" "}
+            {isDemoMode
+              ? "3rd Year · 6th Semester Batch Directory"
+              : `${activeStudent.semester} • ${activeStudent.departmentName} Directory`}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -421,7 +424,7 @@ export default function StudentsPage() {
               type="button"
               disabled={currentPage === 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="min-h-[36px] px-3 rounded-lg bg-surface-2 border border-line text-fg hover:bg-canvas disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1 cursor-pointer"
+              className="min-h-[44px] px-3 rounded-lg bg-surface-2 border border-line text-fg hover:bg-canvas disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Previous</span>
@@ -432,7 +435,7 @@ export default function StudentsPage() {
                 key={page}
                 type="button"
                 onClick={() => setCurrentPage(page)}
-                className={`min-w-[36px] min-h-[36px] rounded-lg font-sans tabular-nums font-semibold transition-colors cursor-pointer ${
+                className={`min-w-[44px] min-h-[44px] rounded-lg font-sans tabular-nums font-semibold transition-colors cursor-pointer ${
                   currentPage === page
                     ? "bg-brand text-on-brand"
                     : "bg-surface-2 border border-line text-fg-muted hover:text-fg"
@@ -446,7 +449,7 @@ export default function StudentsPage() {
               type="button"
               disabled={currentPage === totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="min-h-[36px] px-3 rounded-lg bg-surface-2 border border-line text-fg hover:bg-canvas disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1 cursor-pointer"
+              className="min-h-[44px] px-3 rounded-lg bg-surface-2 border border-line text-fg hover:bg-canvas disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1 cursor-pointer"
             >
               <span>Next</span>
               <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />

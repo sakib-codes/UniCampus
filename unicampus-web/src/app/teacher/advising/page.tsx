@@ -39,22 +39,32 @@ import {
 import {
   BUILT_IN_ACADEMIC_PROGRAMS,
   resolveEffectiveAdvisingState,
+  resolveEffectiveBillingModel,
 } from "@/lib/academicPrograms";
+import { studentPaymentService } from "@/lib/services/studentPaymentService";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 
 type QueueFilter = "all" | "submitted" | "approved" | "revision_requested";
 
 export default function TeacherAdvisingPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const [catalogTick, setCatalogTick] = useState(0);
   const [submissions, setSubmissions] = useState<AdvisingSubmissionRecord[]>([]);
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionTargetId, setRevisionTargetId] = useState<string | null>(null);
   const [revisionNote, setRevisionNote] = useState("");
-  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone?: "success" | "danger";
+  }>({
     open: false,
     message: "",
+    tone: "success",
   });
 
   useEffect(() => {
@@ -65,6 +75,7 @@ export default function TeacherAdvisingPage() {
     const syncSubmissions = () => {
       queueMicrotask(() => {
         setSubmissions(advisingService.getSubmissions());
+        setCatalogTick((t) => t + 1);
       });
     };
     const bumpCatalog = () => setCatalogTick((t) => t + 1);
@@ -146,15 +157,13 @@ export default function TeacherAdvisingPage() {
 
     const activeOfferings = isDemoMode
       ? ADVISING_OFFERINGS
-      : (() => {
-          const live = buildLiveAdvisingOfferings({
-            subjects,
-            routines,
-            departments,
-            semesters,
-          });
-          return live.length > 0 ? live : ADVISING_OFFERINGS;
-        })();
+      : buildLiveAdvisingOfferings({
+          subjects,
+          routines,
+          departments,
+          semesters,
+          approvedSubmissions: advisingService.getSubmissions(),
+        });
 
     const subjectModeMap = new Map<string, "closed" | "open">();
     for (const sub of subjects) {
@@ -217,6 +226,10 @@ export default function TeacherAdvisingPage() {
   }, [eligibleSubmissions, filter, searchQuery]);
 
   const handleApprove = (sub: AdvisingSubmissionRecord) => {
+    if (isMaintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
     const updated = advisingService.approveSubmission(
       sub.id,
       faculty.name,
@@ -224,13 +237,71 @@ export default function TeacherAdvisingPage() {
       currentUser?.id
     );
     setSubmissions(updated);
+
+    const profiles = adminService.getProfiles();
+    const departments = adminService.getDepartments();
+    const programs = adminService.getPrograms();
+    const programPool =
+      programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+
+    const studentProfile = profiles.find(
+      (p) => p.student_id === sub.studentId
+    );
+    const studentDept =
+      departments.find(
+        (d) =>
+          (studentProfile?.department_id &&
+            d.id === studentProfile.department_id) ||
+          d.code.toLowerCase() === sub.departmentCode.toLowerCase()
+      ) ?? null;
+    const studentProg =
+      programPool.find(
+        (p) =>
+          p.id === (studentProfile?.program_id || studentDept?.program_id)
+      ) ?? null;
+
+    const billingModel = resolveEffectiveBillingModel(studentProg, studentDept);
+    let syncedInvoice = false;
+    if (billingModel === "per_credit") {
+      const perCreditRate =
+        studentDept?.per_credit_rate ?? studentProg?.per_credit_rate ?? 0;
+      const baseTermFee =
+        studentDept?.base_term_fee ?? studentProg?.base_term_fee ?? 0;
+      const enrolledCredits = calculateSubmissionCredits(
+        sub.items,
+        activeOfferings
+      );
+      studentPaymentService.syncPerCreditInvoice({
+        studentId: sub.studentId,
+        studentProfileId: studentProfile?.id,
+        studentName: sub.studentName,
+        departmentName:
+          studentDept?.name ||
+          studentProfile?.department_name ||
+          sub.departmentCode,
+        departmentId: studentDept?.id || studentProfile?.department_id || undefined,
+        semesterName: sub.semesterName,
+        enrolledCredits,
+        perCreditRate,
+        baseTermFee,
+      });
+      syncedInvoice = true;
+    }
+
     setToast({
       open: true,
-      message: `Approved course advising for ${sub.studentName} (${sub.studentId}).`,
+      tone: "success",
+      message: syncedInvoice
+        ? `Approved course advising for ${sub.studentName} (${sub.studentId}) and synced per-credit invoice.`
+        : `Approved course advising for ${sub.studentName} (${sub.studentId}).`,
     });
   };
 
   const handleRequestRevision = (sub: AdvisingSubmissionRecord) => {
+    if (isMaintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
     if (!revisionNote.trim()) return;
     const updated = advisingService.requestRevision(
       sub.id,
@@ -243,6 +314,7 @@ export default function TeacherAdvisingPage() {
     setRevisionNote("");
     setToast({
       open: true,
+      tone: "success",
       message: `Returned advising plan to ${sub.studentName} with revision note.`,
     });
   };
@@ -428,7 +500,9 @@ export default function TeacherAdvisingPage() {
                       {sub.items.map((item) => {
                         const course =
                           activeOfferings.find((c) => c.code === item.courseCode) ||
-                          ADVISING_OFFERINGS.find((c) => c.code === item.courseCode);
+                          (isDemoMode
+                            ? ADVISING_OFFERINGS.find((c) => c.code === item.courseCode)
+                            : undefined);
                         const section = course?.sections.find((s) => s.id === item.sectionId);
                         const isLockedCourse = deptLockedSet
                           ? deptLockedSet.has(item.courseCode)
@@ -508,7 +582,7 @@ export default function TeacherAdvisingPage() {
                             type="button"
                             variant="danger"
                             size="sm"
-                            disabled={!revisionNote.trim()}
+                            disabled={!revisionNote.trim() || isMaintenanceLocked}
                             onClick={() => handleRequestRevision(sub)}
                           >
                             Send Revision Request
@@ -529,7 +603,16 @@ export default function TeacherAdvisingPage() {
                             type="button"
                             variant="secondary"
                             size="sm"
+                            disabled={isMaintenanceLocked}
                             onClick={() => {
+                              if (isMaintenanceLocked) {
+                                setToast({
+                                  open: true,
+                                  tone: "danger",
+                                  message: maintenanceReason,
+                                });
+                                return;
+                              }
                               setRevisionTargetId(sub.id);
                               setRevisionNote("");
                             }}
@@ -542,7 +625,7 @@ export default function TeacherAdvisingPage() {
                             type="button"
                             variant="primary"
                             size="sm"
-                            disabled={clashes.length > 0 || isOverCap}
+                            disabled={clashes.length > 0 || isOverCap || isMaintenanceLocked}
                             onClick={() => handleApprove(sub)}
                             leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
                             className="min-h-[44px]"
@@ -562,6 +645,7 @@ export default function TeacherAdvisingPage() {
 
       <Toast
         open={toast.open}
+        tone={toast.tone || "success"}
         message={toast.message}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />

@@ -2,7 +2,7 @@
 
 > **Database:** PostgreSQL on Supabase  
 > **Directives:** [`AGENTS.md`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/AGENTS.md) • **Master Router:** [`../AGENTS.md`](file:///home/sakib360/sakib-codes/UniCampus/AGENTS.md)  
-> **Migration Sources:** [`migrations/20261017_admin_portal_schema.sql`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/migrations/20261017_admin_portal_schema.sql), [`migrations/20261122_production_erp_scale.sql`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-supabase/migrations/20261122_production_erp_scale.sql), [`migrations/20261125_modular_programs_and_credit_modes.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261125_modular_programs_and_credit_modes.sql)
+> **Migration Sources:** [`migrations/20261017_admin_portal_schema.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261017_admin_portal_schema.sql), [`migrations/20261122_production_erp_scale.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261122_production_erp_scale.sql), [`migrations/20261123_id_card_requests.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261123_id_card_requests.sql), [`migrations/20261125_modular_programs_and_credit_modes.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261125_modular_programs_and_credit_modes.sql), [`migrations/20261126_bd_education_erp_extensions.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261126_bd_education_erp_extensions.sql), [`migrations/20261127_production_hardening_and_missing_sync.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/20261127_production_hardening_and_missing_sync.sql), [`migrations/pending_drop_migration.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/pending_drop_migration.sql)
 
 ---
 
@@ -72,7 +72,7 @@ erDiagram
 - `id` (UUID, PK, `uuid_generate_v4()`)
 - `subject_code` (TEXT, NOT NULL)
 - `subject_title` (TEXT, NOT NULL)
-- `day_of_week` (INT, CHECK 0–4: 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu)
+- `day_of_week` (INT, CHECK 0–6: 0=Sun..6=Sat)
 - `start_time` (TEXT, 'HH:mm')
 - `end_time` (TEXT, 'HH:mm')
 - `room` (TEXT, NOT NULL) — e.g. "Lab 402", "Room 601"
@@ -80,7 +80,7 @@ erDiagram
 - `teacher_name` (TEXT, NOT NULL)
 - `teacher_id` (UUID, FK `profiles.id`, ON DELETE SET NULL)
 - `department_name` (TEXT, NOT NULL)
-- `semester_name` (TEXT, CHECK in `'1st Semester'` through `'8th Semester'`)
+- `semester_name` (TEXT, NULLABLE, CHECK non-empty when non-null)
 
 ### 7. `public.notices`
 - `id` (UUID, PK, `uuid_generate_v4()`)
@@ -102,7 +102,7 @@ erDiagram
 - `student_id` (TEXT)
 - `user_id` (UUID, FK `profiles.id`, ON DELETE SET NULL)
 - `department_name` (TEXT, NOT NULL)
-- `semester_name` (TEXT, CHECK in `'1st Semester'` through `'8th Semester'`)
+- `semester_name` (TEXT, NULLABLE, CHECK non-empty when non-null)
 - `type` (TEXT, CHECK in `'student_fee'`, `'teacher_wage'`, `'late_fine'`)
 - `amount` (NUMERIC(10,2), NOT NULL)
 - `payment_method` (TEXT, CHECK in `'bKash'`, `'Nagad'`, `'Bank Transfer'`, `'Card'`)
@@ -150,3 +150,40 @@ CREATE INDEX idx_wages_month_status ON public.teacher_wages (month, status);
   - Added `public.academic_programs` with 5 built-in Bangladesh tiers (`primary`, `secondary_ssc`, `hsc` disabled by default; `undergraduate`, `postgraduate` enabled by default), public `SELECT` RLS (`anon, authenticated`), admin-only `INSERT/UPDATE/DELETE` RLS via `(SELECT public.is_verified_admin())`, and Realtime publication.
   - Extended `departments` (`program_id`, `credit_mode`, `min_credits`, `max_credits`, `billing_model`, `monthly_tuition_fee`, `per_credit_rate`, `base_term_fee` + `idx_departments_program_id`), `subjects` (`credit_mode`, `is_optional_subject` + `idx_subjects_dept_sem_credit_mode`), `profiles` (`program_id`, `academic_group`, `section_name`, `shift_name`, `undergrad_dossier` + `idx_profiles_program_id`), `student_grades` (`grading_scale`, `cq_marks`, `mcq_marks`, `practical_marks`, `class_test_marks`), `payments` (`billing_period`, `enrolled_credits`, `per_credit_rate`), and `system_settings` (white-label branding + academic ID formats).
   - Relaxed rigid `'1st..12th Semester'` CHECK constraints on `semesters`, `class_routines`, `payments`, and `advising_submissions` to non-empty trimmed text checks and expanded `semesters.order_index` to `1..20`.
+- **Bangladesh Education ERP Extensions (`20261126_bd_education_erp_extensions.sql`)**:
+  - Added `public.academic_sections`, `public.exam_terms`, `public.promotion_history`, `public.issued_certificates`, and `public.absent_alerts`.
+  - Extended `student_grades` (`exam_term_id`, `exam_term_name`, `is_optional_subject`, `cq_passed`, `mcq_passed`, `practical_passed`) and `profiles` (`version_medium`, `class_roll`, `board_roll`, `board_registration_no`, `board_exam_center`, `test_exam_eligible`, `waiver_type`, `waiver_percent`).
+- **Production Hardening & Live-Sync Remediation (`20261127_production_hardening_and_missing_sync.sql`)**:
+  - **Extended Columns**: Added 6 `profiles` columns (`bio`, `availability_status`, `office_room`, `office_hours`, `social_links`, `payout_preferences`), `notices.author_id` (`DEFAULT auth.uid()`), and `payments.invoice_id` (`payments.semester_name DROP NOT NULL` applied live in §5).
+  - **5 New Tables (31 `public` tables total)**:
+    - `public.course_materials`: LMS files (`Slides|Lab Manual|Syllabus|Assignment`, `PDF|ZIP|PPTX|SQL`), `downloads` counter.
+    - `public.attendance_sessions`: Live QR/PIN sessions (`id TEXT PRIMARY KEY DEFAULT 'active'`, supports `${courseCode}::${section}`).
+    - `public.attendance_records`: Normalized per-student check-in ledger (`UNIQUE (session_id, student_profile_id)`).
+    - `public.direct_messages`: Thread-keyed direct messaging (`sender_id`/`recipient_id` RLS).
+    - `public.student_invoices`: Per-student billing ledger (`invoice_type`, `billing_model`, `line_items` JSONB, `payment_id`).
+  - **Constraints & Indexes**: Widened `class_routines.day_of_week` to `0..6` (legacy constraint dropped live in §5), added per-term unique index `idx_student_grades_course_student_term`, and added 42 covering/operational indexes (23 previously unindexed FKs + 2 new-column FKs + 17 new-table indexes) live on `oafekkcbcauhsgtkudke`.
+  - **Security Hardening & RPCs**:
+    - Added `trg_guard_profile_privileged_columns` (`BEFORE INSERT OR UPDATE ON public.profiles`) via `public.guard_profile_privileged_columns()` blocking non-admin escalation of `role`, `admin_role`, `is_approved`, `account_status`, holds, waivers, and exam eligibility.
+    - Revoked `PUBLIC`/`anon`/`authenticated` `EXECUTE` on `public.rls_auto_enable()`; applied live `ALTER POLICY` hardening on `absent_alerts`, `student_grades`, `notices` (teacher own/same-dept non-`Campus Wide` scope), `payments` (admin/service-role write only), and `id_card_requests`.
+    - Added `authenticated`-only `SECURITY DEFINER` RPCs: `public.get_campus_directory()`, `public.increment_material_download(UUID)`, and `public.submit_attendance_checkin(TEXT, TEXT, TEXT)`.
+  - **Storage & Realtime**: Added `notices` (public, 10MB) and `course-materials` (public, 25MB) buckets; kept `academic-documents` & `assignment-submissions` private with owner `INSERT/UPDATE/DELETE`; added `avatars` `branding/%` admin policy; published all 26 core/LMS/messaging `public` tables to `supabase_realtime`.
+
+---
+
+## 5. Applied DROP & Policy-Split Cleanup (`pending_drop_migration.sql`)
+
+All additive DDL from `20261127_production_hardening_and_missing_sync.sql` AND all `DROP`-dependent constraint/policy cleanup statements from [`migrations/pending_drop_migration.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/pending_drop_migration.sql) (atomic `BEGIN; ... COMMIT;`, idempotent) are **applied live and verified** on project `oafekkcbcauhsgtkudke`.
+
+### Scope Applied by `pending_drop_migration.sql`
+| Area | Statements & Verified Live Effect |
+|---|---|
+| `public.class_routines` | Dropped legacy `class_routines_day_of_week_check` (`0..4`) and applied `CHECK (day_of_week BETWEEN 0 AND 6)` (Sun–Sat). |
+| `public.student_grades` | Dropped legacy 2-column unique constraint `student_grades_course_code_student_id_key` (retained per-term `idx_student_grades_course_student_term`). |
+| `public.payments` | Applied `ALTER COLUMN semester_name DROP NOT NULL` (retaining non-empty check when non-null). |
+| `public` RLS Splits | Dropped legacy/overlapping policies and split all `FOR ALL` policies across 16 tables (`profiles`, `absent_alerts`, `student_grades`, `notices`, `payments`, `id_card_requests`, `advising_submissions`, `assignment_submissions`, `assignments`, `class_routines`, `departments`, `gradebook_policies`, `semesters`, `subjects`, `teacher_wages`, `user_roles`) — eliminated all 22 `multiple_permissive_policies` warnings. |
+| `storage.objects` | Dropped duplicate/legacy policies (`avatars_branding_admin_insert`, `avatars_owner_write`, legacy read/upload rules) and unified all 5 buckets (`avatars`, `academic-documents`, `assignment-submissions`, `notices`, `course-materials`) to 20 clean per-action policies. |
+
+### Verified Live Status (`oafekkcbcauhsgtkudke`)
+- **Advisors:** `0` `multiple_permissive_policies` warnings, `0` `unindexed_foreign_keys` warnings, `0` critical security warnings.
+- **Storage Policies:** `20` policies on `storage.objects` (`avatars_owner_or_branding_insert` only for `avatars` `INSERT`).
+- **Constraints / Nullability:** `class_routines_day_of_week_check` = `BETWEEN 0 AND 6`, `student_grades_course_code_student_id_key` absent, `payments.semester_name` `is_nullable = 'YES'`.

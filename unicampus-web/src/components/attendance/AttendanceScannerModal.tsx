@@ -1,36 +1,45 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { motion } from "framer-motion";
-import { 
-  Camera, 
-  CameraOff, 
-  CheckCircle2, 
-  AlertCircle, 
-  ShieldCheck, 
-  KeyRound, 
+import {
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  AlertCircle,
+  ShieldCheck,
+  KeyRound,
   RefreshCw,
   Zap,
-  UserCheck
+  UserCheck,
+  CalendarClock,
 } from "lucide-react";
 import jsQR from "jsqr";
-import { 
-  getActiveSession, 
-  recordCheckIn, 
-  subscribeToAttendance, 
-  ActiveAttendanceSession, 
-  StudentRosterRecord 
+import {
+  getActiveSession,
+  getLiveSessionsLocal,
+  normalizeAttendanceSection,
+  submitStudentCheckIn,
+  subscribeToAttendance,
+  ActiveAttendanceSession,
+  StudentRosterRecord,
 } from "@/lib/attendanceService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { Modal } from "@/components/ui/Modal";
 import { Collapse } from "@/components/ui/Collapse";
 import { Button } from "@/components/ui/Button";
+import { Select } from "@/components/ui/Select";
+import { EmptyState } from "@/components/ui/EmptyState";
 
 interface AttendanceScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess?: (student: StudentRosterRecord, session: ActiveAttendanceSession) => void;
+  onSuccess?: (
+    student: StudentRosterRecord,
+    session: ActiveAttendanceSession
+  ) => void;
 }
 
 export default function AttendanceScannerModal({
@@ -39,14 +48,34 @@ export default function AttendanceScannerModal({
   onSuccess,
 }: AttendanceScannerModalProps) {
   const { currentUser, isDemoMode } = useAdminAuth();
-  
-  const studentName = currentUser?.full_name || (isDemoMode ? CANONICAL_STUDENT.name : "Student");
+
+  const studentName =
+    currentUser?.full_name || (isDemoMode ? CANONICAL_STUDENT.name : "Student");
   const studentId =
     (currentUser as unknown as { student_id?: string })?.student_id ||
     (isDemoMode ? CANONICAL_STUDENT.studentId : "Pending ID");
 
   const [activeTab, setActiveTab] = useState<"camera" | "pin" | "sync">("camera");
-  const [session, setSession] = useState<ActiveAttendanceSession>(getActiveSession());
+  const effectiveTab: "camera" | "pin" | "sync" =
+    !isDemoMode && activeTab === "sync" ? "camera" : activeTab;
+  const [liveSessions, setLiveSessions] = useState<ActiveAttendanceSession[]>(
+    () => (isDemoMode ? [getActiveSession()] : [])
+  );
+  const [selectedSessionKey, setSelectedSessionKey] = useState<string>("");
+  const [isLoadingSessions, setIsLoadingSessions] = useState(false);
+
+  const session = useMemo<ActiveAttendanceSession>(() => {
+    if (liveSessions.length > 0) {
+      const matched = liveSessions.find(
+        (s) => (s.dbSessionId || s.sessionId) === selectedSessionKey
+      );
+      if (matched) return matched;
+      return liveSessions[0];
+    }
+    return getActiveSession();
+  }, [liveSessions, selectedSessionKey]);
+
+  const activeSessionKey = session.dbSessionId || "";
 
   // Camera State
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -63,26 +92,72 @@ export default function AttendanceScannerModal({
   // Verification & Status
   const [isVerifying, setIsVerifying] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [verifiedStudent, setVerifiedStudent] = useState<StudentRosterRecord | null>(null);
+  const [verifiedStudent, setVerifiedStudent] =
+    useState<StudentRosterRecord | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
+
+  const loadLiveSessions = useCallback(async () => {
+    if (!isDemoMode && supabaseSyncBridge.isLive()) {
+      setIsLoadingSessions(true);
+      try {
+        const rows = await supabaseSyncBridge.fetchLiveAttendanceSessions();
+        const mapped = rows.map((r) => ({
+          ...r.session,
+          dbSessionId: r.dbSessionId,
+        })) as ActiveAttendanceSession[];
+        setLiveSessions(mapped);
+        setSelectedSessionKey((prev) => {
+          if (prev && mapped.some((s) => (s.dbSessionId || s.sessionId) === prev)) {
+            return prev;
+          }
+          return mapped[0]?.dbSessionId || mapped[0]?.sessionId || "";
+        });
+      } finally {
+        setIsLoadingSessions(false);
+      }
+      return;
+    }
+
+    const local = getLiveSessionsLocal();
+    const list = local.length > 0 ? local : [getActiveSession()];
+    setLiveSessions(list);
+    setSelectedSessionKey((prev) => {
+      if (prev && list.some((s) => (s.dbSessionId || s.sessionId) === prev)) {
+        return prev;
+      }
+      return list[0]?.dbSessionId || list[0]?.sessionId || "";
+    });
+  }, [isDemoMode]);
 
   useEffect(() => {
     if (!isOpen) return;
-
     queueMicrotask(() => {
-      setSession(getActiveSession());
+      void loadLiveSessions();
     });
 
-    const unsubscribe = subscribeToAttendance((event) => {
-      if (event.session) {
-        setSession(event.session);
-      }
-    });
+    const unsubscribe = subscribeToAttendance(
+      (event) => {
+        if (event.session) {
+          const updatedSession = event.session;
+          setLiveSessions((prev) => {
+            const key = updatedSession.dbSessionId || updatedSession.sessionId;
+            const exists = prev.some(
+              (s) => (s.dbSessionId || s.sessionId) === key
+            );
+            if (!exists) return [updatedSession, ...prev];
+            return prev.map((s) =>
+              (s.dbSessionId || s.sessionId) === key ? updatedSession : s
+            );
+          });
+        }
+      },
+      activeSessionKey ? { sessionKey: activeSessionKey } : undefined
+    );
 
     return () => {
       unsubscribe();
     };
-  }, [isOpen]);
+  }, [activeSessionKey, isOpen, loadLiveSessions]);
 
   const stopCamera = useCallback(() => {
     if (animationFrameRef.current) {
@@ -100,7 +175,10 @@ export default function AttendanceScannerModal({
   }, []);
 
   const handleSuccess = useCallback(
-    (student: StudentRosterRecord, activeSession: ActiveAttendanceSession) => {
+    (
+      student: StudentRosterRecord,
+      activeSession: ActiveAttendanceSession
+    ) => {
       setVerifiedStudent(student);
       setIsSuccess(true);
       setIsVerifying(false);
@@ -114,12 +192,13 @@ export default function AttendanceScannerModal({
   );
 
   const executeVerification = useCallback(
-    (payload: { token?: string; pin?: string; method: "QR" | "PIN" }) => {
+    async (payload: { token?: string; pin?: string; method: "QR" | "PIN" }) => {
       setIsVerifying(true);
       setErrorMessage(null);
 
-      setTimeout(() => {
-        const result = recordCheckIn({
+      try {
+        const result = await submitStudentCheckIn({
+          sessionKey: activeSessionKey || undefined,
           studentId,
           name: studentName,
           method: payload.method,
@@ -128,14 +207,17 @@ export default function AttendanceScannerModal({
         });
 
         if (result.success && result.student) {
-          handleSuccess(result.student, session);
+          handleSuccess(result.student, result.session || session);
         } else {
           setIsVerifying(false);
           setErrorMessage(result.error || "Attendance verification failed.");
         }
-      }, 300);
+      } catch {
+        setIsVerifying(false);
+        setErrorMessage("Attendance verification failed. Please try again.");
+      }
     },
-    [studentId, studentName, session, handleSuccess]
+    [activeSessionKey, handleSuccess, session, studentId, studentName]
   );
 
   // Self-contained camera frame scanning loop
@@ -160,7 +242,7 @@ export default function AttendanceScannerModal({
         });
 
         if (code && code.data) {
-          executeVerification({ token: code.data, method: "QR" });
+          void executeVerification({ token: code.data, method: "QR" });
           return;
         }
       }
@@ -187,7 +269,11 @@ export default function AttendanceScannerModal({
       }
 
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } },
+        video: {
+          facingMode: "environment",
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
       });
 
       streamRef.current = stream;
@@ -201,16 +287,27 @@ export default function AttendanceScannerModal({
       setCameraActive(false);
       setCameraError(
         (err as { name?: string }).name === "NotAllowedError"
-          ? "Camera permission was denied. Please allow camera access or use the 1-Click Sync tab."
-          : "No camera device detected. Use 1-Click Classroom Sync or PIN below."
+          ? isDemoMode
+            ? "Camera permission was denied. Please allow camera access or use the 1-Click Sync tab."
+            : "Camera permission was denied. Please allow camera access or enter the 6-Digit PIN."
+          : isDemoMode
+          ? "No camera device detected. Use 1-Click Classroom Sync or PIN below."
+          : "No camera device detected. Use the 6-Digit PIN tab to check in."
       );
     }
-  }, []);
+  }, [isDemoMode]);
+
+  const hasAvailableLiveSession = isDemoMode || liveSessions.length > 0;
 
   useEffect(() => {
-    if (isOpen && activeTab === "camera" && !isSuccess) {
+    if (
+      isOpen &&
+      effectiveTab === "camera" &&
+      !isSuccess &&
+      hasAvailableLiveSession
+    ) {
       queueMicrotask(() => {
-        startCamera();
+        void startCamera();
       });
     } else {
       queueMicrotask(() => {
@@ -221,8 +318,14 @@ export default function AttendanceScannerModal({
     return () => {
       stopCamera();
     };
-  }, [isOpen, activeTab, isSuccess, startCamera, stopCamera]);
-
+  }, [
+    isOpen,
+    effectiveTab,
+    isSuccess,
+    hasAvailableLiveSession,
+    startCamera,
+    stopCamera,
+  ]);
 
   const handlePinChange = (index: number, value: string) => {
     if (!/^[0-9]?$/.test(value)) return;
@@ -238,12 +341,15 @@ export default function AttendanceScannerModal({
     if (value && index === 5) {
       const fullPin = newDigits.join("");
       if (fullPin.length === 6) {
-        executeVerification({ pin: fullPin, method: "PIN" });
+        void executeVerification({ pin: fullPin, method: "PIN" });
       }
     }
   };
 
-  const handlePinKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handlePinKeyDown = (
+    index: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
     if (e.key === "Backspace" && !pinDigits[index] && index > 0) {
       pinInputRefs.current[index - 1]?.focus();
     }
@@ -257,12 +363,53 @@ export default function AttendanceScannerModal({
     onClose();
   };
 
+  const tabItems = useMemo(() => {
+    const base = [
+      {
+        id: "camera" as const,
+        label: "Camera",
+        icon: <Camera className="w-3.5 h-3.5" />,
+      },
+      {
+        id: "pin" as const,
+        label: "6-Digit PIN",
+        icon: <KeyRound className="w-3.5 h-3.5 text-brand" />,
+      },
+    ];
+    if (isDemoMode) {
+      return [
+        base[0],
+        {
+          id: "sync" as const,
+          label: "1-Click Sync",
+          icon: <Zap className="w-3.5 h-3.5 text-warning" />,
+        },
+        base[1],
+      ];
+    }
+    return base;
+  }, [isDemoMode]);
+
+  const sessionSelectOptions = useMemo(
+    () =>
+      liveSessions.map((s) => ({
+        value: s.dbSessionId || s.sessionId,
+        label: `${s.courseCode} • ${normalizeAttendanceSection(s.section)} (${s.room})`,
+      })),
+    [liveSessions]
+  );
+
+  const modalDescription =
+    !isDemoMode && liveSessions.length === 0
+      ? "Check in using your instructor's live QR code or 6-digit PIN"
+      : `${session.courseCode} · ${session.room} · Live Session`;
+
   return (
     <Modal
       open={isOpen}
       onClose={handleResetModal}
       title="Classroom Attendance"
-      description={`${session.courseCode} · ${session.room} · Live Session`}
+      description={modalDescription}
       size="md"
     >
       {/* Hidden processing canvas for QR decode */}
@@ -288,17 +435,21 @@ export default function AttendanceScannerModal({
             <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
               <span className="text-fg-muted font-medium shrink-0">Student</span>
               <span className="font-semibold text-fg text-right">
-                {verifiedStudent.name} (<span className="font-mono">{verifiedStudent.studentId}</span>)
+                {verifiedStudent.name} (
+                <span className="font-mono">{verifiedStudent.studentId}</span>)
               </span>
             </div>
             <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
               <span className="text-fg-muted font-medium shrink-0">Course</span>
               <span className="font-semibold text-fg text-right">
-                <span className="font-mono">{session.courseCode}</span> · {session.section}
+                <span className="font-mono">{session.courseCode}</span> ·{" "}
+                {normalizeAttendanceSection(session.section)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3 border-b border-line pb-2">
-              <span className="text-fg-muted font-medium shrink-0">Recorded At</span>
+              <span className="text-fg-muted font-medium shrink-0">
+                Recorded At
+              </span>
               <span className="font-semibold text-success tabular-nums text-right">
                 {verifiedStudent.checkInTime}
               </span>
@@ -307,31 +458,79 @@ export default function AttendanceScannerModal({
               <span className="text-fg-muted font-medium shrink-0">Method</span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-brand/10 text-brand font-semibold text-xs">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                {verifiedStudent.checkInMethod === "QR" ? "QR Scan" : "Classroom PIN"}
+                {verifiedStudent.checkInMethod === "QR"
+                  ? "QR Scan"
+                  : "Classroom PIN"}
               </span>
             </div>
           </div>
 
           <Button
             variant="primary"
-            className="w-full"
+            className="w-full min-h-[44px]"
             onClick={handleResetModal}
           >
             Done &amp; Return to Dashboard
           </Button>
         </div>
+      ) : !isDemoMode && isLoadingSessions && liveSessions.length === 0 ? (
+        <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
+          <RefreshCw className="w-6 h-6 text-brand animate-spin" />
+          <p className="text-xs text-fg-muted">
+            Checking for active classroom attendance sessions...
+          </p>
+        </div>
+      ) : !isDemoMode && liveSessions.length === 0 ? (
+        <EmptyState
+          icon={<CalendarClock className="w-5 h-5" />}
+          title="No live attendance sessions"
+          description="Your instructors haven't opened a live QR or PIN check-in session yet. Ask your instructor to start a session, then refresh."
+          action={
+            <Button
+              variant="secondary"
+              className="min-h-[44px]"
+              onClick={() => void loadLiveSessions()}
+              leftIcon={<RefreshCw className="w-4 h-4" />}
+            >
+              Refresh Live Sessions
+            </Button>
+          }
+        />
       ) : (
         <div className="space-y-4 pt-1">
+          {/* Concurrent Session Picker when >1 live session is open */}
+          {liveSessions.length > 1 && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="scanner-session-select"
+                className="block text-xs font-semibold text-fg-muted"
+              >
+                Active Classroom Session ({liveSessions.length} live)
+              </label>
+              <Select
+                id="scanner-session-select"
+                ariaLabel="Select live classroom session"
+                value={selectedSessionKey || session.dbSessionId || session.sessionId}
+                onChange={(val) => {
+                  setSelectedSessionKey(val);
+                  setErrorMessage(null);
+                }}
+                options={sessionSelectOptions}
+                size="lg"
+                variant="surface2"
+                className="w-full"
+              />
+            </div>
+          )}
+
           {/* Spring-Animated Tabs */}
-          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-canvas border border-line">
-            {(
-              [
-                { id: "camera" as const, label: "Camera", icon: <Camera className="w-3.5 h-3.5" /> },
-                { id: "sync" as const, label: "1-Click Sync", icon: <Zap className="w-3.5 h-3.5 text-warning" /> },
-                { id: "pin" as const, label: "6-Digit PIN", icon: <KeyRound className="w-3.5 h-3.5 text-brand" /> },
-              ] as const
-            ).map((tab) => {
-              const isActive = activeTab === tab.id;
+          <div
+            className={`grid gap-1.5 p-1 rounded-xl bg-canvas border border-line ${
+              tabItems.length === 3 ? "grid-cols-3" : "grid-cols-2"
+            }`}
+          >
+            {tabItems.map((tab) => {
+              const isActive = effectiveTab === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -340,14 +539,21 @@ export default function AttendanceScannerModal({
                     setActiveTab(tab.id);
                     setErrorMessage(null);
                   }}
-                  className={`relative h-8 px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
-                    isActive ? "text-fg font-semibold" : "text-fg-muted hover:text-fg"
+                  className={`relative min-h-[44px] px-3 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand z-10 ${
+                    isActive
+                      ? "text-fg font-semibold"
+                      : "text-fg-muted hover:text-fg"
                   }`}
                 >
                   {isActive && (
                     <motion.div
                       layoutId="attendance-scanner-tab"
-                      transition={{ type: "spring", stiffness: 460, damping: 30, mass: 0.7 }}
+                      transition={{
+                        type: "spring",
+                        stiffness: 460,
+                        damping: 30,
+                        mass: 0.7,
+                      }}
                       className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
                     />
                   )}
@@ -358,7 +564,11 @@ export default function AttendanceScannerModal({
             })}
           </div>
 
-          <Collapse open={Boolean(errorMessage)} suppressStackMargin spacingClassName="pt-3">
+          <Collapse
+            open={Boolean(errorMessage)}
+            suppressStackMargin
+            spacingClassName="pt-3"
+          >
             <div
               role="alert"
               className="flex items-center gap-2 p-3 rounded-xl bg-danger-light border border-danger/20 text-danger text-xs"
@@ -368,7 +578,7 @@ export default function AttendanceScannerModal({
             </div>
           </Collapse>
 
-          {activeTab === "camera" && (
+          {effectiveTab === "camera" && (
             <div className="space-y-3">
               <div className="relative w-full aspect-4/3 rounded-2xl bg-black overflow-hidden flex flex-col items-center justify-center border border-line">
                 {cameraActive ? (
@@ -398,34 +608,44 @@ export default function AttendanceScannerModal({
                       <CameraOff className="w-6 h-6" />
                     </div>
                     <p className="text-xs text-fg-muted max-w-xs">
-                      {cameraError || "Point camera at classroom screen or use 1-Click Sync."}
+                      {cameraError ||
+                        (isDemoMode
+                          ? "Point camera at classroom screen or use 1-Click Sync."
+                          : "Point camera at the classroom QR or enter the 6-Digit PIN.")}
                     </p>
-                    <Button variant="secondary" size="sm" onClick={startCamera}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="min-h-[44px]"
+                      onClick={startCamera}
+                    >
                       Retry Camera
                     </Button>
                   </div>
                 )}
               </div>
 
-              <div className="flex items-center justify-between text-xs text-fg-muted px-1">
-                <span>Testing without webcam?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    executeVerification({
-                      token: session.currentToken,
-                      method: "QR",
-                    });
-                  }}
-                  className="text-brand hover:underline font-semibold cursor-pointer"
-                >
-                  Simulate QR Scan →
-                </button>
-              </div>
+              {isDemoMode && (
+                <div className="flex items-center justify-between text-xs text-fg-muted px-1">
+                  <span>Testing without webcam?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void executeVerification({
+                        token: session.currentToken,
+                        method: "QR",
+                      });
+                    }}
+                    className="text-brand hover:underline font-semibold cursor-pointer min-h-[44px] px-2"
+                  >
+                    Simulate QR Scan →
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
-          {activeTab === "sync" && (
+          {isDemoMode && effectiveTab === "sync" && (
             <div className="p-4 rounded-2xl bg-canvas border border-line space-y-4">
               <div className="flex items-start gap-3">
                 <div className="w-9 h-9 rounded-xl bg-warning-light text-warning flex items-center justify-center shrink-0">
@@ -456,10 +676,10 @@ export default function AttendanceScannerModal({
 
               <Button
                 variant="primary"
-                className="w-full"
+                className="w-full min-h-[44px]"
                 disabled={isVerifying}
                 onClick={() => {
-                  executeVerification({
+                  void executeVerification({
                     token: session.currentToken,
                     method: "QR",
                   });
@@ -480,14 +700,15 @@ export default function AttendanceScannerModal({
             </div>
           )}
 
-          {activeTab === "pin" && (
+          {effectiveTab === "pin" && (
             <div className="p-4 rounded-2xl bg-canvas border border-line space-y-4 text-center">
               <div className="space-y-1">
                 <h4 className="font-semibold text-sm text-fg">
                   Enter 6-Digit Classroom PIN
                 </h4>
                 <p className="text-xs text-fg-muted">
-                  Enter the code displayed beneath the QR on the teacher&apos;s screen.
+                  Enter the code displayed beneath the QR on the teacher&apos;s
+                  screen.
                 </p>
               </div>
 
@@ -511,19 +732,25 @@ export default function AttendanceScannerModal({
                 ))}
               </div>
 
-              <div className="flex items-center justify-between text-xs text-fg-muted px-2 pt-1">
-                <span>Teacher PIN preview:</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPinDigits(session.currentPin.split(""));
-                    executeVerification({ pin: session.currentPin, method: "PIN" });
-                  }}
-                  className="text-brand font-semibold hover:underline cursor-pointer"
-                >
-                  Auto-fill (<span className="font-mono">{session.currentPin}</span>)
-                </button>
-              </div>
+              {isDemoMode && (
+                <div className="flex items-center justify-between text-xs text-fg-muted px-2 pt-1">
+                  <span>Teacher PIN preview:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinDigits(session.currentPin.split(""));
+                      void executeVerification({
+                        pin: session.currentPin,
+                        method: "PIN",
+                      });
+                    }}
+                    className="text-brand font-semibold hover:underline cursor-pointer min-h-[44px] px-2"
+                  >
+                    Auto-fill (
+                    <span className="font-mono">{session.currentPin}</span>)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

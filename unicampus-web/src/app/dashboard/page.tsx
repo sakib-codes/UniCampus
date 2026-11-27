@@ -28,7 +28,16 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Modal } from "@/components/ui/Modal";
 import { MotionItem, MotionSection, MotionStagger } from "@/components/ui/MotionSection";
 import { Stat } from "@/components/ui/Stat";
-import { getRoster, subscribeToAttendance, StudentRosterRecord } from "@/lib/attendanceService";
+import {
+  fetchStudentAttendanceSummary,
+  getActiveSession,
+  getRoster,
+  hydrateAttendanceFromSupabase,
+  subscribeToAttendance,
+  type ActiveAttendanceSession,
+  type StudentAttendanceSummary,
+  StudentRosterRecord,
+} from "@/lib/attendanceService";
 import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { adminService } from "@/lib/services/adminService";
@@ -86,6 +95,8 @@ export default function DashboardPage() {
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isIdCardModalOpen, setIsIdCardModalOpen] = useState(false);
   const [attendanceRecord, setAttendanceRecord] = useState<StudentRosterRecord | null>(null);
+  const [checkedInSession, setCheckedInSession] = useState<ActiveAttendanceSession | null>(null);
+  const [attendanceSummary, setAttendanceSummary] = useState<StudentAttendanceSummary | null>(null);
   const [liveGrades, setLiveGrades] = useState<SyncStudentGradeRow[]>([]);
   const [dataRevision, setDataRevision] = useState(0);
 
@@ -131,6 +142,21 @@ export default function DashboardPage() {
     };
   }, [isDemoMode, student.studentId, dataRevision]);
 
+  useEffect(() => {
+    if (isDemoMode || !supabaseSyncBridge.isLive()) return;
+    if (!student.id && !student.studentId && !currentUser?.id) return;
+    let cancelled = false;
+    void fetchStudentAttendanceSummary({
+      studentProfileId: student.id || currentUser?.id,
+      studentId: student.studentId,
+    }).then((summary) => {
+      if (!cancelled) setAttendanceSummary(summary);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, dataRevision, isDemoMode, student.id, student.studentId]);
+
   const liveKpis = useMemo(() => {
     void dataRevision;
     if (isDemoMode) {
@@ -158,15 +184,24 @@ export default function DashboardPage() {
     const deptSubjects = adminService.getSubjects(student.departmentId || undefined);
     const activeCourses = deptSubjects.length;
 
+    const attendanceDisplay =
+      attendanceSummary &&
+      attendanceSummary.totalClasses > 0 &&
+      attendanceSummary.overallPct !== null
+        ? Number.isInteger(attendanceSummary.overallPct)
+          ? `${attendanceSummary.overallPct}%`
+          : `${attendanceSummary.overallPct.toFixed(1)}%`
+        : "—";
+
     return {
       cgpa,
-      attendance: attendanceRecord ? "100%" : "—",
+      attendance: attendanceDisplay,
       creditsCompleted: completedCredits,
       totalCredits,
       activeCourses,
     };
   }, [
-    attendanceRecord,
+    attendanceSummary,
     dataRevision,
     isDemoMode,
     liveGrades,
@@ -254,38 +289,80 @@ export default function DashboardPage() {
 
   // Check shared real-time attendance roster on mount & subscribe to updates
   useEffect(() => {
+    const matchesStudent = (s: StudentRosterRecord) =>
+      (student.id && s.id === student.id) ||
+      (student.studentId && s.studentId === student.studentId) ||
+      (student.name && s.name.toLowerCase() === student.name.toLowerCase());
+
     const syncAttendanceStatus = () => {
       const roster = getRoster();
       const match = roster.find(
-        (s) =>
-          (s.studentId === student.studentId ||
-            (student.name && s.name.toLowerCase() === student.name.toLowerCase())) &&
-          s.status === "present"
+        (s) => matchesStudent(s) && (s.status === "present" || s.status === "late")
       );
       if (match) {
         setAttendanceRecord(match);
+        setCheckedInSession((prev) => prev || getActiveSession());
       }
     };
 
     syncAttendanceStatus();
 
+    if (!isDemoMode && supabaseSyncBridge.isLive()) {
+      void supabaseSyncBridge.fetchLiveAttendanceSessions().then((liveSessions) => {
+        for (const entry of liveSessions) {
+          const roster = (entry.roster as StudentRosterRecord[]) || [];
+          const match = roster.find(
+            (s) => matchesStudent(s) && (s.status === "present" || s.status === "late")
+          );
+          if (match) {
+            setAttendanceRecord(match);
+            setCheckedInSession({
+              ...entry.session,
+              dbSessionId: entry.dbSessionId,
+            } as ActiveAttendanceSession);
+            break;
+          }
+        }
+      });
+    } else if (supabaseSyncBridge.isLive()) {
+      void hydrateAttendanceFromSupabase().then((res) => {
+        if (!res) return;
+        const match = res.roster.find(
+          (s) => matchesStudent(s) && (s.status === "present" || s.status === "late")
+        );
+        if (match) {
+          setAttendanceRecord(match);
+          setCheckedInSession(res.session);
+        }
+      });
+    }
+
     const unsubscribe = subscribeToAttendance((event) => {
       if (event.type === "STUDENT_CHECKED_IN" && event.student) {
-        if (
-          event.student.studentId === student.studentId ||
-          (student.name && event.student.name.toLowerCase() === student.name.toLowerCase())
-        ) {
+        if (matchesStudent(event.student)) {
           setAttendanceRecord(event.student);
+          if (event.session) setCheckedInSession(event.session);
+          setDataRevision((v) => v + 1);
         }
       } else if (event.type === "STATUS_CHANGED") {
         syncAttendanceStatus();
+        setDataRevision((v) => v + 1);
       }
     });
 
     return () => {
       unsubscribe();
     };
-  }, [student.studentId, student.name]);
+  }, [isDemoMode, student.id, student.studentId, student.name]);
+
+  const checkedInCourseCode =
+    checkedInSession?.courseCode ||
+    ongoingClass?.courseCode ||
+    (isDemoMode ? "CSE-3101" : "Class Session");
+  const checkedInRoom =
+    checkedInSession?.room ||
+    ongoingClass?.room ||
+    (isDemoMode ? "Room 402" : "Classroom");
 
   const openDirectMessage = (peerName: string) => {
     window.dispatchEvent(
@@ -351,7 +428,7 @@ export default function DashboardPage() {
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-success-light border border-success/20 text-xs font-medium text-success">
                   <span className="w-2 h-2 rounded-full bg-success" />
                   <span>
-                    Attendance recorded: <span className="font-mono">{ongoingClass?.courseCode || "Session"}</span> · <span className="tabular-nums">{attendanceRecord.checkInTime}</span> ({attendanceRecord.checkInMethod === "QR" ? "QR Scan" : "PIN"})
+                    Attendance recorded: <span className="font-mono">{checkedInCourseCode}</span> · <span className="tabular-nums">{attendanceRecord.checkInTime}</span> ({attendanceRecord.checkInMethod === "QR" ? "QR Scan" : "PIN"})
                   </span>
                 </div>
               )}
@@ -373,7 +450,7 @@ export default function DashboardPage() {
               <p className="text-sm text-fg-muted leading-relaxed">
                 Your attendance for{" "}
                 <span className="text-success font-semibold">
-                  <span className="font-mono">{ongoingClass?.courseCode || "CSE-3101"}</span> ({ongoingClass?.room || "Room 402"})
+                  <span className="font-mono">{checkedInCourseCode}</span> ({checkedInRoom})
                 </span>{" "}
                 is recorded • Next:{" "}
                 <span className="text-fg font-medium">
@@ -797,8 +874,10 @@ export default function DashboardPage() {
       <AttendanceScannerModal
         isOpen={isAttendanceModalOpen}
         onClose={() => setIsAttendanceModalOpen(false)}
-        onSuccess={(student) => {
-          setAttendanceRecord(student);
+        onSuccess={(checkedStudent, checkedSession) => {
+          setAttendanceRecord(checkedStudent);
+          setCheckedInSession(checkedSession);
+          setDataRevision((v) => v + 1);
         }}
       />
 

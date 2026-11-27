@@ -6,8 +6,15 @@ import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { resolveProgramTerminology } from "@/lib/programTerminology";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { studentPaymentService } from "@/lib/services/studentPaymentService";
+import {
+  studentPaymentService,
+  type StudentInvoiceQueryContext,
+} from "@/lib/services/studentPaymentService";
 import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
+import {
+  advisingService,
+  calculateSubmissionCredits,
+} from "@/lib/services/advisingService";
 import { PaymentTransaction, Profile, SemesterInvoice } from "@/types/admin";
 import { Tabs, TabPanel, TabOption } from "@/components/ui/Tabs";
 import { Collapse } from "@/components/ui/Collapse";
@@ -118,8 +125,18 @@ export default function PaymentsPage() {
   const [activeReceiptInvoice, setActiveReceiptInvoice] =
     useState<SemesterInvoice | null>(null);
 
-  const loadPaymentData = useCallback(() => {
-    const queryStudent = {
+  const enrolledCredits = useMemo(() => {
+    void profileTick;
+    if (!student.studentId) return null;
+    const submission = advisingService.getStudentSubmission(student.studentId);
+    if (!submission || submission.status !== "approved" || submission.items.length === 0) {
+      return null;
+    }
+    return calculateSubmissionCredits(submission.items);
+  }, [profileTick, student.studentId]);
+
+  const queryStudent = useMemo<StudentInvoiceQueryContext>(
+    () => ({
       id: student.id,
       studentId: student.studentId,
       name: student.name,
@@ -138,46 +155,65 @@ export default function PaymentsPage() {
         activeDepartment?.base_term_fee ??
         activeProgram?.base_term_fee ??
         null,
-    };
+      enrolledCredits,
+    }),
+    [
+      activeDepartment?.base_term_fee,
+      activeDepartment?.monthly_tuition_fee,
+      activeDepartment?.per_credit_rate,
+      activeProgram?.base_term_fee,
+      activeProgram?.default_tuition_amount,
+      activeProgram?.per_credit_rate,
+      enrolledCredits,
+      student.billingModel,
+      student.departmentName,
+      student.id,
+      student.name,
+      student.semester,
+      student.studentId,
+    ]
+  );
+
+  const loadPaymentData = useCallback(() => {
     const invs = studentPaymentService.getInvoices(queryStudent);
     const txns = studentPaymentService.getStudentTransactions(queryStudent);
     setInvoices(invs);
     setTransactions(txns);
-  }, [
-    activeDepartment?.base_term_fee,
-    activeDepartment?.monthly_tuition_fee,
-    activeDepartment?.per_credit_rate,
-    activeProgram?.base_term_fee,
-    activeProgram?.default_tuition_amount,
-    activeProgram?.per_credit_rate,
-    student.billingModel,
-    student.departmentName,
-    student.id,
-    student.name,
-    student.semester,
-    student.studentId,
-  ]);
+  }, [queryStudent]);
 
   useEffect(() => {
-    void adminService.hydrateFromSupabase();
-    queueMicrotask(() => {
-      loadPaymentData();
-
-      // Check callback parameters from SSLCommerz or bKash
-      if (typeof window !== "undefined") {
-        const params = new URLSearchParams(window.location.search);
-        const status = params.get("status");
-        const tranId = params.get("tran_id");
-        if (status === "VALID") {
+    let isReturningValid = false;
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const status = params.get("status");
+      const tranId = params.get("tran_id");
+      if (status === "VALID") {
+        isReturningValid = true;
+        queueMicrotask(() => {
           setToastMessage(
             `Payment completed successfully! Transaction ID: ${tranId || "Verified"}`
           );
           setTimeout(() => setToastMessage(null), 4000);
-        } else if (status === "FAILED" || status === "CANCELLED") {
+        });
+      } else if (status === "FAILED" || status === "CANCELLED") {
+        queueMicrotask(() => {
           setToastMessage("Payment transaction was cancelled or declined.");
           setTimeout(() => setToastMessage(null), 4000);
-        }
+        });
       }
+    }
+
+    void Promise.all([
+      adminService.hydrateFromSupabase(isReturningValid),
+      advisingService.hydrateFromSupabase(isReturningValid),
+    ]).then(() =>
+      studentPaymentService.hydrateFromSupabase(queryStudent, isReturningValid)
+    ).then(() => {
+      loadPaymentData();
+    });
+
+    queueMicrotask(() => {
+      loadPaymentData();
     });
 
     const handleFinanceUpdated = () => {
@@ -187,18 +223,20 @@ export default function PaymentsPage() {
       setProfileTick((t) => t + 1);
     };
     window.addEventListener("unicampus:finance-updated", handleFinanceUpdated);
+    window.addEventListener("unicampus:advising-updated", handleProfilesUpdated);
     window.addEventListener("unicampus:profiles-updated", handleProfilesUpdated);
     window.addEventListener("unicampus:departments-updated", handleProfilesUpdated);
     window.addEventListener(PROGRAMS_UPDATED_EVENT, handleProfilesUpdated);
     window.addEventListener("storage", handleProfilesUpdated);
     return () => {
       window.removeEventListener("unicampus:finance-updated", handleFinanceUpdated);
+      window.removeEventListener("unicampus:advising-updated", handleProfilesUpdated);
       window.removeEventListener("unicampus:profiles-updated", handleProfilesUpdated);
       window.removeEventListener("unicampus:departments-updated", handleProfilesUpdated);
       window.removeEventListener(PROGRAMS_UPDATED_EVENT, handleProfilesUpdated);
       window.removeEventListener("storage", handleProfilesUpdated);
     };
-  }, [loadPaymentData]);
+  }, [loadPaymentData, queryStudent]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -251,8 +289,10 @@ export default function PaymentsPage() {
       // Find matching transaction
       const match = transactions.find(
         (t) =>
-          t.semester_name === invoice.semester_name ||
-          t.receipt_number === invoice.invoice_no
+          (t.invoice_id && t.invoice_id === invoice.id) ||
+          t.receipt_number === invoice.invoice_no ||
+          (invoice.receipt_number && t.receipt_number === invoice.receipt_number) ||
+          t.semester_name === invoice.semester_name
       );
       if (match) {
         setActiveReceiptTransaction(match);
@@ -287,7 +327,10 @@ export default function PaymentsPage() {
   const handleViewTransactionReceipt = useCallback(
     (transaction: PaymentTransaction) => {
       const matchInv = invoices.find(
-        (inv) => inv.semester_name === transaction.semester_name
+        (inv) =>
+          (transaction.invoice_id && inv.id === transaction.invoice_id) ||
+          inv.invoice_no === transaction.receipt_number ||
+          inv.semester_name === transaction.semester_name
       );
       setActiveReceiptTransaction(transaction);
       setActiveReceiptInvoice(matchInv || null);

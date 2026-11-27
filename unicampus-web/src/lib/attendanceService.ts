@@ -1,13 +1,16 @@
 /**
  * UniCampus Real-Time Attendance Engine
- * 
- * Synchronizes classroom attendance sessions between Teacher side (/teacher/attendance)
- * and Student side (/dashboard) using BroadcastChannel & persistent localStorage.
- * 
+ *
+ * Synchronizes concurrent per-course/section classroom attendance sessions between
+ * Teacher side (/teacher/attendance) and Student side (/dashboard & scanner) using
+ * Supabase Realtime + PostgreSQL RPC (`submit_attendance_checkin`) + BroadcastChannel
+ * & keyed localStorage fallback for Demo Mode.
+ *
  * Supports:
+ * - Concurrent per-course/section/date sessions (`${courseCode}::${section}::${YYYY-MM-DD}`).
  * - 15-second rotating cryptographic tokens with anti-proxy grace window.
- * - Live student roster updates across multiple browser tabs and windows.
  * - Dual verification via Live QR Camera scanning or 6-digit classroom PIN.
+ * - Real historical attendance aggregation & <75% alert surveillance.
  */
 
 import {
@@ -17,8 +20,23 @@ import {
   CANONICAL_STUDENT,
 } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
+import { advisingService } from "@/lib/services/advisingService";
 import { getSupabaseClient } from "@/lib/supabase/client";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import {
+  buildAttendanceSessionKey,
+  extractShortSectionCode,
+  getTodayAttendanceDateKey,
+  normalizeAttendanceSection,
+  supabaseSyncBridge,
+  type SyncAttendanceRecordRow,
+} from "@/lib/supabase/syncBridge";
+
+export {
+  buildAttendanceSessionKey,
+  extractShortSectionCode,
+  getTodayAttendanceDateKey,
+  normalizeAttendanceSection,
+};
 
 export type AttendanceStatus = "present" | "late" | "absent" | "unscanned";
 export type CheckInMethod = "QR" | "PIN" | "MANUAL" | "--";
@@ -37,7 +55,10 @@ export interface StudentRosterRecord {
 }
 
 export interface ActiveAttendanceSession {
+  dbSessionId?: string;
   sessionId: string;
+  departmentId?: string | null;
+  instructorId?: string | null;
   courseCode: string;
   courseName: string;
   section: string;
@@ -63,15 +84,16 @@ export interface CheckInPayload {
   token?: string;
   pin?: string;
   sessionId?: string;
+  sessionKey?: string;
 }
 
 export interface AttendanceEvent {
-  type: 
-    | "SESSION_INIT" 
-    | "SESSION_UPDATE" 
-    | "TOKEN_ROTATED" 
-    | "STUDENT_CHECKED_IN" 
-    | "STATUS_CHANGED" 
+  type:
+    | "SESSION_INIT"
+    | "SESSION_UPDATE"
+    | "TOKEN_ROTATED"
+    | "STUDENT_CHECKED_IN"
+    | "STATUS_CHANGED"
     | "SESSION_ENDED";
   session?: ActiveAttendanceSession;
   student?: StudentRosterRecord;
@@ -79,8 +101,14 @@ export interface AttendanceEvent {
   timestamp: number;
 }
 
-const STORAGE_SESSION_KEY = "unicampus_active_attendance_session_v2";
-const STORAGE_ROSTER_KEY = "unicampus_attendance_roster_v2";
+interface StoredAttendanceEntry {
+  session: ActiveAttendanceSession;
+  roster: StudentRosterRecord[];
+  updatedAt: number;
+}
+
+const STORAGE_SESSIONS_MAP_KEY = "unicampus_attendance_sessions_map_v3";
+const STORAGE_ACTIVE_KEY = "unicampus_active_attendance_key_v3";
 const CHANNEL_NAME = "unicampus_attendance_channel_v1";
 
 export const DEFAULT_INITIAL_ROSTER: StudentRosterRecord[] = [
@@ -94,7 +122,7 @@ export const DEFAULT_INITIAL_ROSTER: StudentRosterRecord[] = [
     rankBadge: "Section A",
     checkInTime: "--:--:--",
     checkInMethod: "--",
-    status: "unscanned", // Starts unscanned until student scans from dashboard
+    status: "unscanned",
   },
   {
     id: "stud-2",
@@ -161,10 +189,19 @@ export const DEFAULT_INITIAL_ROSTER: StudentRosterRecord[] = [
 /**
  * Generate a cryptographically structured attendance token
  */
-export function generateToken(courseCode: string, section: string, rotationCount: number): string {
+export function generateToken(
+  courseCode: string,
+  section: string,
+  rotationCount: number
+): string {
   const nonce = Math.random().toString(36).substring(2, 8).toUpperCase();
   const timeBlock = Math.floor(Date.now() / 15000);
-  return `UNICAMPUS:${courseCode}:${section}:R${rotationCount}:${timeBlock}:${nonce}`;
+  const shortSec = extractShortSectionCode(section);
+  return `UNICAMPUS:${courseCode}:${shortSec}:R${rotationCount}:${timeBlock}:${nonce}`;
+}
+
+export function generateSessionPin(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
 }
 
 /**
@@ -172,12 +209,17 @@ export function generateToken(courseCode: string, section: string, rotationCount
  */
 export function createDefaultSession(): ActiveAttendanceSession {
   const course = CANONICAL_COURSES["CSE-3101"];
+  const section = `Section A (${ACTIVE_TERM})`;
+  const dbSessionId = buildAttendanceSessionKey(course.code, section);
   const initialToken = generateToken(course.code, "A", 1);
   return {
+    dbSessionId,
     sessionId: "SES-CSE3101-A-LIVE",
+    departmentId: null,
+    instructorId: null,
     courseCode: course.code,
     courseName: course.title,
-    section: `Section A (${ACTIVE_TERM})`,
+    section,
     room: "Room 402",
     instructor: CANONICAL_FACULTY.name,
     topic: "Lecture 09: Shortest Paths & Dijkstra's Algorithm",
@@ -192,6 +234,105 @@ export function createDefaultSession(): ActiveAttendanceSession {
     isLive: true,
     totalEnrolled: 45,
   };
+}
+
+/**
+ * Create a clean session object for a specific course + section
+ */
+export function createCourseSession(params: {
+  courseCode: string;
+  courseName: string;
+  section: string;
+  room?: string;
+  instructor: string;
+  instructorId?: string | null;
+  departmentId?: string | null;
+  topic?: string;
+  dateStr?: string;
+  totalEnrolled?: number;
+  pin?: string;
+}): ActiveAttendanceSession {
+  const cleanCode = params.courseCode.trim().toUpperCase();
+  const normalizedSec = normalizeAttendanceSection(params.section);
+  const shortSec = extractShortSectionCode(normalizedSec);
+  const dbSessionId = buildAttendanceSessionKey(cleanCode, normalizedSec);
+  const initialToken = generateToken(cleanCode, shortSec, 1);
+  const dateCompact = getTodayAttendanceDateKey().replace(/-/g, "");
+  return {
+    dbSessionId,
+    sessionId: `SES-${cleanCode.replace(/[^A-Z0-9]/g, "")}-${shortSec}-${dateCompact}`,
+    departmentId: params.departmentId ?? null,
+    instructorId: params.instructorId ?? null,
+    courseCode: cleanCode,
+    courseName: params.courseName,
+    section: normalizedSec,
+    room: params.room || "Room 402",
+    instructor: params.instructor,
+    topic: params.topic || `${cleanCode}: ${params.courseName}`,
+    dateStr:
+      params.dateStr ||
+      `Today, ${new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      })}`,
+    currentToken: initialToken,
+    currentPin: params.pin || generateSessionPin(),
+    validTokens: [initialToken],
+    rotationCount: 1,
+    expiresAt: Date.now() + 15000,
+    totalSeconds: 15,
+    isRotating: true,
+    isLive: true,
+    totalEnrolled: params.totalEnrolled ?? 0,
+  };
+}
+
+function readSessionsMap(): Record<string, StoredAttendanceEntry> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(STORAGE_SESSIONS_MAP_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, StoredAttendanceEntry>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSessionsMap(map: Record<string, StoredAttendanceEntry>): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(STORAGE_SESSIONS_MAP_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function getActiveSessionKey(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(STORAGE_ACTIVE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveSessionKey(sessionKey: string): void {
+  if (typeof window === "undefined" || !sessionKey) return;
+  try {
+    localStorage.setItem(STORAGE_ACTIVE_KEY, sessionKey);
+  } catch {
+    // ignore
+  }
+}
+
+export function hasStoredSession(sessionKey: string): boolean {
+  if (typeof window === "undefined" || !sessionKey) return false;
+  const map = readSessionsMap();
+  return Boolean(map[sessionKey]?.session);
 }
 
 let broadcastChannel: BroadcastChannel | null = null;
@@ -219,48 +360,116 @@ export function broadcastAttendanceEvent(event: AttendanceEvent) {
       // Fallback
     }
   }
-  // Also dispatch window custom event for same-tab subscribers
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("unicampus:attendance", { detail: event }));
   }
 }
 
+function resolveEntryKey(
+  map: Record<string, StoredAttendanceEntry>,
+  sessionKey?: string
+): string | null {
+  if (sessionKey && map[sessionKey]) return sessionKey;
+  const activeKey = getActiveSessionKey();
+  if (!sessionKey && activeKey && map[activeKey]) return activeKey;
+  if (!sessionKey) {
+    const entries = Object.entries(map).sort(
+      (a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0)
+    );
+    if (entries.length > 0) return entries[0][0];
+  }
+  return sessionKey || activeKey || null;
+}
+
 /**
- * Get active session from storage or create fresh
+ * Get active session from keyed storage or create fresh default
  */
-export function getActiveSession(): ActiveAttendanceSession {
+export function getActiveSession(sessionKey?: string): ActiveAttendanceSession {
   if (typeof window === "undefined") return createDefaultSession();
-  try {
-    const raw = localStorage.getItem(STORAGE_SESSION_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.sessionId) return parsed;
-    }
-  } catch {
-    // fallback
+  const map = readSessionsMap();
+  const targetKey = resolveEntryKey(map, sessionKey);
+  if (targetKey && map[targetKey]?.session) {
+    return map[targetKey].session;
   }
+
   const fresh = createDefaultSession();
-  saveActiveSession(fresh);
-  return fresh;
+  const freshKey = sessionKey || fresh.dbSessionId || buildAttendanceSessionKey(fresh.courseCode, fresh.section);
+  const seeded: ActiveAttendanceSession = { ...fresh, dbSessionId: freshKey };
+  const initialRoster = supabaseSyncBridge.isLive() ? [] : DEFAULT_INITIAL_ROSTER;
+  map[freshKey] = {
+    session: seeded,
+    roster: initialRoster,
+    updatedAt: Date.now(),
+  };
+  writeSessionsMap(map);
+  setActiveSessionKey(freshKey);
+  return seeded;
 }
 
 /**
- * Save active session
+ * Get all locally cached live attendance sessions
  */
-export function saveActiveSession(session: ActiveAttendanceSession) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
-  } catch {
-    // ignore quota errors
-  }
-  if (supabaseSyncBridge.isLive()) {
-    void supabaseSyncBridge.upsertActiveAttendanceSession(session, getRoster());
-  }
+export function getLiveSessionsLocal(): ActiveAttendanceSession[] {
+  if (typeof window === "undefined") return [];
+  const map = readSessionsMap();
+  return Object.values(map)
+    .filter((entry) => entry.session?.isLive)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .map((entry) => entry.session);
 }
 
-function buildLiveRosterFromProfiles(): StudentRosterRecord[] {
-  const profiles = adminService
+/**
+ * Save active session into keyed map (and Supabase in Live Mode)
+ */
+export async function saveActiveSession(
+  session: ActiveAttendanceSession,
+  rosterOverride?: StudentRosterRecord[],
+  options?: { skipRemoteSync?: boolean }
+): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const sessionKey =
+    session.dbSessionId?.trim() ||
+    buildAttendanceSessionKey(session.courseCode, session.section);
+  const normalizedSession: ActiveAttendanceSession = {
+    ...session,
+    dbSessionId: sessionKey,
+  };
+
+  const map = readSessionsMap();
+  const existingRoster = map[sessionKey]?.roster;
+  const resolvedRoster =
+    rosterOverride ??
+    (Array.isArray(existingRoster) && existingRoster.length > 0
+      ? existingRoster
+      : supabaseSyncBridge.isLive()
+      ? []
+      : DEFAULT_INITIAL_ROSTER);
+
+  map[sessionKey] = {
+    session: normalizedSession,
+    roster: resolvedRoster,
+    updatedAt: Date.now(),
+  };
+  writeSessionsMap(map);
+  setActiveSessionKey(sessionKey);
+
+  if (supabaseSyncBridge.isLive() && !options?.skipRemoteSync) {
+    return await supabaseSyncBridge.upsertActiveAttendanceSession(
+      normalizedSession,
+      resolvedRoster
+    );
+  }
+  return true;
+}
+
+/**
+ * Build live student roster scoped to department (and enrolled advising submissions if present)
+ */
+export function buildLiveRosterFromProfiles(
+  departmentId?: string | null,
+  courseCode?: string | null
+): StudentRosterRecord[] {
+  const approvedStudents = adminService
     .getProfiles()
     .filter(
       (p) =>
@@ -269,7 +478,36 @@ function buildLiveRosterFromProfiles(): StudentRosterRecord[] {
         p.account_status !== "rejected" &&
         p.account_status !== "suspended"
     );
-  return profiles.map((p, idx) => {
+
+  const deptScoped = departmentId
+    ? approvedStudents.filter((p) => p.department_id === departmentId)
+    : approvedStudents;
+
+  let targetStudents = deptScoped.length > 0 || departmentId ? deptScoped : approvedStudents;
+
+  if (courseCode) {
+    const cleanCode = courseCode.trim().toUpperCase();
+    const approvedSubmissions = advisingService
+      .getSubmissions()
+      .filter(
+        (sub) =>
+          sub.status === "approved" &&
+          sub.items.some((item) => item.courseCode.trim().toUpperCase() === cleanCode)
+      );
+    if (approvedSubmissions.length > 0) {
+      const enrolledIds = new Set(
+        approvedSubmissions.map((sub) => sub.studentId.trim().toLowerCase())
+      );
+      const enrolledMatches = targetStudents.filter(
+        (p) => p.student_id && enrolledIds.has(p.student_id.trim().toLowerCase())
+      );
+      if (enrolledMatches.length > 0) {
+        targetStudents = enrolledMatches;
+      }
+    }
+  }
+
+  return targetStudents.map((p, idx) => {
     const initials =
       p.full_name
         .split(/\s+/)
@@ -277,6 +515,9 @@ function buildLiveRosterFromProfiles(): StudentRosterRecord[] {
         .slice(0, 2)
         .join("")
         .toUpperCase() || "ST";
+    const sectionLabel = p.section_name
+      ? normalizeAttendanceSection(p.section_name)
+      : "Section A";
     return {
       id: p.id,
       name: p.full_name,
@@ -284,7 +525,7 @@ function buildLiveRosterFromProfiles(): StudentRosterRecord[] {
       avatarText: initials,
       avatarBg: idx % 2 === 0 ? "bg-brand/20" : "bg-surface-2",
       avatarTextCol: idx % 2 === 0 ? "text-brand" : "text-fg",
-      rankBadge: p.semester_name ? `Section A • ${p.semester_name}` : "Section A",
+      rankBadge: p.semester_name ? `${sectionLabel} • ${p.semester_name}` : sectionLabel,
       checkInTime: "--:--:--",
       checkInMethod: "--",
       status: "unscanned",
@@ -293,84 +534,179 @@ function buildLiveRosterFromProfiles(): StudentRosterRecord[] {
 }
 
 /**
- * Get roster from storage or initialize with live Supabase students (or demo default)
+ * Get roster from keyed storage or initialize with live Supabase students (or demo default)
  */
-export function getRoster(): StudentRosterRecord[] {
+export function getRoster(
+  sessionKey?: string,
+  departmentId?: string | null,
+  courseCode?: string | null
+): StudentRosterRecord[] {
   const isLive = supabaseSyncBridge.isLive();
   if (typeof window === "undefined") {
     return isLive ? [] : DEFAULT_INITIAL_ROSTER;
   }
-  try {
-    const raw = localStorage.getItem(STORAGE_ROSTER_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as StudentRosterRecord[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        // In live mode, discard legacy demo roster if it contains canonical demo ID 211-15-4424 and no live profile matches
-        const hasDemoLeak =
-          isLive &&
-          parsed.some((r) => r.studentId === CANONICAL_STUDENT.studentId) &&
-          !adminService.getProfiles().some((p) => p.student_id === CANONICAL_STUDENT.studentId);
-        if (!hasDemoLeak) return parsed;
-      }
-    }
-  } catch {
-    // fallback
+
+  const map = readSessionsMap();
+  const targetKey = resolveEntryKey(map, sessionKey);
+  const stored = targetKey ? map[targetKey]?.roster : undefined;
+
+  if (Array.isArray(stored) && stored.length > 0) {
+    const hasDemoLeak =
+      isLive &&
+      stored.some((r) => r.studentId === CANONICAL_STUDENT.studentId) &&
+      !adminService.getProfiles().some((p) => p.student_id === CANONICAL_STUDENT.studentId);
+    if (!hasDemoLeak) return stored;
   }
+
   if (isLive) {
-    const liveRoster = buildLiveRosterFromProfiles();
-    if (liveRoster.length > 0) {
-      try {
-        localStorage.setItem(STORAGE_ROSTER_KEY, JSON.stringify(liveRoster));
-      } catch {}
+    const sessionDept =
+      departmentId ?? (targetKey ? map[targetKey]?.session?.departmentId : undefined);
+    const sessionCourse =
+      courseCode ?? (targetKey ? map[targetKey]?.session?.courseCode : undefined);
+    const liveRoster = buildLiveRosterFromProfiles(sessionDept, sessionCourse);
+    if (liveRoster.length > 0 && targetKey && map[targetKey]) {
+      map[targetKey] = {
+        ...map[targetKey],
+        roster: liveRoster,
+        updatedAt: Date.now(),
+      };
+      writeSessionsMap(map);
     }
     return liveRoster;
   }
-  saveRoster(DEFAULT_INITIAL_ROSTER);
+
+  if (targetKey && map[targetKey]) {
+    map[targetKey] = {
+      ...map[targetKey],
+      roster: DEFAULT_INITIAL_ROSTER,
+      updatedAt: Date.now(),
+    };
+    writeSessionsMap(map);
+  }
   return DEFAULT_INITIAL_ROSTER;
 }
 
 /**
- * Save roster
+ * Save roster into keyed map (and Supabase in Live Mode)
  */
-export function saveRoster(roster: StudentRosterRecord[]) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_ROSTER_KEY, JSON.stringify(roster));
-  } catch {
-    // ignore quota
+export async function saveRoster(
+  roster: StudentRosterRecord[],
+  sessionKey?: string,
+  options?: { skipRemoteSync?: boolean }
+): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const map = readSessionsMap();
+  const targetKey = resolveEntryKey(map, sessionKey);
+  if (!targetKey) return false;
+
+  const existingSession = map[targetKey]?.session || getActiveSession(targetKey);
+  map[targetKey] = {
+    session: { ...existingSession, dbSessionId: targetKey },
+    roster,
+    updatedAt: Date.now(),
+  };
+  writeSessionsMap(map);
+
+  if (supabaseSyncBridge.isLive() && !options?.skipRemoteSync) {
+    return await supabaseSyncBridge.upsertActiveAttendanceSession(
+      map[targetKey].session,
+      roster
+    );
   }
-  if (supabaseSyncBridge.isLive()) {
-    try {
-      const rawSession = localStorage.getItem(STORAGE_SESSION_KEY);
-      if (rawSession) {
-        const parsedSession = JSON.parse(rawSession) as ActiveAttendanceSession;
-        void supabaseSyncBridge.upsertActiveAttendanceSession(parsedSession, roster);
-      }
-    } catch {}
+  return true;
+}
+
+function mergeRecordsIntoRoster(
+  baseRoster: StudentRosterRecord[],
+  records: SyncAttendanceRecordRow[]
+): StudentRosterRecord[] {
+  if (records.length === 0) return baseRoster;
+  const merged = [...baseRoster];
+
+  for (const rec of records) {
+    const normalizedStatus: AttendanceStatus =
+      rec.status === "excused" ? "present" : (rec.status as AttendanceStatus);
+    const idx = merged.findIndex(
+      (r) =>
+        r.id === rec.studentProfileId ||
+        (rec.studentId && r.studentId.toLowerCase() === rec.studentId.toLowerCase())
+    );
+    if (idx >= 0) {
+      merged[idx] = {
+        ...merged[idx],
+        status: normalizedStatus,
+        checkInTime: rec.checkInTime || merged[idx].checkInTime,
+        checkInMethod: rec.checkInMethod || merged[idx].checkInMethod,
+      };
+    } else {
+      const displayName = rec.studentName || "Student";
+      const initials =
+        displayName
+          .split(/\s+/)
+          .map((w) => w[0])
+          .slice(0, 2)
+          .join("")
+          .toUpperCase() || "ST";
+      merged.push({
+        id: rec.studentProfileId,
+        name: displayName,
+        studentId: rec.studentId || rec.studentProfileId,
+        avatarText: initials,
+        avatarBg: "bg-brand/20",
+        avatarTextCol: "text-brand",
+        rankBadge: normalizeAttendanceSection(rec.section),
+        checkInTime: rec.checkInTime || "--:--:--",
+        checkInMethod: rec.checkInMethod || "--",
+        status: normalizedStatus,
+      });
+    }
   }
+  return merged;
 }
 
 /**
- * Hydrate live attendance session & roster from Supabase Postgres
+ * Hydrate live attendance session & roster from Supabase Postgres (merging attendance_records)
  */
-export async function hydrateAttendanceFromSupabase(): Promise<{
+export async function hydrateAttendanceFromSupabase(sessionKey?: string): Promise<{
   session: ActiveAttendanceSession;
   roster: StudentRosterRecord[];
 } | null> {
   if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) return null;
-  const remote = await supabaseSyncBridge.fetchActiveAttendanceSession();
+  const remote = await supabaseSyncBridge.fetchActiveAttendanceSession(sessionKey);
   if (!remote) return null;
-  const session = remote.session as unknown as ActiveAttendanceSession;
-  const remoteRoster = (remote.roster as StudentRosterRecord[]) || [];
-  const mergedRoster =
-    remoteRoster.length > 0 ? remoteRoster : buildLiveRosterFromProfiles();
 
-  try {
-    localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
-    if (mergedRoster.length > 0) {
-      localStorage.setItem(STORAGE_ROSTER_KEY, JSON.stringify(mergedRoster));
-    }
-  } catch {}
+  const targetKey =
+    remote.dbSessionId ||
+    remote.session.dbSessionId ||
+    sessionKey ||
+    buildAttendanceSessionKey(remote.session.courseCode, remote.session.section);
+
+  const session: ActiveAttendanceSession = {
+    ...remote.session,
+    dbSessionId: targetKey,
+  };
+
+  const remoteRoster = (remote.roster as StudentRosterRecord[]) || [];
+  const baseRoster =
+    remoteRoster.length > 0
+      ? remoteRoster
+      : buildLiveRosterFromProfiles(session.departmentId, session.courseCode);
+
+  const records = await supabaseSyncBridge.fetchAttendanceRecords({
+    sessionId: targetKey,
+  });
+  const mergedRoster = mergeRecordsIntoRoster(baseRoster, records);
+
+  const map = readSessionsMap();
+  map[targetKey] = {
+    session,
+    roster: mergedRoster,
+    updatedAt: Date.now(),
+  };
+  writeSessionsMap(map);
+  if (!sessionKey || sessionKey === targetKey) {
+    setActiveSessionKey(targetKey);
+  }
 
   return { session, roster: mergedRoster };
 }
@@ -378,23 +714,28 @@ export async function hydrateAttendanceFromSupabase(): Promise<{
 /**
  * Rotate session token (Called by teacher interval)
  */
-export function rotateToken(): ActiveAttendanceSession {
-  const current = getActiveSession();
+export function rotateToken(sessionKey?: string): ActiveAttendanceSession {
+  const current = getActiveSession(sessionKey);
   const nextRotation = current.rotationCount + 1;
-  const newToken = generateToken(current.courseCode, "A", nextRotation);
-  
+  const shortSection = extractShortSectionCode(current.section);
+  const newToken = generateToken(current.courseCode, shortSection, nextRotation);
+
   // Keep up to 3 previous tokens for a 45s grace period against network lag
   const updatedValidTokens = [newToken, ...current.validTokens.slice(0, 2)];
 
   const updated: ActiveAttendanceSession = {
     ...current,
+    dbSessionId:
+      current.dbSessionId ||
+      sessionKey ||
+      buildAttendanceSessionKey(current.courseCode, current.section),
     rotationCount: nextRotation,
     currentToken: newToken,
     validTokens: updatedValidTokens,
     expiresAt: Date.now() + current.totalSeconds * 1000,
   };
 
-  saveActiveSession(updated);
+  void saveActiveSession(updated);
   broadcastAttendanceEvent({
     type: "TOKEN_ROTATED",
     session: updated,
@@ -405,13 +746,14 @@ export function rotateToken(): ActiveAttendanceSession {
 }
 
 /**
- * Validate a student's scanned QR token or 6-digit PIN
+ * Validate a student's scanned QR token or 6-digit PIN locally (Demo Mode)
  */
 export function validateCheckInToken(
   tokenOrPin: string,
-  method: "QR" | "PIN"
+  method: "QR" | "PIN",
+  sessionKey?: string
 ): { valid: boolean; error?: string; session: ActiveAttendanceSession } {
-  const session = getActiveSession();
+  const session = getActiveSession(sessionKey);
 
   if (!session.isLive) {
     return { valid: false, error: "The attendance session has ended.", session };
@@ -425,14 +767,10 @@ export function validateCheckInToken(
     return { valid: false, error: "Invalid 6-digit session PIN.", session };
   }
 
-  // QR Code validation
   const cleanToken = tokenOrPin.trim();
-  
-  // Check against active token or valid grace window tokens
   const isDirectMatch = session.currentToken === cleanToken;
   const isGraceMatch = session.validTokens.includes(cleanToken);
 
-  // Also accept JSON payload if encoded that way
   let isJsonMatch = false;
   try {
     if (cleanToken.startsWith("{") && cleanToken.endsWith("}")) {
@@ -447,7 +785,6 @@ export function validateCheckInToken(
     return { valid: true, session };
   }
 
-  // If token is expired or mismatched
   return {
     valid: false,
     error: "Token has expired or rotated. Please scan the current QR code on the projector.",
@@ -456,32 +793,41 @@ export function validateCheckInToken(
 }
 
 /**
- * Record student check-in
+ * Record local student check-in (Demo Mode / offline fallback)
  */
 export function recordCheckIn(payload: CheckInPayload): {
   success: boolean;
   student?: StudentRosterRecord;
   error?: string;
 } {
+  const targetKey = payload.sessionKey || payload.sessionId;
   const verification = validateCheckInToken(
     payload.method === "PIN" ? payload.pin || "" : payload.token || "",
-    payload.method
+    payload.method,
+    targetKey
   );
 
   if (!verification.valid) {
     return { success: false, error: verification.error };
   }
 
-  const roster = getRoster();
+  const resolvedKey =
+    verification.session.dbSessionId ||
+    targetKey ||
+    buildAttendanceSessionKey(verification.session.courseCode, verification.session.section);
+
+  const roster = getRoster(resolvedKey);
   const now = new Date();
-  const timeFormatted = now.toLocaleTimeString([], { 
-    hour: "2-digit", 
-    minute: "2-digit", 
-    second: "2-digit" 
+  const timeFormatted = now.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
   });
 
   let targetStudent = roster.find(
-    (s) => s.studentId === payload.studentId || s.name.toLowerCase() === payload.name.toLowerCase()
+    (s) =>
+      s.studentId === payload.studentId ||
+      s.name.toLowerCase() === payload.name.toLowerCase()
   );
 
   let updatedRoster: StudentRosterRecord[];
@@ -493,9 +839,10 @@ export function recordCheckIn(payload: CheckInPayload): {
       checkInTime: timeFormatted,
       checkInMethod: payload.method,
     };
-    updatedRoster = roster.map((s) => (s.id === targetStudent!.id ? targetStudent! : s));
+    updatedRoster = roster.map((s) =>
+      s.id === targetStudent!.id ? targetStudent! : s
+    );
   } else {
-    // New student entry
     const initials = payload.name
       .split(" ")
       .map((p) => p[0])
@@ -510,7 +857,7 @@ export function recordCheckIn(payload: CheckInPayload): {
       avatarText: initials || "ST",
       avatarBg: "bg-brand/20",
       avatarTextCol: "text-brand",
-      rankBadge: "Verified Attendee",
+      rankBadge: normalizeAttendanceSection(verification.session.section),
       checkInTime: timeFormatted,
       checkInMethod: payload.method,
       status: "present",
@@ -518,9 +865,8 @@ export function recordCheckIn(payload: CheckInPayload): {
     updatedRoster = [targetStudent, ...roster];
   }
 
-  saveRoster(updatedRoster);
+  void saveRoster(updatedRoster, resolvedKey);
 
-  // Broadcast event to teacher tabs and other windows
   broadcastAttendanceEvent({
     type: "STUDENT_CHECKED_IN",
     student: targetStudent,
@@ -533,40 +879,135 @@ export function recordCheckIn(payload: CheckInPayload): {
 }
 
 /**
- * Subscribe to attendance events
+ * Submit student check-in:
+ * - Live Mode: invokes `public.submit_attendance_checkin` RPC & hydrates session/roster
+ * - Demo Mode: delegates to local `recordCheckIn`
  */
-export function subscribeToAttendance(callback: (event: AttendanceEvent) => void): () => void {
+export async function submitStudentCheckIn(payload: CheckInPayload): Promise<{
+  success: boolean;
+  student?: StudentRosterRecord;
+  session?: ActiveAttendanceSession;
+  error?: string;
+}> {
+  if (!supabaseSyncBridge.isLive()) {
+    const res = recordCheckIn(payload);
+    return {
+      ...res,
+      session: getActiveSession(payload.sessionKey || payload.sessionId),
+    };
+  }
+
+  const fallbackSession = getActiveSession(payload.sessionKey);
+  const targetKey =
+    payload.sessionKey?.trim() ||
+    fallbackSession.dbSessionId ||
+    buildAttendanceSessionKey(fallbackSession.courseCode, fallbackSession.section);
+
+  const rpcRes = await supabaseSyncBridge.submitAttendanceCheckIn({
+    sessionKey: targetKey,
+    token: payload.method === "QR" ? payload.token : undefined,
+    pin: payload.method === "PIN" ? payload.pin : undefined,
+  });
+
+  if (!rpcRes.success) {
+    return {
+      success: false,
+      error: rpcRes.error || "Attendance verification failed.",
+    };
+  }
+
+  const resolvedSessionId = rpcRes.sessionId || targetKey;
+  const hydrated = await hydrateAttendanceFromSupabase(resolvedSessionId);
+  const activeSession = hydrated?.session || getActiveSession(resolvedSessionId);
+  const roster = hydrated?.roster || getRoster(resolvedSessionId);
+
+  const matchedStudent =
+    roster.find(
+      (s) =>
+        (rpcRes.studentId && s.studentId === rpcRes.studentId) ||
+        s.studentId === payload.studentId ||
+        s.name.toLowerCase() === (rpcRes.studentName || payload.name).toLowerCase()
+    ) || {
+      id: payload.studentId || "live-student",
+      name: rpcRes.studentName || payload.name,
+      studentId: rpcRes.studentId || payload.studentId,
+      avatarText: (rpcRes.studentName || payload.name)
+        .split(/\s+/)
+        .map((w) => w[0])
+        .slice(0, 2)
+        .join("")
+        .toUpperCase() || "ST",
+      avatarBg: "bg-brand/20",
+      avatarTextCol: "text-brand",
+      rankBadge: normalizeAttendanceSection(activeSession.section),
+      checkInTime: rpcRes.checkInTime || new Date().toLocaleTimeString(),
+      checkInMethod: rpcRes.method || payload.method,
+      status: "present" as const,
+    };
+
+  broadcastAttendanceEvent({
+    type: "STUDENT_CHECKED_IN",
+    student: matchedStudent,
+    roster,
+    session: activeSession,
+    timestamp: Date.now(),
+  });
+
+  return {
+    success: true,
+    student: matchedStudent,
+    session: activeSession,
+  };
+}
+
+/**
+ * Subscribe to attendance events (BroadcastChannel, custom events, localStorage, Supabase Realtime)
+ */
+export function subscribeToAttendance(
+  callback: (event: AttendanceEvent) => void,
+  options?: { sessionKey?: string }
+): () => void {
   const channel = getChannel();
+  const targetSessionKey = options?.sessionKey?.trim();
+
+  const matchesSession = (event: AttendanceEvent): boolean => {
+    if (!targetSessionKey || !event.session?.dbSessionId) return true;
+    return event.session.dbSessionId === targetSessionKey;
+  };
 
   const handleChannelMsg = (e: MessageEvent) => {
-    if (e.data && e.data.type) {
+    if (e.data && e.data.type && matchesSession(e.data as AttendanceEvent)) {
       callback(e.data as AttendanceEvent);
     }
   };
 
   const handleCustomEvent = (e: Event) => {
-    const detail = (e as CustomEvent).detail;
-    if (detail && detail.type) {
-      callback(detail as AttendanceEvent);
+    const detail = (e as CustomEvent).detail as AttendanceEvent | undefined;
+    if (detail && detail.type && matchesSession(detail)) {
+      callback(detail);
     }
   };
 
   const handleStorageEvent = (e: StorageEvent) => {
-    if (e.key === STORAGE_SESSION_KEY && e.newValue) {
+    if (e.key === STORAGE_SESSIONS_MAP_KEY && e.newValue) {
       try {
-        const parsed = JSON.parse(e.newValue);
+        const parsedMap = JSON.parse(e.newValue) as Record<
+          string,
+          StoredAttendanceEntry
+        >;
+        const key = resolveEntryKey(parsedMap, targetSessionKey);
+        const entry = key ? parsedMap[key] : undefined;
+        if (!entry) return;
         callback({
           type: "SESSION_UPDATE",
-          session: parsed,
+          session: entry.session,
+          roster: entry.roster,
           timestamp: Date.now(),
         });
-      } catch {}
-    } else if (e.key === STORAGE_ROSTER_KEY && e.newValue) {
-      try {
-        const parsed = JSON.parse(e.newValue);
         callback({
           type: "STATUS_CHANGED",
-          roster: parsed,
+          session: entry.session,
+          roster: entry.roster,
           timestamp: Date.now(),
         });
       } catch {}
@@ -581,35 +1022,64 @@ export function subscribeToAttendance(callback: (event: AttendanceEvent) => void
     window.addEventListener("storage", handleStorageEvent);
   }
 
-  let realtimeChannel: ReturnType<NonNullable<ReturnType<typeof getSupabaseClient>>["channel"]> | null =
-    null;
+  let realtimeChannel: ReturnType<
+    NonNullable<ReturnType<typeof getSupabaseClient>>["channel"]
+  > | null = null;
+
   if (typeof window !== "undefined" && supabaseSyncBridge.isLive()) {
     const client = getSupabaseClient();
     if (client) {
-      realtimeChannel = client
-        .channel(`unicampus-attendance-live-${Date.now()}`)
-        .on(
-          "postgres_changes",
-          { event: "*", schema: "public", table: "attendance_sessions" },
-          () => {
-            void hydrateAttendanceFromSupabase().then((res) => {
-              if (!res) return;
-              callback({
-                type: "SESSION_UPDATE",
-                session: res.session,
-                roster: res.roster,
-                timestamp: Date.now(),
-              });
-              callback({
-                type: "STATUS_CHANGED",
-                roster: res.roster,
-                session: res.session,
-                timestamp: Date.now(),
-              });
-            });
-          }
-        )
-        .subscribe();
+      const handleRemoteChange = () => {
+        void hydrateAttendanceFromSupabase(targetSessionKey).then((res) => {
+          if (!res) return;
+          callback({
+            type: "SESSION_UPDATE",
+            session: res.session,
+            roster: res.roster,
+            timestamp: Date.now(),
+          });
+          callback({
+            type: "STATUS_CHANGED",
+            roster: res.roster,
+            session: res.session,
+            timestamp: Date.now(),
+          });
+        });
+      };
+
+      const channelBuilder = client.channel(
+        `unicampus-attendance-live-${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 7)}`
+      );
+
+      channelBuilder.on(
+        "postgres_changes",
+        targetSessionKey
+          ? {
+              event: "*",
+              schema: "public",
+              table: "attendance_sessions",
+              filter: `id=eq.${targetSessionKey}`,
+            }
+          : { event: "*", schema: "public", table: "attendance_sessions" },
+        handleRemoteChange
+      );
+
+      channelBuilder.on(
+        "postgres_changes",
+        targetSessionKey
+          ? {
+              event: "*",
+              schema: "public",
+              table: "attendance_records",
+              filter: `session_id=eq.${targetSessionKey}`,
+            }
+          : { event: "*", schema: "public", table: "attendance_records" },
+        handleRemoteChange
+      );
+
+      realtimeChannel = channelBuilder.subscribe();
     }
   }
 
@@ -628,6 +1098,105 @@ export function subscribeToAttendance(callback: (event: AttendanceEvent) => void
   };
 }
 
+export interface CourseAttendanceBreakdown {
+  courseCode: string;
+  courseTitle: string;
+  totalClasses: number;
+  attendedClasses: number;
+  absentClasses: number;
+  pct: number;
+}
+
+export interface StudentAttendanceSummary {
+  totalClasses: number;
+  attendedClasses: number;
+  overallPct: number | null;
+  byCourse: Record<string, CourseAttendanceBreakdown>;
+}
+
+/**
+ * Pure aggregation helper over attendance_records rows:
+ * ignores `unscanned`, treats `present | late | excused` as attended.
+ */
+export function computeAttendanceSummary(
+  records: SyncAttendanceRecordRow[]
+): StudentAttendanceSummary {
+  const byCourse: Record<string, CourseAttendanceBreakdown> = {};
+  let totalClasses = 0;
+  let attendedClasses = 0;
+
+  for (const rec of records) {
+    if (rec.status === "unscanned") continue;
+    const code = (rec.courseCode || "").trim().toUpperCase();
+    if (!code) continue;
+
+    const attended =
+      rec.status === "present" || rec.status === "late" || rec.status === "excused";
+
+    if (!byCourse[code]) {
+      byCourse[code] = {
+        courseCode: code,
+        courseTitle: rec.courseTitle || code,
+        totalClasses: 0,
+        attendedClasses: 0,
+        absentClasses: 0,
+        pct: 0,
+      };
+    } else if (!byCourse[code].courseTitle && rec.courseTitle) {
+      byCourse[code].courseTitle = rec.courseTitle;
+    }
+
+    byCourse[code].totalClasses += 1;
+    if (attended) {
+      byCourse[code].attendedClasses += 1;
+      attendedClasses += 1;
+    } else {
+      byCourse[code].absentClasses += 1;
+    }
+    totalClasses += 1;
+  }
+
+  for (const entry of Object.values(byCourse)) {
+    entry.pct =
+      entry.totalClasses > 0
+        ? Math.round((entry.attendedClasses / entry.totalClasses) * 100)
+        : 0;
+  }
+
+  return {
+    totalClasses,
+    attendedClasses,
+    overallPct:
+      totalClasses > 0
+        ? Number(((attendedClasses / totalClasses) * 100).toFixed(1))
+        : null,
+    byCourse,
+  };
+}
+
+/**
+ * Fetch & compute real historical attendance summary for a student from `attendance_records`
+ */
+export async function fetchStudentAttendanceSummary(params: {
+  studentProfileId?: string;
+  studentId?: string;
+}): Promise<StudentAttendanceSummary> {
+  if (!supabaseSyncBridge.isLive()) {
+    return {
+      totalClasses: 0,
+      attendedClasses: 0,
+      overallPct: null,
+      byCourse: {},
+    };
+  }
+  const records = await supabaseSyncBridge.fetchAttendanceRecords({
+    studentProfileId: params.studentProfileId,
+    studentId: params.studentId,
+    limit: 1000,
+  });
+  return computeAttendanceSummary(records);
+}
+
 export interface AttendanceAlertItem {
   courseCode: string;
   courseName: string;
@@ -639,6 +1208,10 @@ export interface AttendanceAlertItem {
 }
 
 export function getAttendanceAlerts(departmentId?: string): AttendanceAlertItem[] {
+  if (supabaseSyncBridge.isLive()) {
+    return [];
+  }
+
   const alerts: AttendanceAlertItem[] = [
     {
       courseCode: "CSE-3101",
@@ -664,3 +1237,105 @@ export function getAttendanceAlerts(departmentId?: string): AttendanceAlertItem[
   return alerts.filter((a) => a.departmentId === departmentId);
 }
 
+/**
+ * Fetch real <75% attendance alerts aggregated from `attendance_records` in Live Mode
+ * (falls back to Demo alerts when Supabase is not configured).
+ */
+export async function fetchAttendanceAlerts(
+  departmentId?: string
+): Promise<AttendanceAlertItem[]> {
+  if (!supabaseSyncBridge.isLive()) {
+    return getAttendanceAlerts(departmentId);
+  }
+
+  const scopedDeptId =
+    departmentId && departmentId !== "all" ? departmentId : undefined;
+  const records = await supabaseSyncBridge.fetchAttendanceRecords({
+    departmentId: scopedDeptId,
+    limit: 2000,
+  });
+
+  if (records.length === 0) return [];
+
+  const subjectsByCode = new Map(
+    adminService.getSubjects().map((s) => [s.code.trim().toUpperCase(), s])
+  );
+
+  interface GroupAgg {
+    courseCode: string;
+    courseName: string;
+    section: string;
+    departmentId: string;
+    total: number;
+    attended: number;
+    students: Map<string, { name: string; total: number; attended: number }>;
+  }
+
+  const groups = new Map<string, GroupAgg>();
+
+  for (const rec of records) {
+    if (rec.status === "unscanned") continue;
+    const courseCode = (rec.courseCode || "").trim().toUpperCase();
+    if (!courseCode) continue;
+    const section = normalizeAttendanceSection(rec.section);
+    const groupKey = `${courseCode}::${section}`;
+    const subjectMeta = subjectsByCode.get(courseCode);
+
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = {
+        courseCode,
+        courseName: rec.courseTitle || subjectMeta?.title || courseCode,
+        section,
+        departmentId: rec.departmentId || subjectMeta?.department_id || "",
+        total: 0,
+        attended: 0,
+        students: new Map(),
+      };
+      groups.set(groupKey, group);
+    }
+
+    const isAttended =
+      rec.status === "present" || rec.status === "late" || rec.status === "excused";
+    group.total += 1;
+    if (isAttended) group.attended += 1;
+
+    const studentKey = rec.studentProfileId || rec.studentId || rec.studentName || "";
+    if (studentKey) {
+      const existingStudent = group.students.get(studentKey) || {
+        name: rec.studentName || rec.studentId || "Student",
+        total: 0,
+        attended: 0,
+      };
+      existingStudent.total += 1;
+      if (isAttended) existingStudent.attended += 1;
+      group.students.set(studentKey, existingStudent);
+    }
+  }
+
+  const alerts: AttendanceAlertItem[] = [];
+  for (const group of groups.values()) {
+    if (group.total === 0) continue;
+    const avg = Number(((group.attended / group.total) * 100).toFixed(1));
+    const atRiskStudents: string[] = [];
+    for (const stu of group.students.values()) {
+      if (stu.total >= 1 && (stu.attended / stu.total) * 100 < 75) {
+        atRiskStudents.push(stu.name);
+      }
+    }
+
+    if (avg < 75 || atRiskStudents.length > 0) {
+      alerts.push({
+        courseCode: group.courseCode,
+        courseName: group.courseName,
+        section: group.section,
+        departmentId: group.departmentId,
+        averageAttendance: avg,
+        lowAttendanceCount: atRiskStudents.length,
+        atRiskStudents,
+      });
+    }
+  }
+
+  return alerts.sort((a, b) => a.averageAttendance - b.averageAttendance);
+}

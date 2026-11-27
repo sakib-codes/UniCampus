@@ -17,12 +17,19 @@ import {
   type CourseAssignment,
 } from "@/lib/services/assignmentService";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
+import {
+  extractPrivateStorageRef,
+  resolveStorageAccessUrl,
+} from "@/lib/supabase/client";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 
 export default function StudentAssignmentsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const student = useMemo(
     () => resolveStudentIdentity(currentUser, isDemoMode, adminService.getDepartments()),
     [currentUser, isDemoMode]
@@ -39,9 +46,14 @@ export default function StudentAssignmentsPage() {
   const [isUploading, setIsUploading] = useState(false);
   const [submissionLink, setSubmissionLink] = useState("");
   const [notes, setNotes] = useState("");
-  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone?: "success" | "danger";
+  }>({
     open: false,
     message: "",
+    tone: "success",
   });
 
   useEffect(() => {
@@ -80,6 +92,14 @@ export default function StudentAssignmentsPage() {
   }, [assignments, filter, mySubmissionsMap]);
 
   const openSubmitModal = (asg: CourseAssignment) => {
+    if (isMaintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: maintenanceReason,
+      });
+      return;
+    }
     const existing = mySubmissionsMap.get(asg.id);
     setActiveAssignment(asg);
     setFileName(existing?.fileName || "");
@@ -88,8 +108,34 @@ export default function StudentAssignmentsPage() {
     setNotes(existing?.notes || "");
   };
 
+  const handleOpenSubmissionLink = async (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    link: string
+  ) => {
+    if (!extractPrivateStorageRef(link)) return;
+    e.preventDefault();
+    const freshUrl = await resolveStorageAccessUrl(link);
+    if (!freshUrl) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: "Could not resolve signed access URL for this submission file.",
+      });
+      return;
+    }
+    window.open(freshUrl, "_blank", "noopener,noreferrer");
+  };
+
   const handleSubmitWork = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isMaintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: maintenanceReason,
+      });
+      return;
+    }
     if (!activeAssignment || !fileName.trim()) return;
 
     setIsUploading(true);
@@ -101,7 +147,10 @@ export default function StudentAssignmentsPage() {
           activeAssignment.id,
           studentId
         );
-        if (uploadedUrl && !resolvedLink) {
+        if (!uploadedUrl) {
+          throw new Error("Assignment file upload did not return a valid URL.");
+        }
+        if (!resolvedLink) {
           resolvedLink = uploadedUrl;
         }
       }
@@ -120,7 +169,17 @@ export default function StudentAssignmentsPage() {
       setSelectedFile(null);
       setToast({
         open: true,
+        tone: "success",
         message: `Submitted "${fileName.trim()}" for ${activeAssignment.courseCode}.`,
+      });
+    } catch (err) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Failed to upload assignment file. Submission was not saved.",
       });
     } finally {
       setIsUploading(false);
@@ -208,6 +267,7 @@ export default function StudentAssignmentsPage() {
                       type="button"
                       variant={isSubmitted ? "secondary" : "primary"}
                       size="sm"
+                      disabled={isMaintenanceLocked}
                       onClick={() => openSubmitModal(asg)}
                       leftIcon={
                         isSubmitted ? (
@@ -239,6 +299,7 @@ export default function StudentAssignmentsPage() {
                         href={sub.submissionLink}
                         target="_blank"
                         rel="noreferrer"
+                        onClick={(e) => handleOpenSubmissionLink(e, sub.submissionLink!)}
                         className="inline-flex items-center gap-1 text-brand hover:underline text-[11px]"
                       >
                         <ExternalLink className="w-3 h-3" />
@@ -334,7 +395,12 @@ export default function StudentAssignmentsPage() {
             <Button type="button" variant="secondary" size="md" onClick={() => setActiveAssignment(null)}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" size="md" disabled={!fileName.trim() || isUploading}>
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              disabled={!fileName.trim() || isUploading || isMaintenanceLocked}
+            >
               {isUploading ? "Uploading..." : "Submit Assignment"}
             </Button>
           </div>
@@ -343,6 +409,7 @@ export default function StudentAssignmentsPage() {
 
       <Toast
         open={toast.open}
+        tone={toast.tone || "success"}
         message={toast.message}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />

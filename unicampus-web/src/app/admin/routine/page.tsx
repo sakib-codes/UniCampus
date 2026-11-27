@@ -5,6 +5,10 @@ import { CheckCircle2, FileDown, Send } from "lucide-react";
 import { Badge, Button, PageHeader, Select, Toast } from "@/components/ui";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
+import {
+  advisingService,
+  type AdvisingSubmissionRecord,
+} from "@/lib/services/advisingService";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
@@ -33,6 +37,61 @@ import { PublishTimetableModal } from "@/components/admin/routine/PublishTimetab
 const DAY_MAP: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
+function parseRoutineTimeToMinutes(raw: string): number | null {
+  const match = raw.trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const mins = Number(match[2]);
+  const meridiem = match[3]?.toUpperCase();
+  if (!Number.isFinite(hours) || !Number.isFinite(mins)) return null;
+  if (meridiem === "PM" && hours < 12) {
+    hours += 12;
+  } else if (meridiem === "AM" && hours === 12) {
+    hours = 0;
+  } else if (!meridiem && hours >= 1 && hours <= 6) {
+    hours += 12;
+  }
+  return hours * 60 + mins;
+}
+
+function splitTimeRange(timeRange: string): [string, string] {
+  const parts = timeRange.split(/\s*[–-]\s*/);
+  return [(parts[0] || "08:30").trim(), (parts[1] || "10:00").trim()];
+}
+
+function computeCourseEnrolledCount(
+  courseCode: string,
+  deptName: string | undefined,
+  semName: string | undefined,
+  profiles: Profile[],
+  submissions: AdvisingSubmissionRecord[]
+): number {
+  const normalizedCode = courseCode.trim().toUpperCase();
+  const approvedAdvisingCount = submissions.filter(
+    (sub) =>
+      sub.status === "approved" &&
+      sub.items.some((item) => item.courseCode.trim().toUpperCase() === normalizedCode)
+  ).length;
+  if (approvedAdvisingCount > 0) {
+    return approvedAdvisingCount;
+  }
+
+  const normalizedDept = (deptName || "").trim().toLowerCase();
+  const normalizedSem = (semName || "").trim().toLowerCase();
+  const matchingStudents = profiles.filter((p) => {
+    if (p.role !== "student" || !p.is_approved) return false;
+    if (normalizedSem && (p.semester_name || "").trim().toLowerCase() !== normalizedSem) {
+      return false;
+    }
+    if (normalizedDept && (p.department_name || "").trim().toLowerCase() !== normalizedDept) {
+      return false;
+    }
+    return true;
+  }).length;
+
+  return matchingStudents;
+}
+
 type ExtendedSlotData = SlotData & {
   teacherId?: string | null;
   semesterName?: OrdinalSemesterName;
@@ -40,10 +99,11 @@ type ExtendedSlotData = SlotData & {
 
 export default function AdminRoutinePage() {
   const { isDeptAdmin, currentUser } = useAdminAuth();
-  const [building, setBuilding] = useState<BuildingType>("bldg-1");
+  const isDemoMode = !supabaseSyncBridge.isLive();
+  const [building, setBuilding] = useState<BuildingType>("all");
   const [workingDays, setWorkingDays] = useState<string[]>(["Sun", "Mon", "Tue", "Wed", "Thu"]);
   const [selectedDay, setSelectedDay] = useState("Sun");
-  const [semester, setSemester] = useState(`${ACTIVE_TERM} (Active)`);
+  const [semesterScope, setSemesterScope] = useState<"all" | "target">("all");
   const [targetSemester, setTargetSemester] = useState<OrdinalSemesterName>(() =>
     supabaseSyncBridge.isLive() ? "1st Semester" : "6th Semester"
   );
@@ -62,6 +122,8 @@ export default function AdminRoutinePage() {
   const [liveSubjects, setLiveSubjects] = useState<Subject[]>([]);
   const [liveSemesters, setLiveSemesters] = useState<Semester[]>([]);
   const [liveFaculty, setLiveFaculty] = useState<Profile[]>([]);
+  const [liveProfiles, setLiveProfiles] = useState<Profile[]>([]);
+  const [advisingSubmissions, setAdvisingSubmissions] = useState<AdvisingSubmissionRecord[]>([]);
   const [liveCounts, setLiveCounts] = useState({ students: 0, faculty: 0 });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
@@ -100,11 +162,14 @@ export default function AdminRoutinePage() {
       const sems = adminService.getSemesters();
       const profs = adminService.getProfiles();
       const teachers = profs.filter((p) => p.role === "teacher");
+      const submissions = advisingService.getSubmissions();
 
       setLiveDepartments(depts);
       setLiveSubjects(subs);
       setLiveSemesters(sems);
       setLiveFaculty(teachers);
+      setLiveProfiles(profs);
+      setAdvisingSubmissions(submissions);
       setLiveCounts({
         students: profs.filter((p) => p.role === "student").length,
         faculty: teachers.length,
@@ -165,7 +230,13 @@ export default function AdminRoutinePage() {
                   .join("")
                   .toUpperCase()
               : "FM",
-            enrolled: 42,
+            enrolled: computeCourseEnrolledCount(
+              r.subject_code,
+              r.department_name,
+              r.semester_name,
+              profs,
+              submissions
+            ),
             deptType,
             conflictFree: true,
           };
@@ -178,37 +249,125 @@ export default function AdminRoutinePage() {
     void adminService.hydrateFromSupabase().then((hydrated) => {
       if (hydrated) syncAll();
     });
+    void advisingService.hydrateFromSupabase().then((subs) => {
+      setAdvisingSubmissions(subs);
+      syncAll();
+    });
 
     window.addEventListener("unicampus:departments-updated", syncAll);
     window.addEventListener("unicampus:profiles-updated", syncAll);
     window.addEventListener("unicampus:routines-updated", syncAll);
+    window.addEventListener("unicampus:advising-updated", syncAll);
     return () => {
       window.removeEventListener("unicampus:departments-updated", syncAll);
       window.removeEventListener("unicampus:profiles-updated", syncAll);
       window.removeEventListener("unicampus:routines-updated", syncAll);
+      window.removeEventListener("unicampus:advising-updated", syncAll);
     };
   }, [currentUser?.department_id, isDeptAdmin]);
 
+  const displayedSlots = useMemo(() => {
+    if (semesterScope === "all") return slots;
+    return slots.filter((s) => !s.semesterName || s.semesterName === targetSemester);
+  }, [semesterScope, slots, targetSemester]);
+
   const activeSlot = useMemo(
-    () => slots.find((s) => s.id === activeSlotId) ?? slots[0] ?? null,
-    [slots, activeSlotId]
+    () =>
+      displayedSlots.find((s) => s.id === activeSlotId) ??
+      displayedSlots[0] ??
+      slots.find((s) => s.id === activeSlotId) ??
+      slots[0] ??
+      null,
+    [displayedSlots, slots, activeSlotId]
   );
 
+  const timetableConflicts = useMemo(() => {
+    const conflictingSlotIds = new Set<string>();
+    const conflictsBySlotId = new Map<string, string[]>();
+    const allMessages: string[] = [];
+
+    const appendMsg = (slotId: string, msg: string) => {
+      conflictingSlotIds.add(slotId);
+      const prev = conflictsBySlotId.get(slotId) || [];
+      if (!prev.includes(msg)) {
+        conflictsBySlotId.set(slotId, [...prev, msg]);
+      }
+    };
+
+    for (let i = 0; i < slots.length; i += 1) {
+      const a = slots[i];
+      const [s1Raw, e1Raw] = splitTimeRange(a.timeRange);
+      const s1 = parseRoutineTimeToMinutes(s1Raw);
+      const e1 = parseRoutineTimeToMinutes(e1Raw);
+
+      for (let j = i + 1; j < slots.length; j += 1) {
+        const b = slots[j];
+        if (a.day !== b.day) continue;
+
+        const [s2Raw, e2Raw] = splitTimeRange(b.timeRange);
+        const s2 = parseRoutineTimeToMinutes(s2Raw);
+        const e2 = parseRoutineTimeToMinutes(e2Raw);
+
+        const overlaps =
+          s1 !== null && e1 !== null && s2 !== null && e2 !== null
+            ? s1 < e2 && s2 < e1
+            : s1Raw < e2Raw && s2Raw < e1Raw;
+
+        if (!overlaps) continue;
+
+        const sameRoom =
+          Boolean(a.room.trim()) &&
+          a.room.trim().toLowerCase() === b.room.trim().toLowerCase();
+        if (sameRoom) {
+          const msgForA = `Room conflict: ${a.room} is double-booked with ${b.courseCode} (${b.section}) on ${b.day} ${b.timeRange}.`;
+          const msgForB = `Room conflict: ${b.room} is double-booked with ${a.courseCode} (${a.section}) on ${a.day} ${a.timeRange}.`;
+          appendMsg(a.id, msgForA);
+          appendMsg(b.id, msgForB);
+          allMessages.push(
+            `${a.room} double-booked (${a.courseCode} & ${b.courseCode}) on ${a.day} ${a.timeRange}.`
+          );
+        }
+
+        const sameTeacher =
+          (Boolean(a.teacherId) && Boolean(b.teacherId) && a.teacherId === b.teacherId) ||
+          (Boolean(a.instructor.trim()) &&
+            Boolean(b.instructor.trim()) &&
+            a.instructor.trim().toLowerCase() === b.instructor.trim().toLowerCase());
+        if (sameTeacher) {
+          const msgForA = `Faculty conflict: ${a.instructor} is also scheduled for ${b.courseCode} in ${b.room} on ${b.day} ${b.timeRange}.`;
+          const msgForB = `Faculty conflict: ${b.instructor} is also scheduled for ${a.courseCode} in ${a.room} on ${a.day} ${a.timeRange}.`;
+          appendMsg(a.id, msgForA);
+          appendMsg(b.id, msgForB);
+          allMessages.push(
+            `${a.instructor} double-booked (${a.courseCode} in ${a.room} & ${b.courseCode} in ${b.room}) on ${a.day}.`
+          );
+        }
+      }
+    }
+
+    return {
+      conflictingSlotIds,
+      conflictsBySlotId,
+      allMessages,
+      totalConflicts: allMessages.length,
+    };
+  }, [slots]);
+
   const conflictInfo = useMemo(() => {
-    if (!activeSlot) return { hasConflict: false, message: "", conflicts: [] };
-    const [startTime = "08:30", endTime = "10:00"] = activeSlot.timeRange.split(" - ");
-    return adminService.checkRoutineConflicts({
-      id: activeSlot.id,
-      day_of_week: DAY_MAP[activeSlot.day] ?? 1,
-      start_time: startTime.trim(),
-      end_time: endTime.trim(),
-      room: activeSlot.room,
-      teacher_name: activeSlot.instructor,
-    });
-  }, [activeSlot]);
+    if (!activeSlot) return { hasConflict: false, message: "", conflicts: [] as string[] };
+    const slotConflicts = timetableConflicts.conflictsBySlotId.get(activeSlot.id) || [];
+    return {
+      hasConflict: slotConflicts.length > 0,
+      message: slotConflicts.join(" "),
+      conflicts: slotConflicts,
+    };
+  }, [activeSlot, timetableConflicts]);
 
   const filteredRooms = useMemo(() => {
     return ROOMS.filter((room) => {
+      if (building !== "all" && room.building !== building) {
+        return false;
+      }
       if (
         capacityFilter === "40-60" &&
         (room.capacity < 40 || room.capacity > 60)
@@ -223,7 +382,7 @@ export default function AdminRoutinePage() {
       }
       return true;
     });
-  }, [capacityFilter]);
+  }, [building, capacityFilter]);
 
   const triggerToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -311,7 +470,7 @@ export default function AdminRoutinePage() {
 
   const persistSingleSlot = useCallback(
     (slot: ExtendedSlotData) => {
-      const [startTime = "08:30", endTime = "10:00"] = slot.timeRange.split(" - ");
+      const [startTime, endTime] = splitTimeRange(slot.timeRange);
       const resolvedTeacher =
         liveFaculty.find((f) => f.id === slot.teacherId) ||
         liveFaculty.find((f) => f.full_name.toLowerCase() === slot.instructor.toLowerCase());
@@ -373,13 +532,20 @@ export default function AdminRoutinePage() {
                 semesterName: match.semesterName || s.semesterName || targetSemester,
                 instructorDept: match.instructorDept,
                 initials: match.initials,
+                enrolled: computeCourseEnrolledCount(
+                  match.code,
+                  match.instructorDept,
+                  match.semesterName || s.semesterName || targetSemester,
+                  liveProfiles,
+                  advisingSubmissions
+                ),
                 deptType: s.deptType === "lab" ? "lab" : match.deptType,
               }
             : s
         )
       );
     },
-    [activeSlot, dynamicCourseOptions, targetSemester]
+    [activeSlot, advisingSubmissions, dynamicCourseOptions, liveProfiles, targetSemester]
   );
 
   const handleInstructorChange = useCallback(
@@ -473,7 +639,13 @@ export default function AdminRoutinePage() {
         semesterName: picked.semesterName || targetSemester,
         instructorDept: picked.instructorDept,
         initials: picked.initials,
-        enrolled: Math.min(42, room.capacity),
+        enrolled: computeCourseEnrolledCount(
+          picked.code,
+          picked.instructorDept,
+          picked.semesterName || targetSemester,
+          liveProfiles,
+          advisingSubmissions
+        ),
         deptType: room.isLab ? "lab" : picked.deptType,
         conflictFree: true,
       };
@@ -483,7 +655,7 @@ export default function AdminRoutinePage() {
         `Assigned ${picked.code} (${created.semesterName}) to ${room.name} (${selectedDay} ${TIME_SLOTS[slotIdx].label}).`
       );
     },
-    [dynamicCourseOptions, selectedDay, targetSemester, triggerToast]
+    [advisingSubmissions, dynamicCourseOptions, liveProfiles, selectedDay, targetSemester, triggerToast]
   );
 
   const handleBreakClick = useCallback(() => {
@@ -532,7 +704,7 @@ export default function AdminRoutinePage() {
 
   const handlePublishConfirm = useCallback(() => {
     const mappedRoutines = slots.map((s) => {
-      const [startTime = "08:30", endTime = "10:00"] = s.timeRange.split(" - ");
+      const [startTime, endTime] = splitTimeRange(s.timeRange);
       const resolvedTeacher =
         liveFaculty.find((f) => f.id === s.teacherId) ||
         liveFaculty.find((f) => f.full_name.toLowerCase() === s.instructor.toLowerCase());
@@ -582,9 +754,11 @@ export default function AdminRoutinePage() {
             <span>
               Configure lecture hours, laboratory allotments, and room assignments across departments
             </span>
-            <Badge variant={conflictInfo.hasConflict ? "danger" : "success"}>
-              {conflictInfo.hasConflict
-                ? "1 Conflict Detected"
+            <Badge variant={timetableConflicts.totalConflicts > 0 ? "danger" : "success"}>
+              {timetableConflicts.totalConflicts > 0
+                ? `${timetableConflicts.totalConflicts} ${
+                    timetableConflicts.totalConflicts === 1 ? "Conflict" : "Conflicts"
+                  } Detected`
                 : `0 Conflicts · ${slots.length} ${slots.length === 1 ? "Section" : "Sections"} Assigned`}
             </Badge>
           </span>
@@ -604,15 +778,14 @@ export default function AdminRoutinePage() {
             />
 
             <Select
-              value={semester}
-              onChange={setSemester}
-              ariaLabel="Select academic year"
+              value={semesterScope}
+              onChange={(v) => setSemesterScope(v as "all" | "target")}
+              ariaLabel="Filter grid by active term scope"
               variant="surface"
               className="min-w-[205px]"
               options={[
-                { value: `${ACTIVE_TERM} (Active)`, label: `${ACTIVE_TERM} (Active)` },
-                { value: "Academic Year 2025 (Archived)", label: "Academic Year 2025 (Archived)" },
-                { value: "Academic Year 2027 (Draft)", label: "Academic Year 2027 (Draft)" },
+                { value: "all", label: `${ACTIVE_TERM} • All Semesters` },
+                { value: "target", label: `${ACTIVE_TERM} • ${targetSemester} Only` },
               ]}
             />
 
@@ -621,10 +794,30 @@ export default function AdminRoutinePage() {
               size="sm"
               leftIcon={<CheckCircle2 className="w-3.5 h-3.5 text-brand" />}
               onClick={() => {
-                if (conflictInfo.hasConflict) {
-                  triggerToast(`Conflict detected: ${conflictInfo.message}`);
+                if (timetableConflicts.totalConflicts > 0) {
+                  const firstConflictingId = Array.from(
+                    timetableConflicts.conflictingSlotIds
+                  )[0];
+                  if (firstConflictingId) {
+                    const target = slots.find((s) => s.id === firstConflictingId);
+                    if (target) {
+                      setActiveSlotId(target.id);
+                      if (workingDays.includes(target.day)) {
+                        setSelectedDay(target.day);
+                      }
+                    }
+                  }
+                  triggerToast(
+                    `${timetableConflicts.totalConflicts} ${
+                      timetableConflicts.totalConflicts === 1 ? "conflict" : "conflicts"
+                    } detected: ${timetableConflicts.allMessages[0]}`
+                  );
                 } else {
-                  triggerToast("Conflict check verified zero lecturer or room overlaps.");
+                  triggerToast(
+                    `Conflict check verified 0 lecturer or room overlaps across ${slots.length} assigned ${
+                      slots.length === 1 ? "slot" : "slots"
+                    }.`
+                  );
                 }
               }}
             >
@@ -674,11 +867,15 @@ export default function AdminRoutinePage() {
       <div className="flex flex-col lg:flex-row items-start gap-5">
         <TimetableMatrixGrid
           rooms={filteredRooms}
-          slots={slots}
+          slots={displayedSlots}
           selectedDay={selectedDay}
           deptFilter={deptFilter}
           activeSlotId={activeSlot?.id ?? null}
           showUtilization={showUtilization}
+          conflictingSlotIds={
+            highlightConflicts ? timetableConflicts.conflictingSlotIds : undefined
+          }
+          workingDaysCount={workingDays.length}
           onSelectSlot={setActiveSlotId}
           onBreakClick={handleBreakClick}
           onAssignFreeSlot={handleAssignFreeSlot}
@@ -689,6 +886,10 @@ export default function AdminRoutinePage() {
           conflictInfo={conflictInfo}
           courseOptions={dynamicCourseOptions}
           facultyOptions={facultySelectOptions}
+          isDemoMode={isDemoMode}
+          lastModifiedLabel={`Managed by ${
+            currentUser?.full_name || "Academic Registry"
+          } • ${ACTIVE_TERM}`}
           onCourseChange={handleCourseChange}
           onInstructorChange={handleInstructorChange}
           onSectionChange={handleSectionChange}

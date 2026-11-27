@@ -4,13 +4,16 @@ import {
   getClientRateLimitKey,
   type RateLimitConfig,
 } from "@/lib/scalability/rateLimiter";
+import { isSupabaseConfigured } from "@/lib/supabase/client";
+import { createSupabaseProxyClient } from "@/lib/supabase/server";
 
 /**
  * Next.js 16 Request Proxy — Distributed API Rate-Limiting & Server-Side Route Protection
  *
  * 1. Applies tiered Token Bucket / Upstash Redis rate limits across all `/api/*` endpoints.
- * 2. When live Supabase is configured, enforces server-side session & role checks on protected
- *    portal routes (`/admin/*`, `/teacher/*`, `/dashboard/*`, etc.) before rendering.
+ * 2. When live Supabase is configured, verifies the Supabase Auth user via `@supabase/ssr`
+ *    cookies (`supabase.auth.getUser()`) and checks `public.profiles` role & approval status
+ *    on protected portal routes (`/admin/*`, `/teacher/*`, `/dashboard/*`, etc.) before rendering.
  */
 
 const PROTECTED_PREFIXES = [
@@ -78,15 +81,16 @@ export async function proxy(req: NextRequest) {
   }
 
   // 2. Server-Side Portal Route Protection (Live Supabase mode only)
-  const isLiveSupabase = Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-  );
+  const isLiveSupabase = isSupabaseConfigured();
 
   if (isLiveSupabase && isProtectedRoute(pathname)) {
-    const hasSession = req.cookies.get("uc_session")?.value === "1";
-    const role = req.cookies.get("uc_role")?.value;
+    const { supabase, getResponse } = createSupabaseProxyClient(req);
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
 
-    if (!hasSession) {
+    if (authError || !user) {
       const loginUrl = new URL("/login", req.url);
       if (pathname !== "/admin") {
         loginUrl.searchParams.set("next", pathname);
@@ -94,14 +98,60 @@ export async function proxy(req: NextRequest) {
       return NextResponse.redirect(loginUrl);
     }
 
-    if ((pathname === "/admin" || pathname.startsWith("/admin/")) && role && role !== "admin") {
-      const fallback = role === "teacher" ? "/teacher/dashboard" : "/dashboard";
-      return NextResponse.redirect(new URL(fallback, req.url));
+    const { data: profile, error: profileError } = await supabase
+      .from("profiles")
+      .select("role, is_approved, account_status")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (profileError) {
+      const loginUrl = new URL("/login", req.url);
+      if (pathname !== "/admin") {
+        loginUrl.searchParams.set("next", pathname);
+      }
+      return NextResponse.redirect(loginUrl);
     }
 
-    if ((pathname === "/teacher" || pathname.startsWith("/teacher/")) && role === "student") {
-      return NextResponse.redirect(new URL("/dashboard", req.url));
+    if (!profile) {
+      return NextResponse.redirect(new URL("/register?oauth=google", req.url));
     }
+
+    const status =
+      profile.account_status || (profile.is_approved ? "active" : "pending");
+    if (status !== "active" || !profile.is_approved) {
+      return NextResponse.redirect(
+        new URL(`/login?oauth_status=${encodeURIComponent(status)}`, req.url)
+      );
+    }
+
+    const copyRefreshedCookies = (redirectRes: NextResponse) => {
+      for (const cookie of getResponse().cookies.getAll()) {
+        redirectRes.cookies.set(cookie);
+      }
+      return redirectRes;
+    };
+
+    if (
+      (pathname === "/admin" || pathname.startsWith("/admin/")) &&
+      profile.role !== "admin"
+    ) {
+      const fallback =
+        profile.role === "teacher" ? "/teacher/dashboard" : "/dashboard";
+      return copyRefreshedCookies(
+        NextResponse.redirect(new URL(fallback, req.url))
+      );
+    }
+
+    if (
+      (pathname === "/teacher" || pathname.startsWith("/teacher/")) &&
+      profile.role === "student"
+    ) {
+      return copyRefreshedCookies(
+        NextResponse.redirect(new URL("/dashboard", req.url))
+      );
+    }
+
+    return getResponse();
   }
 
   return NextResponse.next();

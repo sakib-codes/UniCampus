@@ -94,6 +94,33 @@ const GradeEntryRow = memo(function GradeEntryRow({
               <span>Review Warning</span>
             </span>
           )}
+          {isGpa5 &&
+            (student.cqPassed === false ||
+              student.mcqPassed === false ||
+              student.practicalPassed === false) && (
+              <span
+                className="font-sans text-xs px-1.5 py-0.5 bg-danger-light text-danger border border-danger/30 rounded-md font-semibold flex items-center gap-1"
+                title={`Separate Pass Required (≥33%): ${[
+                  student.cqPassed === false ? "CQ" : null,
+                  student.mcqPassed === false ? "MCQ" : null,
+                  student.practicalPassed === false ? "Practical" : null,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}`}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-danger" aria-hidden="true" />
+                <span>
+                  {[
+                    student.cqPassed === false ? "CQ" : null,
+                    student.mcqPassed === false ? "MCQ" : null,
+                    student.practicalPassed === false ? "Prac" : null,
+                  ]
+                    .filter(Boolean)
+                    .join("/")}
+                  {" Fail"}
+                </span>
+              </span>
+            )}
         </div>
       </td>
 

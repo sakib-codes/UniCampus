@@ -37,6 +37,8 @@ interface SlotInspectorPanelProps {
   conflictInfo?: { hasConflict: boolean; message: string; conflicts: string[] };
   courseOptions?: RoutineCourseOption[];
   facultyOptions?: RoutineFacultyOption[];
+  isDemoMode?: boolean;
+  lastModifiedLabel?: string;
   onCourseChange: (newCode: string) => void;
   onInstructorChange?: (facultyNameOrId: string) => void;
   onSectionChange: (newSection: string) => void;
@@ -51,6 +53,8 @@ export function SlotInspectorPanel({
   conflictInfo,
   courseOptions,
   facultyOptions = [],
+  isDemoMode = false,
+  lastModifiedLabel,
   onCourseChange,
   onInstructorChange,
   onSectionChange,
@@ -59,8 +63,26 @@ export function SlotInspectorPanel({
   onSyncSlot,
   onReassignClick,
 }: SlotInspectorPanelProps) {
+  const baseCourses: RoutineCourseOption[] =
+    courseOptions && courseOptions.length > 0
+      ? courseOptions
+      : isDemoMode
+        ? COURSE_OPTIONS
+        : [];
   const effectiveCourses: RoutineCourseOption[] =
-    courseOptions && courseOptions.length > 0 ? courseOptions : COURSE_OPTIONS;
+    activeSlot &&
+    baseCourses.every((course) => course.code !== activeSlot.courseCode)
+      ? [
+          {
+            code: activeSlot.courseCode,
+            title: activeSlot.courseName,
+            instructor: activeSlot.instructor,
+            instructorDept: activeSlot.instructorDept,
+            initials: activeSlot.initials,
+          },
+          ...baseCourses,
+        ]
+      : baseCourses;
   return (
     <div className="w-full lg:max-w-[330px] xl:max-w-[340px] min-w-0 shrink-0 bg-surface rounded-2xl border border-line p-5 flex flex-col justify-between">
       {!activeSlot ? (
@@ -137,7 +159,7 @@ export function SlotInspectorPanel({
                     type="text"
                     value={activeSlot.section}
                     onChange={(e) => onSectionChange(e.target.value)}
-                    className="w-full min-h-[40px] bg-surface-2 border border-line text-fg text-xs font-sans rounded-xl px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
+                    className="w-full min-h-[44px] bg-surface-2 border border-line text-fg text-xs font-sans rounded-xl px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
                   />
                 </div>
                 <div>
@@ -150,7 +172,7 @@ export function SlotInspectorPanel({
                   <div
                     id="routine-enrolled-count"
                     aria-labelledby="routine-enrolled-count-label"
-                    className="flex items-center h-[40px] px-3 bg-surface-2 border border-line rounded-xl text-xs font-sans tabular-nums text-brand font-semibold"
+                    className="flex items-center min-h-[44px] px-3 bg-surface-2 border border-line rounded-xl text-xs font-sans tabular-nums text-brand font-semibold"
                   >
                     <span>{activeSlot.enrolled} Students</span>
                   </div>
@@ -198,7 +220,7 @@ export function SlotInspectorPanel({
                     <button
                       type="button"
                       onClick={() => onReassignClick(activeSlot.courseCode)}
-                      className="text-xs text-brand hover:underline font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded px-1"
+                      className="min-h-[44px] px-2 inline-flex items-center text-xs text-brand hover:underline font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded"
                     >
                       Cycle Faculty
                     </button>
@@ -335,7 +357,7 @@ export function SlotInspectorPanel({
             </Button>
 
             <p className="text-xs font-sans text-fg-muted text-center pt-1">
-              Last modified by Syed Tariqul Islam 4m ago
+              {lastModifiedLabel || `Managed by Academic Registry • ${ACTIVE_TERM}`}
             </p>
           </div>
         </>

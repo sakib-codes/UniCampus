@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import { MessageSquare } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Toast } from "@/components/ui/Toast";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import {
   messagesService,
@@ -35,6 +36,8 @@ export type {
 
 export default function MessagesPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const isTeacher = currentUser?.role === "teacher";
 
   const [conversations, setConversations] = useState<Conversation[]>(() =>
@@ -54,9 +57,14 @@ export default function MessagesPage() {
   const [replyingToMessage, setReplyingToMessage] = useState<MessageItem | null>(null);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone?: "success" | "danger";
+  }>({
     open: false,
     message: "",
+    tone: "success",
   });
 
   // In-Chat Search
@@ -102,7 +110,13 @@ export default function MessagesPage() {
 
     const handleToast = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
-      if (detail) setToast({ open: true, message: detail });
+      if (detail) {
+        setToast({
+          open: true,
+          tone: isMaintenanceLocked ? "danger" : "success",
+          message: detail,
+        });
+      }
     };
 
     queueMicrotask(syncLocal);
@@ -114,7 +128,7 @@ export default function MessagesPage() {
       window.removeEventListener("unicampus:profiles-updated", syncLocal);
       window.removeEventListener("unicampus:messenger-toast", handleToast);
     };
-  }, [currentUser, isDemoMode]);
+  }, [currentUser, isDemoMode, isMaintenanceLocked]);
 
   const activeConv = useMemo(() => {
     return (
@@ -134,6 +148,10 @@ export default function MessagesPage() {
       isVoiceNote: boolean = false,
       voiceDuration?: string
     ) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
       if (!activeConv) return;
 
       const text = isThumbsUp
@@ -144,29 +162,38 @@ export default function MessagesPage() {
 
       if (!text && !imageAttachment && !isVoiceNote) return;
 
+      let updated: Conversation[];
+      try {
+        updated = messagesService.sendMessage({
+          currentUser,
+          isDemoMode,
+          peerId: activeConv.id,
+          text,
+          isThumbsUp,
+          imageAttachment,
+          isVoiceNote,
+          voiceDuration,
+          replyTo: replyingToMessage
+            ? {
+                id: replyingToMessage.id,
+                text: replyingToMessage.text,
+                sender:
+                  replyingToMessage.sender === "me"
+                    ? "You"
+                    : activeConv.nickname || activeConv.name,
+              }
+            : undefined,
+        });
+      } catch (err) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message: err instanceof Error ? err.message : maintenanceReason,
+        });
+        return;
+      }
+
       playMessengerChime("pop");
-
-      const updated = messagesService.sendMessage({
-        currentUser,
-        isDemoMode,
-        peerId: activeConv.id,
-        text,
-        isThumbsUp,
-        imageAttachment,
-        isVoiceNote,
-        voiceDuration,
-        replyTo: replyingToMessage
-          ? {
-              id: replyingToMessage.id,
-              text: replyingToMessage.text,
-              sender:
-                replyingToMessage.sender === "me"
-                  ? "You"
-                  : activeConv.nickname || activeConv.name,
-            }
-          : undefined,
-      });
-
       setConversations(updated);
       setReplyingToMessage(null);
 
@@ -214,11 +241,23 @@ export default function MessagesPage() {
         }, 1200);
       }
     },
-    [activeConv, currentUser, isDemoMode, isTeacher, replyingToMessage]
+    [
+      activeConv,
+      currentUser,
+      isDemoMode,
+      isMaintenanceLocked,
+      isTeacher,
+      maintenanceReason,
+      replyingToMessage,
+    ]
   );
 
   const handleToggleReaction = useCallback(
     (messageId: string, emoji: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
       if (!activeConv) return;
       playMessengerChime("pop");
 
@@ -267,11 +306,15 @@ export default function MessagesPage() {
       setConversations(updated);
       setActiveReactionMessageId(null);
     },
-    [activeConv, currentUser, isDemoMode]
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
   );
 
   const handleTogglePinMessage = useCallback(
     (messageId: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
       if (!activeConv) return;
       const updated = messagesService.updateConversationMeta(
         currentUser,
@@ -285,21 +328,29 @@ export default function MessagesPage() {
       setConversations(updated);
       setActiveReactionMessageId(null);
     },
-    [activeConv, currentUser, isDemoMode]
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
   );
 
   const handleChangeTheme = useCallback(
     (theme: MessengerTheme) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
       if (!activeConv) return;
       setConversations(
         messagesService.setTheme(currentUser, isDemoMode, activeConv.id, theme)
       );
     },
-    [activeConv, currentUser, isDemoMode]
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
   );
 
   const handleChangeQuickEmoji = useCallback(
     (emoji: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
       if (!activeConv) return;
       setConversations(
         messagesService.updateConversationMeta(
@@ -310,11 +361,15 @@ export default function MessagesPage() {
         )
       );
     },
-    [activeConv, currentUser, isDemoMode]
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
   );
 
   const handleToggleMute = useCallback(
     (targetId?: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
       const idToMute = targetId || activeConv?.id;
       if (!idToMute) return;
       setConversations(
@@ -326,11 +381,15 @@ export default function MessagesPage() {
         )
       );
     },
-    [activeConv, currentUser, isDemoMode]
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
   );
 
   const handleSaveNickname = useCallback(
     (name: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
       if (!activeConv) return;
       setConversations(
         messagesService.updateConversationMeta(
@@ -341,7 +400,7 @@ export default function MessagesPage() {
         )
       );
     },
-    [activeConv, currentUser, isDemoMode]
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
   );
 
   const handleSelectConversation = useCallback(
@@ -535,6 +594,8 @@ export default function MessagesPage() {
         <MessageComposer
           activeConv={activeConv}
           replyingToMessage={replyingToMessage}
+          disabled={isMaintenanceLocked}
+          disabledReason={maintenanceReason}
           onClearReply={() => setReplyingToMessage(null)}
           onSendMessage={handleSendMessage}
         />
@@ -590,6 +651,7 @@ export default function MessagesPage() {
 
       <Toast
         open={toast.open}
+        tone={toast.tone || "success"}
         message={toast.message}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />

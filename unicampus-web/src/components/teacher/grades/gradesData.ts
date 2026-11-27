@@ -19,6 +19,9 @@ export interface StudentMarkEntry {
   total: number;      // Max 100
   gpa: number;
   letterGrade: string;
+  cqPassed?: boolean;
+  mcqPassed?: boolean;
+  practicalPassed?: boolean;
   isFocused?: boolean;
 }
 

@@ -16,7 +16,12 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { PaymentTransaction, SemesterInvoice } from "@/types/admin";
-import { studentPaymentService } from "@/lib/services/studentPaymentService";
+import { adminService } from "@/lib/services/adminService";
+import {
+  studentPaymentService,
+  type StudentInvoiceQueryContext,
+} from "@/lib/services/studentPaymentService";
+import { isUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 
 export interface PaymentGatewayModalProps {
@@ -73,6 +78,53 @@ export function PaymentGatewayModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const resolvedStudentProfileId =
+    payer?.id || invoice.student_profile_id || undefined;
+  const resolvedStudentId = payer?.studentId || invoice.student_id;
+  const resolvedSemesterName = payer?.semesterName || invoice.semester_name;
+  const resolvedInvoiceUuid =
+    isUuid(invoice.id) && !invoice.payment_id ? invoice.id : undefined;
+  const resolvedExistingPaymentId = invoice.payment_id
+    ? invoice.payment_id
+    : undefined;
+
+  const studentCtx: StudentInvoiceQueryContext = {
+    id: resolvedStudentProfileId,
+    studentId: resolvedStudentId,
+    name: payerName,
+    departmentName: payer?.departmentName || invoice.department_name,
+    semesterName: resolvedSemesterName,
+    billingModel: invoice.billing_model,
+    enrolledCredits: invoice.enrolled_credits,
+    perCreditRate: invoice.per_credit_rate,
+    baseTermFee: invoice.base_term_fee,
+  };
+
+  const buildSettlementInvoicePayload = () => ({
+    invoiceNo: invoice.invoice_no,
+    studentId: resolvedStudentId,
+    studentName: payerName,
+    departmentId: payer?.departmentId || invoice.department_id || null,
+    departmentName: payer?.departmentName || invoice.department_name,
+    semesterName: resolvedSemesterName,
+    termLabel: invoice.term_label,
+    invoiceType:
+      invoice.invoice_type ||
+      (invoice.billing_model === "monthly"
+        ? "monthly"
+        : invoice.billing_model === "per_credit"
+          ? "per_credit"
+          : "tuition"),
+    billingModel: invoice.billing_model || "fixed_term",
+    billingPeriod: invoice.billing_period ?? null,
+    enrolledCredits: invoice.enrolled_credits ?? null,
+    perCreditRate: invoice.per_credit_rate ?? null,
+    baseTermFee: invoice.base_term_fee ?? null,
+    dueDate: invoice.due_date,
+    lineItems: invoice.line_items,
+    totalAmount: invoice.total_amount,
+  });
+
   // Sync initial gateway when opened
   useEffect(() => {
     if (open) {
@@ -103,16 +155,35 @@ export function PaymentGatewayModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           invoiceId: invoice.invoice_no,
+          invoiceUuid: resolvedInvoiceUuid,
+          existingPaymentId: resolvedExistingPaymentId,
           amount: payableAmount,
           payerReference: bkashWallet,
+          studentProfileId: resolvedStudentProfileId,
+          studentId: resolvedStudentId,
+          semesterName: resolvedSemesterName,
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       setLoading(false);
+
+      if (!res.ok) {
+        setError(
+          data.error ||
+            data.message ||
+            "Unable to initialize bKash payment session."
+        );
+        return;
+      }
 
       if (data.mode === "live_sandbox" && data.redirectUrl) {
         window.location.href = data.redirectUrl;
+        return;
+      }
+
+      if (data.mode !== "interactive_demo") {
+        setError("bKash gateway did not return a valid checkout session.");
         return;
       }
 
@@ -120,8 +191,7 @@ export function PaymentGatewayModal({
       setBkashStep("otp");
     } catch {
       setLoading(false);
-      setBkashPaymentId(`TR-BKASH-${Date.now()}`);
-      setBkashStep("otp");
+      setError("Network error while connecting to bKash gateway. Please try again.");
     }
   };
 
@@ -156,32 +226,67 @@ export function PaymentGatewayModal({
         }),
       });
 
-      const data = await res.json();
-      setLoading(false);
-
-      if (res.ok && data.status === "Completed") {
-        const recorded = studentPaymentService.recordGatewayPayment({
-          invoiceId: invoice.id,
-          amount: payableAmount,
-          gateway: "bkash",
-          trxId: data.trxID,
-          payer,
-        });
-        onSuccess(recorded.transaction, recorded.invoice);
-        onClose();
-      } else {
-        setError(data.message || "bKash sandbox payment failed.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.status !== "Completed") {
+        setLoading(false);
+        setError(data.message || data.error || "bKash sandbox payment failed.");
+        return;
       }
-    } catch {
+
+      if (supabaseSyncBridge.isLive()) {
+        const completeRes = await fetch("/api/payments/sandbox/complete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            gateway: "bkash",
+            amount: payableAmount,
+            trxId: data.trxID,
+            invoiceUuid: resolvedInvoiceUuid,
+            invoiceNo: invoice.invoice_no,
+            existingPaymentId: resolvedExistingPaymentId,
+            studentProfileId: resolvedStudentProfileId,
+            studentId: resolvedStudentId,
+            studentName: payerName,
+            departmentName: payer?.departmentName || invoice.department_name,
+            semesterName: resolvedSemesterName,
+            billingPeriod: invoice.billing_period ?? null,
+            enrolledCredits: invoice.enrolled_credits ?? null,
+            perCreditRate: invoice.per_credit_rate ?? null,
+            invoicePayload: buildSettlementInvoicePayload(),
+          }),
+        });
+        const completeData = await completeRes.json().catch(() => ({}));
+        if (!completeRes.ok || !completeData.ok || !completeData.transaction) {
+          setLoading(false);
+          setError(
+            completeData.error ||
+              "Failed to settle verified payment in institutional ledger."
+          );
+          return;
+        }
+        await Promise.all([
+          adminService.hydrateFromSupabase(true),
+          studentPaymentService.hydrateFromSupabase(studentCtx, true),
+        ]);
+        setLoading(false);
+        onSuccess(completeData.transaction, completeData.invoice || invoice);
+        onClose();
+        return;
+      }
+
       setLoading(false);
       const recorded = studentPaymentService.recordGatewayPayment({
         invoiceId: invoice.id,
         amount: payableAmount,
         gateway: "bkash",
+        trxId: data.trxID,
         payer,
       });
       onSuccess(recorded.transaction, recorded.invoice);
       onClose();
+    } catch {
+      setLoading(false);
+      setError("Network error during bKash payment execution. No charge was recorded.");
     }
   };
 
@@ -205,20 +310,81 @@ export function PaymentGatewayModal({
         body: JSON.stringify({
           amount: payableAmount,
           invoiceId: invoice.invoice_no,
+          invoiceUuid: resolvedInvoiceUuid,
+          existingPaymentId: resolvedExistingPaymentId,
+          studentProfileId: resolvedStudentProfileId,
+          studentId: resolvedStudentId,
+          semesterName: resolvedSemesterName,
           studentName: payerName,
           studentEmail: payerEmail,
         }),
       });
 
-      const data = await res.json();
-      setLoading(false);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setLoading(false);
+        setError(
+          data.error ||
+            data.message ||
+            "Unable to initialize SSLCommerz payment session."
+        );
+        return;
+      }
 
       if (data.mode === "live_sandbox" && data.redirectUrl) {
         window.location.href = data.redirectUrl;
         return;
       }
 
-      // Complete interactive simulation
+      if (data.mode !== "interactive_demo") {
+        setLoading(false);
+        setError("SSLCommerz gateway did not return a valid checkout session.");
+        return;
+      }
+
+      if (supabaseSyncBridge.isLive()) {
+        const completeRes = await fetch("/api/payments/sandbox/complete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            gateway: "sslcommerz",
+            amount: payableAmount,
+            trxId: data.tran_id,
+            invoiceUuid: resolvedInvoiceUuid,
+            invoiceNo: invoice.invoice_no,
+            existingPaymentId: resolvedExistingPaymentId,
+            studentProfileId: resolvedStudentProfileId,
+            studentId: resolvedStudentId,
+            studentName: payerName,
+            departmentName: payer?.departmentName || invoice.department_name,
+            semesterName: resolvedSemesterName,
+            billingPeriod: invoice.billing_period ?? null,
+            enrolledCredits: invoice.enrolled_credits ?? null,
+            perCreditRate: invoice.per_credit_rate ?? null,
+            invoicePayload: buildSettlementInvoicePayload(),
+          }),
+        });
+        const completeData = await completeRes.json().catch(() => ({}));
+        if (!completeRes.ok || !completeData.ok || !completeData.transaction) {
+          setLoading(false);
+          setError(
+            completeData.error ||
+              "Failed to settle verified payment in institutional ledger."
+          );
+          return;
+        }
+        await Promise.all([
+          adminService.hydrateFromSupabase(true),
+          studentPaymentService.hydrateFromSupabase(studentCtx, true),
+        ]);
+        setLoading(false);
+        onSuccess(completeData.transaction, completeData.invoice || invoice);
+        onClose();
+        return;
+      }
+
+      // Demo Mode offline simulation
+      setLoading(false);
       const recorded = studentPaymentService.recordGatewayPayment({
         invoiceId: invoice.id,
         amount: payableAmount,
@@ -231,14 +397,7 @@ export function PaymentGatewayModal({
       onClose();
     } catch {
       setLoading(false);
-      const recorded = studentPaymentService.recordGatewayPayment({
-        invoiceId: invoice.id,
-        amount: payableAmount,
-        gateway: "sslcommerz",
-        payer,
-      });
-      onSuccess(recorded.transaction, recorded.invoice);
-      onClose();
+      setError("Network error while connecting to SSLCommerz gateway. No charge was recorded.");
     }
   };
 

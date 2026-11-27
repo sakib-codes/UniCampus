@@ -15,6 +15,10 @@ export interface RoutineHeaderControlsProps {
   onChangeFilterType: (type: "all" | "theory" | "lab") => void;
   onPrint: () => void;
   onOpenCalendarModal: () => void;
+  departmentName?: string;
+  sectionName?: string;
+  semesterLabel?: string;
+  dayCounts?: Record<string, number>;
 }
 
 export const RoutineHeaderControls = memo(function RoutineHeaderControls({
@@ -26,6 +30,10 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
   onChangeFilterType,
   onPrint,
   onOpenCalendarModal,
+  departmentName,
+  sectionName,
+  semesterLabel,
+  dayCounts,
 }: RoutineHeaderControlsProps) {
   return (
     <div className="w-full space-y-3.5">
@@ -36,7 +44,9 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
             Class Routine &amp; Timetable
           </h1>
           <p className="text-xs sm:text-sm text-fg-muted mt-0.5 font-sans">
-            Semester {ACTIVE_TERM} • Section A • Dept. of Computer Science &amp; Engineering
+            {semesterLabel || ACTIVE_TERM}
+            {sectionName ? ` • ${sectionName}` : ""} •{" "}
+            {departmentName || "Academic Department"}
           </p>
         </div>
 
@@ -46,7 +56,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
             <button
               type="button"
               onClick={() => onChangeViewMode("daily")}
-              className={`relative min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              className={`relative min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                 viewMode === "daily"
                   ? "text-fg"
                   : "text-fg-muted hover:text-fg"
@@ -65,7 +75,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
             <button
               type="button"
               onClick={() => onChangeViewMode("weekly")}
-              className={`relative min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              className={`relative min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                 viewMode === "weekly"
                   ? "text-fg"
                   : "text-fg-muted hover:text-fg"
@@ -86,7 +96,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
           <button
             type="button"
             onClick={onPrint}
-            className="min-h-[38px] px-3 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             title="Print Timetable"
           >
             <Printer className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
@@ -96,7 +106,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
           <button
             type="button"
             onClick={onOpenCalendarModal}
-            className="min-h-[38px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            className="min-h-[44px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           >
             <CalendarPlus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Sync Calendar</span>
@@ -111,14 +121,15 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
           <div className="flex-1 min-w-0 bg-surface-2 border border-line rounded-xl p-1 flex items-center overflow-x-auto gap-1">
             {DAYS_LIST.map((day) => {
               const isActive = selectedDay === day;
-              const count =
-                WEEKLY_ROUTINE_DATA[day]?.filter((s) => !s.isBreak).length || 0;
+              const count = dayCounts
+                ? dayCounts[day] ?? 0
+                : WEEKLY_ROUTINE_DATA[day]?.filter((s) => !s.isBreak).length || 0;
               return (
                 <button
                   key={day}
                   type="button"
                   onClick={() => onSelectDay(day)}
-                  className={`relative flex-1 min-w-[105px] min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                  className={`relative flex-1 min-w-[105px] min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     isActive ? "text-fg font-semibold" : "text-fg-muted hover:text-fg"
                   }`}
                 >
@@ -157,7 +168,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
                   key={type}
                   type="button"
                   onClick={() => onChangeFilterType(type)}
-                  className={`relative min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer capitalize z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                  className={`relative min-h-[44px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer capitalize z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                     isActive ? "text-fg" : "text-fg-muted hover:text-fg"
                   }`}
                 >

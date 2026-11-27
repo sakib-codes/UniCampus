@@ -6,7 +6,9 @@ import {
   Bookmark,
   Check,
   Download,
+  ExternalLink,
   GraduationCap,
+  Paperclip,
   Printer,
   Share2,
   ShieldCheck,
@@ -267,6 +269,37 @@ export const NoticeCircularCanvas = React.memo(function NoticeCircularCanvas({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {/* Attachments Section */}
+          {activeNotice.attachments && activeNotice.attachments.length > 0 && (
+            <div className="rounded-xl bg-surface-2/60 border border-line p-4 sm:p-5 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                <Paperclip className="w-4 h-4 text-brand shrink-0" />
+                <span>Attached Documents ({activeNotice.attachments.length})</span>
+              </div>
+              <div className="divide-y divide-line border border-line rounded-xl bg-surface overflow-hidden">
+                {activeNotice.attachments.map((att, idx) => (
+                  <div
+                    key={`${att.url}-${idx}`}
+                    className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <span className="font-medium text-fg truncate min-w-0">
+                      {att.name}
+                    </span>
+                    <a
+                      href={att.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[44px] px-3 rounded-lg bg-brand-soft text-brand hover:bg-brand/15 font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>View / Download</span>
+                    </a>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

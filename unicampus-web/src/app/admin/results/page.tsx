@@ -34,11 +34,17 @@ import {
   type BdSubjectScoreEntry,
 } from "@/lib/gradingEngine";
 import {
+  isUuid,
   supabaseSyncBridge,
   type SyncStudentGradeRow,
 } from "@/lib/supabase/syncBridge";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { ExamTerm, ExamTermType } from "@/types/admin";
+
+interface TabulationSubjectEntry extends BdSubjectScoreEntry {
+  isGraded: boolean;
+}
 
 interface TabulationStudentRow {
   profileId: string;
@@ -48,7 +54,7 @@ interface TabulationStudentRow {
   religion?: string;
   fatherName?: string;
   motherName?: string;
-  subjects: BdSubjectScoreEntry[];
+  subjects: TabulationSubjectEntry[];
   finalGpa: number;
   gpaWithoutOptional: number;
   optionalBonusPoints: number;
@@ -56,6 +62,7 @@ interface TabulationStudentRow {
   isPass: boolean;
   failedCompulsoryCount: number;
   totalMarks: number;
+  gradedCount: number;
   meritPosition: number | null;
 }
 
@@ -69,6 +76,7 @@ const EXAM_TYPE_OPTIONS = [
 ];
 
 export default function AdminResultsPage() {
+  const { currentUser, isDeptAdmin, effectiveDeptId, isDemoMode } = useAdminAuth();
   const [tick, setTick] = useState(0);
   const [liveGrades, setLiveGrades] = useState<SyncStudentGradeRow[]>([]);
   const [selectedDeptId, setSelectedDeptId] = useState<string>("");
@@ -88,8 +96,6 @@ export default function AdminResultsPage() {
         adminService.hydrateFromSupabase(),
         bdEducationService.hydrateFromSupabase(),
       ]);
-      const grades = await supabaseSyncBridge.fetchStudentGrades();
-      setLiveGrades(grades);
       setTick((t) => t + 1);
     };
     void sync();
@@ -103,14 +109,30 @@ export default function AdminResultsPage() {
   }, []);
 
   const branding = useInstitutionBranding();
+  const lockedDeptId = isDeptAdmin ? currentUser?.department_id || null : null;
 
   const departments = useMemo(() => {
     void tick;
-    return adminService.getDepartments();
-  }, [tick]);
+    const all = adminService.getDepartments();
+    if (isDeptAdmin) {
+      return lockedDeptId ? all.filter((d) => d.id === lockedDeptId) : [];
+    }
+    return all;
+  }, [isDeptAdmin, lockedDeptId, tick]);
 
-  const activeDeptId = selectedDeptId || departments[0]?.id || "";
+  const activeDeptId = isDeptAdmin
+    ? lockedDeptId || ""
+    : selectedDeptId ||
+      (effectiveDeptId && effectiveDeptId !== "all" ? effectiveDeptId : "") ||
+      departments[0]?.id ||
+      "";
   const activeDept = departments.find((d) => d.id === activeDeptId) ?? null;
+
+  const parentProgram = useMemo(() => {
+    void tick;
+    if (!activeDept?.program_id) return null;
+    return adminService.getProgramByIdOrSlug(activeDept.program_id) ?? null;
+  }, [activeDept?.program_id, tick]);
 
   const termLabels = useMemo(() => {
     void tick;
@@ -125,17 +147,41 @@ export default function AdminResultsPage() {
 
   const examTerms = useMemo<ExamTerm[]>(() => {
     void tick;
-    return bdEducationService.getExamTerms();
-  }, [tick]);
+    return bdEducationService.getExamTerms(parentProgram?.slug);
+  }, [parentProgram?.slug, tick]);
 
   const activeExam =
     examTerms.find((e) => e.id === selectedExamId) || examTerms[0] || null;
+  const activeExamId = activeExam?.id ?? "";
 
-  const parentProgram = useMemo(() => {
-    void tick;
-    if (!activeDept?.program_id) return null;
-    return adminService.getProgramByIdOrSlug(activeDept.program_id) ?? null;
-  }, [activeDept?.program_id, tick]);
+  useEffect(() => {
+    let active = true;
+    const loadGrades = async () => {
+      if (isDemoMode) {
+        try {
+          const raw = localStorage.getItem("unicampus:all-student-grades");
+          if (raw && active) {
+            const parsed = JSON.parse(raw) as SyncStudentGradeRow[];
+            if (Array.isArray(parsed)) {
+              setLiveGrades(parsed);
+              return;
+            }
+          }
+        } catch {}
+        if (active) setLiveGrades([]);
+        return;
+      }
+
+      const grades = await supabaseSyncBridge.fetchStudentGrades(
+        activeExamId && isUuid(activeExamId) ? { examTermId: activeExamId } : undefined
+      );
+      if (active) setLiveGrades(grades);
+    };
+    void loadGrades();
+    return () => {
+      active = false;
+    };
+  }, [activeExamId, isDemoMode, tick]);
 
   const gradingScale = parentProgram?.grading_scale ?? "gpa_5";
 
@@ -151,6 +197,7 @@ export default function AdminResultsPage() {
 
   const tabulationRows = useMemo<TabulationStudentRow[]>(() => {
     void tick;
+    if (isDeptAdmin && !activeDeptId) return [];
     const students = adminService
       .getProfiles()
       .filter(
@@ -160,8 +207,18 @@ export default function AdminResultsPage() {
           (!activeDeptId || p.department_id === activeDeptId)
       );
 
+    const termFilteredGrades = activeExam
+      ? liveGrades.filter((g) => {
+          if (g.examTermId) return g.examTermId === activeExam.id;
+          if (g.examTermName) {
+            return g.examTermName.toLowerCase() === activeExam.name.toLowerCase();
+          }
+          return true;
+        })
+      : liveGrades;
+
     const gradesByStudent = new Map<string, SyncStudentGradeRow[]>();
-    for (const g of liveGrades) {
+    for (const g of termFilteredGrades) {
       const list = gradesByStudent.get(g.studentId) || [];
       list.push(g);
       gradesByStudent.set(g.studentId, list);
@@ -171,24 +228,83 @@ export default function AdminResultsPage() {
       const sid = st.student_id || `ROLL-${String(idx + 1).padStart(3, "0")}`;
       const studentGrades = gradesByStudent.get(sid) || [];
 
-      const subjectScores: BdSubjectScoreEntry[] = termSubjects.map((sub, sIdx) => {
+      const subjectScores: TabulationSubjectEntry[] = termSubjects.map((sub, sIdx) => {
         const matched = studentGrades.find(
           (g) => g.courseCode.toUpperCase() === sub.code.toUpperCase()
         );
-        const total = matched ? matched.total : 72 + ((idx * 7 + sIdx * 5) % 24);
-        const calc = calculateGradeByScale(total, gradingScale);
+        if (isDemoMode) {
+          const total = matched ? matched.total : 72 + ((idx * 7 + sIdx * 5) % 24);
+          const calc = calculateGradeByScale(total, gradingScale);
+          const gpa = matched ? matched.gpa : calc.gpa;
+          return {
+            courseCode: sub.code,
+            courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
+            totalMarks: total,
+            gpa,
+            letterGrade: matched ? matched.letterGrade : calc.letterGrade,
+            isOptionalSubject: Boolean(sub.is_optional_subject),
+            passedComponents:
+              gpa > 0 &&
+              matched?.cqPassed !== false &&
+              matched?.mcqPassed !== false &&
+              matched?.practicalPassed !== false,
+            isGraded: true,
+          };
+        }
+
+        if (!matched) {
+          return {
+            courseCode: sub.code,
+            courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
+            totalMarks: 0,
+            gpa: 0,
+            letterGrade: "Not Graded",
+            isOptionalSubject: Boolean(sub.is_optional_subject),
+            passedComponents: false,
+            isGraded: false,
+          };
+        }
+
         return {
           courseCode: sub.code,
           courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
-          totalMarks: total,
-          gpa: matched ? matched.gpa : calc.gpa,
-          letterGrade: matched ? matched.letterGrade : calc.letterGrade,
-          isOptionalSubject: Boolean(sub.is_optional_subject),
-          passedComponents: (matched ? matched.gpa : calc.gpa) > 0,
+          totalMarks: matched.total,
+          gpa: matched.gpa,
+          letterGrade: matched.letterGrade,
+          isOptionalSubject: Boolean(matched.isOptionalSubject ?? sub.is_optional_subject),
+          passedComponents:
+            matched.gpa > 0 &&
+            matched.cqPassed !== false &&
+            matched.mcqPassed !== false &&
+            matched.practicalPassed !== false,
+          isGraded: true,
         };
       });
 
-      const summary = calculateBdCombinedGpa(subjectScores);
+      const gradedSubjects = subjectScores.filter((s) => s.isGraded);
+      if (!isDemoMode && gradedSubjects.length === 0) {
+        return {
+          profileId: st.id,
+          studentId: sid,
+          classRoll: st.class_roll ?? idx + 1,
+          studentName: st.full_name,
+          religion: st.religion,
+          fatherName: st.father_name,
+          motherName: st.mother_name,
+          subjects: subjectScores,
+          finalGpa: 0,
+          gpaWithoutOptional: 0,
+          optionalBonusPoints: 0,
+          letterGrade: "Not Graded",
+          isPass: false,
+          failedCompulsoryCount: 0,
+          totalMarks: 0,
+          gradedCount: 0,
+          meritPosition: null,
+        };
+      }
+
+      const summary = calculateBdCombinedGpa(gradedSubjects);
       return {
         profileId: st.id,
         studentId: sid,
@@ -205,20 +321,24 @@ export default function AdminResultsPage() {
         isPass: summary.isPass,
         failedCompulsoryCount: summary.failedCompulsoryCount,
         totalMarks: summary.totalMarks,
+        gradedCount: gradedSubjects.length,
         meritPosition: null,
       };
     });
 
     return rankTabulationStudents(built);
-  }, [activeDeptId, gradingScale, liveGrades, termSubjects, tick]);
+  }, [activeDeptId, activeExam, gradingScale, isDemoMode, isDeptAdmin, liveGrades, termSubjects, tick]);
 
   const stats = useMemo(() => {
-    const total = tabulationRows.length;
-    const passed = tabulationRows.filter((r) => r.isPass).length;
-    const aPlus = tabulationRows.filter((r) => r.letterGrade === "A+").length;
+    const evaluated = isDemoMode
+      ? tabulationRows
+      : tabulationRows.filter((r) => r.gradedCount > 0);
+    const total = evaluated.length;
+    const passed = evaluated.filter((r) => r.isPass).length;
+    const aPlus = evaluated.filter((r) => r.letterGrade === "A+").length;
     const passRate = total > 0 ? Math.round((passed / total) * 100) : 0;
     return { total, passed, aPlus, passRate };
-  }, [tabulationRows]);
+  }, [isDemoMode, tabulationRows]);
 
   const handleTogglePublish = () => {
     if (!activeExam) return;
@@ -261,19 +381,24 @@ export default function AdminResultsPage() {
       "Grade",
       "Status",
     ];
-    const rows = tabulationRows.map((r) =>
-      [
+    const rows = tabulationRows.map((r) => {
+      const ungraded = !isDemoMode && r.gradedCount === 0;
+      return [
         r.meritPosition ? `#${r.meritPosition}` : "—",
         r.studentId,
         `"${r.studentName}"`,
-        ...r.subjects.map((s) => `${s.totalMarks} (${s.letterGrade})`),
-        r.totalMarks,
-        `+${r.optionalBonusPoints.toFixed(2)}`,
-        r.finalGpa.toFixed(2),
-        r.letterGrade,
-        r.isPass ? "PASSED" : "FAILED",
-      ].join(",")
-    );
+        ...r.subjects.map((s) =>
+          !isDemoMode && !s.isGraded
+            ? "Not Graded"
+            : `${s.totalMarks} (${s.letterGrade})`
+        ),
+        ungraded ? "—" : r.totalMarks,
+        ungraded ? "—" : `+${r.optionalBonusPoints.toFixed(2)}`,
+        ungraded ? "—" : r.finalGpa.toFixed(2),
+        ungraded ? "Not Graded" : r.letterGrade,
+        ungraded ? "NOT GRADED" : r.isPass ? "PASSED" : "FAILED",
+      ].join(",");
+    });
     const csv = [headers.join(","), ...rows].join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -334,7 +459,9 @@ export default function AdminResultsPage() {
             </label>
             <Select
               value={activeDeptId}
+              disabled={isDeptAdmin}
               onChange={(val) => {
+                if (isDeptAdmin) return;
                 setSelectedDeptId(val);
                 setSelectedTermName("");
               }}
@@ -440,7 +567,9 @@ export default function AdminResultsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line text-sm">
-                {tabulationRows.map((row) => (
+                {tabulationRows.map((row) => {
+                  const isUngraded = !isDemoMode && row.gradedCount === 0;
+                  return (
                   <tr
                     key={row.profileId}
                     className="hover:bg-surface-2/60 transition-colors"
@@ -466,23 +595,35 @@ export default function AdminResultsPage() {
                       {row.studentName}
                     </td>
                     <td className="py-3 px-4 text-right tabular-nums text-fg">
-                      {row.totalMarks.toFixed(1)}
+                      {isUngraded ? "—" : row.totalMarks.toFixed(1)}
                     </td>
                     <td className="py-3 px-4 text-right tabular-nums text-brand">
-                      {row.optionalBonusPoints > 0
+                      {isUngraded
+                        ? "—"
+                        : row.optionalBonusPoints > 0
                         ? `+${row.optionalBonusPoints.toFixed(2)}`
                         : "0.00"}
                     </td>
                     <td className="py-3 px-4 text-right font-semibold tabular-nums text-fg">
-                      {row.finalGpa.toFixed(2)}{" "}
-                      <span className="text-xs text-fg-muted">
-                        ({row.letterGrade})
-                      </span>
+                      {isUngraded ? (
+                        <span className="text-fg-muted font-normal">—</span>
+                      ) : (
+                        <>
+                          {row.finalGpa.toFixed(2)}{" "}
+                          <span className="text-xs text-fg-muted">
+                            ({row.letterGrade})
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td className="py-3 px-4">
-                      <Badge variant={row.isPass ? "success" : "danger"}>
-                        {row.isPass ? "Passed" : "Failed"}
-                      </Badge>
+                      {isUngraded ? (
+                        <Badge variant="neutral">Not Graded</Badge>
+                      ) : (
+                        <Badge variant={row.isPass ? "success" : "danger"}>
+                          {row.isPass ? "Passed" : "Failed"}
+                        </Badge>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right">
                       <Button
@@ -496,7 +637,8 @@ export default function AdminResultsPage() {
                       </Button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -628,13 +770,17 @@ export default function AdminResultsPage() {
                           )}
                         </td>
                         <td className="py-2 px-3 text-right tabular-nums text-fg">
-                          {sub.totalMarks}
+                          {!isDemoMode && !sub.isGraded ? "—" : sub.totalMarks}
                         </td>
                         <td className="py-2 px-3 text-right tabular-nums text-fg">
-                          {sub.gpa.toFixed(2)}
+                          {!isDemoMode && !sub.isGraded ? "—" : sub.gpa.toFixed(2)}
                         </td>
                         <td className="py-2 px-3 text-right font-semibold text-fg">
-                          {sub.letterGrade}
+                          {!isDemoMode && !sub.isGraded ? (
+                            <Badge variant="neutral">Not Graded</Badge>
+                          ) : (
+                            sub.letterGrade
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -648,7 +794,9 @@ export default function AdminResultsPage() {
                     {printLang === "bn" ? "মোট নম্বর" : "Total Marks"}
                   </span>
                   <strong className="text-base font-semibold text-fg tabular-nums">
-                    {reportCardStudent.totalMarks.toFixed(1)}
+                    {!isDemoMode && reportCardStudent.gradedCount === 0
+                      ? "—"
+                      : reportCardStudent.totalMarks.toFixed(1)}
                   </strong>
                 </div>
                 <div>
@@ -656,15 +804,27 @@ export default function AdminResultsPage() {
                     {printLang === "bn" ? "৪র্থ বিষয় বোনাস" : "4th Subject Bonus"}
                   </span>
                   <strong className="text-base font-semibold text-brand tabular-nums">
-                    +{reportCardStudent.optionalBonusPoints.toFixed(2)}
+                    {!isDemoMode && reportCardStudent.gradedCount === 0
+                      ? "—"
+                      : `+${reportCardStudent.optionalBonusPoints.toFixed(2)}`}
                   </strong>
                 </div>
                 <div>
                   <span className="text-fg-muted block">
                     {printLang === "bn" ? "চূড়ান্ত জিপিএ" : "Final GPA"}
                   </span>
-                  <strong className="text-base font-semibold text-success tabular-nums">
-                    {reportCardStudent.finalGpa.toFixed(2)} ({reportCardStudent.letterGrade})
+                  <strong
+                    className={`text-base font-semibold tabular-nums ${
+                      !isDemoMode && reportCardStudent.gradedCount === 0
+                        ? "text-fg-muted"
+                        : reportCardStudent.isPass
+                        ? "text-success"
+                        : "text-danger"
+                    }`}
+                  >
+                    {!isDemoMode && reportCardStudent.gradedCount === 0
+                      ? "Not Graded"
+                      : `${reportCardStudent.finalGpa.toFixed(2)} (${reportCardStudent.letterGrade})`}
                   </strong>
                 </div>
               </div>

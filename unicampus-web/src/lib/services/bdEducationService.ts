@@ -318,7 +318,7 @@ class BdEducationService {
     return readJson<PromotionRecord[]>(KEYS.PROMOTIONS, []);
   }
 
-  executeBatchPromotion(input: {
+  async executeBatchPromotion(input: {
     entries: Array<{
       studentProfileId: string;
       studentId: string;
@@ -335,10 +335,12 @@ class BdEducationService {
     }>;
     academicYear: string;
     actorName: string;
-  }): PromotionRecord[] {
+  }): Promise<PromotionRecord[]> {
     const now = new Date().toISOString();
     const newRecords: PromotionRecord[] = [];
     const client = getSupabaseClient();
+    const isLive = Boolean(client && supabaseSyncBridge.isLive());
+    const historyPayloads: Record<string, unknown>[] = [];
 
     for (const entry of input.entries) {
       const record: PromotionRecord = {
@@ -365,26 +367,80 @@ class BdEducationService {
       if (entry.status === "promoted") {
         const sems = adminService.getSemesters(entry.departmentId);
         const targetSem = sems.find((s) => s.name === entry.toTerm);
-        adminService.updateProfile(entry.studentProfileId, {
-          semester_name: entry.toTerm,
-          semester_id: targetSem?.id ?? null,
-          class_roll: entry.toRoll,
-          academic_year: input.academicYear,
-        });
+        let resolvedSemId: string | null =
+          targetSem?.id && isUuid(targetSem.id) ? targetSem.id : null;
 
-        if (client && supabaseSyncBridge.isLive() && isUuid(entry.studentProfileId)) {
-          void client
+        if (isLive && client && !resolvedSemId && isUuid(entry.departmentId)) {
+          resolvedSemId = await supabaseSyncBridge.resolveOrEnsureSemesterUuid(
+            entry.departmentId,
+            entry.toTerm,
+            adminService.getDepartmentTermLabels(entry.departmentId)
+          );
+        }
+
+        adminService.updateProfile(
+          entry.studentProfileId,
+          {
+            semester_name: entry.toTerm,
+            semester_id: resolvedSemId ?? targetSem?.id ?? null,
+            class_roll: entry.toRoll,
+            academic_year: input.academicYear,
+          },
+          input.actorName
+        );
+
+        if (isLive && client && isUuid(entry.studentProfileId)) {
+          const profileUpdates: Record<string, unknown> = {
+            class_roll: entry.toRoll,
+            academic_year: input.academicYear,
+          };
+          if (resolvedSemId) {
+            profileUpdates.semester_id = resolvedSemId;
+          }
+          const { error: profErr } = await client
+            .from("profiles")
+            .update(profileUpdates)
+            .eq("id", entry.studentProfileId);
+          if (profErr) {
+            console.warn(
+              "[bdEducationService] profile promotion update failed:",
+              profErr.message
+            );
+          }
+        }
+      } else if (entry.status === "graduated") {
+        const graduatedYearLabel = `Graduated · ${input.academicYear}`;
+        if (!isLive) {
+          adminService.updateProfile(
+            entry.studentProfileId,
+            {
+              semester_name: "Graduated",
+              semester_id: null,
+              class_roll: entry.toRoll,
+              academic_year: graduatedYearLabel,
+            },
+            input.actorName
+          );
+        } else if (client && isUuid(entry.studentProfileId)) {
+          const { error: gradErr } = await client
             .from("profiles")
             .update({
+              semester_id: null,
               class_roll: entry.toRoll,
-              academic_year: input.academicYear,
+              academic_year: graduatedYearLabel,
             })
             .eq("id", entry.studentProfileId);
+          if (gradErr) {
+            console.warn(
+              "[bdEducationService] profile graduation update failed:",
+              gradErr.message
+            );
+          }
         }
       }
 
-      if (client && supabaseSyncBridge.isLive()) {
-        void client.from("promotion_history").insert({
+      if (isLive) {
+        historyPayloads.push({
           id: record.id,
           student_profile_id: isUuid(record.student_profile_id)
             ? record.student_profile_id
@@ -406,15 +462,31 @@ class BdEducationService {
       }
     }
 
+    if (isLive && client) {
+      if (historyPayloads.length > 0) {
+        const { error: histErr } = await client
+          .from("promotion_history")
+          .insert(historyPayloads);
+        if (histErr) {
+          console.warn(
+            "[bdEducationService] promotion_history insert failed:",
+            histErr.message
+          );
+        }
+      }
+      supabaseSyncBridge.invalidate("profiles:");
+      await adminService.hydrateFromSupabase(true);
+    }
+
     const existing = this.getPromotionHistory();
     writeJson(KEYS.PROMOTIONS, [...newRecords, ...existing].slice(0, 500));
 
+    const promotedCount = newRecords.filter((r) => r.status === "promoted").length;
+    const graduatedCount = newRecords.filter((r) => r.status === "graduated").length;
     adminService.logAction({
       category: "Snapshot",
       title: "Batch Class Promotion Executed",
-      description: `Processed ${newRecords.length} students (${
-        newRecords.filter((r) => r.status === "promoted").length
-      } promoted) for ${input.academicYear}.`,
+      description: `Processed ${newRecords.length} students (${promotedCount} promoted, ${graduatedCount} graduated) for ${input.academicYear}.`,
       actor_name: input.actorName,
     });
 

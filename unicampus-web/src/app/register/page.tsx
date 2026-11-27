@@ -35,7 +35,12 @@ import {
   resolveProgramTerminology,
   type InstitutionBranding,
 } from "@/lib/programTerminology";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import {
+  supabaseSyncBridge,
+  type RegistrationFileKey,
+  type RegistrationFilesMap,
+} from "@/lib/supabase/syncBridge";
 import {
   type AcademicProgram,
   type AcademicTermName,
@@ -277,6 +282,10 @@ export default function RegisterPage() {
   const [viewMode, setViewMode] = useState<"register" | "status">("register");
   const [resubmittingProfile, setResubmittingProfile] =
     useState<Profile | null>(null);
+  const [resubmitVerifier, setResubmitVerifier] = useState("");
+  const [registrationFiles, setRegistrationFiles] =
+    useState<RegistrationFilesMap>({});
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [step, setStep] = useState<number>(0);
   const [direction, setDirection] = useState<1 | -1>(1);
   const [role, setRole] = useState<"student" | "teacher">("student");
@@ -444,9 +453,15 @@ export default function RegisterPage() {
     }
   };
 
+  const handleFileSelect = (key: RegistrationFileKey, file: File | null) => {
+    setRegistrationFiles((prev) => ({ ...prev, [key]: file }));
+    if (errorMsg) setErrorMsg("");
+  };
+
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    handleFileSelect("avatarFile", file);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
@@ -460,8 +475,12 @@ export default function RegisterPage() {
     reader.readAsDataURL(file);
   };
 
-  const handleStartReapply = (profile: Profile) => {
+  const handleStartReapply = (profile: Profile, verifier?: string) => {
     setResubmittingProfile(profile);
+    setResubmitVerifier(verifier || "");
+    setRegistrationFiles({});
+    setEmailVerified(Boolean(profile.email_verified));
+    setPhoneVerified(Boolean(profile.phone_verified));
     setCreatedProfile(null);
     setErrorMsg("");
     setDirection(1);
@@ -769,16 +788,17 @@ export default function RegisterPage() {
     goToStep(Math.min(totalFormSteps, step + 1));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (step < totalFormSteps) {
       validateAndAdvance();
       return;
     }
+    if (isSubmitting) return;
 
     setErrorMsg("");
 
-    if (!isGoogleOAuth) {
+    if (!isGoogleOAuth && !resubmittingProfile) {
       if (!password.trim() || password.length < 6) {
         setErrorMsg("Password must be at least 6 characters.");
         return;
@@ -795,251 +815,383 @@ export default function RegisterPage() {
       return;
     }
 
-    if (role === "student") {
-      const program = selectedStudentProgram;
-      const programDepts = filterDepartmentsForProgram(departments, program);
-      const selectedDept =
-        programDepts.find((d) => d.id === studentForm.deptId) ||
-        departments.find((d) => d.id === studentForm.deptId) ||
-        programDepts[0];
-      const semIdx = getSemesterIndex(
-        studentForm.semesterName,
-        program?.term_labels
-      );
-      const deptSlug = (
-        selectedDept?.code ||
-        program?.slug ||
-        studentForm.deptId.replace(/^dept-/, "") ||
-        "gen"
-      ).toLowerCase();
-
-      const requiredExams = program?.required_prior_exams ?? ["SSC", "HSC"];
-      const boardExams: BoardExamRecord[] = [];
-
-      if (
-        (requiredExams.includes("JSC") ||
-          studentForm.jscRoll.trim() ||
-          studentForm.jscGpa.trim()) &&
-        requiredExams.length > 0
-      ) {
-        boardExams.push({
-          exam: "JSC",
-          board: studentForm.jscBoard,
-          passing_year: studentForm.jscYear,
-          roll_number: studentForm.jscRoll || undefined,
-          gpa: studentForm.jscGpa || "N/A",
-        });
+    const submitLiveResubmission = async (
+      payload: Omit<Profile, "id" | "created_at">,
+      deptCode: string
+    ): Promise<Profile> => {
+      const formData = new FormData();
+      formData.append("email", payload.email);
+      formData.append("deptCode", deptCode);
+      if (resubmitVerifier.trim()) {
+        formData.append("verifier", resubmitVerifier.trim());
       }
-
-      if (requiredExams.includes("SSC")) {
-        boardExams.push({
-          exam: "SSC",
-          board: studentForm.sscBoard,
-          group: studentForm.sscGroup,
-          passing_year: studentForm.sscYear,
-          roll_number: studentForm.sscRoll,
-          registration_number: studentForm.sscRegNo,
-          gpa: studentForm.sscGpa,
-          institution: studentForm.sscInstitution || undefined,
-          marksheet_filename: studentForm.sscMarksheetName || undefined,
-        });
-      }
-
-      if (requiredExams.includes("HSC")) {
-        boardExams.push({
-          exam: "HSC",
-          board: studentForm.hscBoard,
-          group: studentForm.hscGroup,
-          passing_year: studentForm.hscYear,
-          roll_number: studentForm.hscRoll,
-          registration_number: studentForm.hscRegNo,
-          gpa: studentForm.hscGpa,
-          institution: studentForm.hscInstitution || undefined,
-          marksheet_filename: studentForm.hscMarksheetName || undefined,
-        });
-      }
-
-      const undergradDossier: UndergradDossierRecord | null =
-        requiredExams.includes("UNDERGRAD")
+      const sanitizedPayload: Omit<Profile, "id" | "created_at"> = {
+        ...payload,
+        avatar_url:
+          payload.avatar_url?.startsWith("data:") ||
+          payload.avatar_url?.startsWith("blob:")
+            ? ""
+            : payload.avatar_url,
+        admission_payment: payload.admission_payment
           ? {
-              degree: studentForm.undergradDegree.trim(),
-              university: studentForm.undergradUniversity.trim(),
-              department: studentForm.undergradDepartment.trim() || undefined,
-              passing_year: studentForm.undergradYear.trim(),
-              cgpa: studentForm.undergradCgpa.trim(),
-              transcript_filename:
-                studentForm.undergradTranscriptName || undefined,
+              ...payload.admission_payment,
+              slip_preview_url:
+                payload.admission_payment.slip_preview_url?.startsWith("data:") ||
+                payload.admission_payment.slip_preview_url?.startsWith("blob:")
+                  ? undefined
+                  : payload.admission_payment.slip_preview_url,
             }
-          : null;
-
-      const isSchool = isSchoolOrCollegeTier(program?.tier_category);
-      const isSecondaryGroupClass =
-        program?.tier_category === "secondary" &&
-        (studentForm.semesterName === "Class 9" ||
-          studentForm.semesterName === "Class 10");
-      const effectiveAcademicGroup =
-        program?.tier_category === "higher_secondary" || isSecondaryGroupClass
-          ? studentForm.academicGroup || "Science"
-          : null;
-
-      const studentPayload: Omit<Profile, "id" | "created_at"> = {
-        full_name: `${studentForm.firstName.trim()} ${studentForm.lastName.trim()}`.trim(),
-        email: studentForm.email.trim().toLowerCase(),
-        phone: studentForm.phone.trim(),
-        role: "student" as UserRoleType,
-        program_id: program?.id || null,
-        department_id: selectedDept?.id || studentForm.deptId || "dept-general",
-        department_name:
-          selectedDept?.name || program?.name || "General Academic Unit",
-        program_name: isSchool
-          ? program?.name || studentForm.programName.trim()
-          : studentForm.programName.trim() || program?.name || null,
-        academic_group: effectiveAcademicGroup,
-        student_id: resubmittingProfile?.student_id || null,
-        teacher_code: null,
-        semester_name: studentForm.semesterName,
-        academic_year: getAcademicYearForSemester(studentForm.semesterName),
-        semester_id: `sem-${deptSlug}-${semIdx}`,
-        avatar_url: studentForm.photoUrl || "",
-        is_approved: false,
-        account_status: "pending",
-        date_of_birth: studentForm.dateOfBirth,
-        gender: studentForm.gender,
-        blood_group: studentForm.bloodGroup,
-        religion: studentForm.religion,
-        nationality: studentForm.nationality,
-        id_document_type: studentForm.idDocumentType,
-        nid_or_birth_cert: studentForm.nidOrBirthCert.trim(),
-        father_name: studentForm.fatherName.trim(),
-        father_phone: studentForm.fatherPhone.trim(),
-        mother_name: studentForm.motherName.trim(),
-        mother_phone: studentForm.motherPhone.trim(),
-        emergency_phone: studentForm.fatherPhone.trim(),
-        present_address: studentForm.presentAddress.trim(),
-        permanent_address:
-          studentForm.permanentAddress.trim() ||
-          studentForm.presentAddress.trim(),
-        board_exams: boardExams,
-        undergrad_dossier: undergradDossier,
-        admission_payment: {
-          method: studentForm.paymentMethod,
-          trx_id: studentForm.paymentTrxId.trim(),
-          amount: studentForm.paymentAmount.trim() || "15000",
-          paid_date:
-            studentForm.paymentDate || new Date().toISOString().slice(0, 10),
-          slip_filename: studentForm.paymentSlipName || undefined,
-          slip_preview_url: studentForm.paymentSlipPreviewUrl || undefined,
-        },
-        email_verified: emailVerified,
-        phone_verified: phoneVerified,
+          : payload.admission_payment,
       };
+      formData.append("payload", JSON.stringify(sanitizedPayload));
 
-      const profile = resubmittingProfile
-        ? adminService.resubmitProfile(resubmittingProfile.id, studentPayload) ||
-          adminService.createProfile(studentPayload)
-        : adminService.createProfile(studentPayload);
-
-      if (!resubmittingProfile && supabaseSyncBridge.isLive()) {
-        const deptCode = selectedDept?.code || deptSlug.toUpperCase();
-        if (isGoogleOAuth) {
-          void supabaseSyncBridge.completeOAuthProfile(
-            { ...studentPayload, student_id: profile.student_id },
-            deptCode
-          );
-        } else {
-          void supabaseSyncBridge.signUpWithProfile(
-            studentPayload.email,
-            password,
-            { ...studentPayload, student_id: profile.student_id },
-            deptCode
-          );
+      const fileKeys: RegistrationFileKey[] = [
+        "avatarFile",
+        "paymentSlipFile",
+        "sscMarksheetFile",
+        "hscMarksheetFile",
+        "undergradTranscriptFile",
+        "transferCertFile",
+        "cvFile",
+        "certificateFile",
+      ];
+      for (const key of fileKeys) {
+        const f = registrationFiles[key];
+        if (f instanceof File) {
+          formData.append(key, f);
         }
       }
 
-      setResubmittingProfile(null);
-      setCreatedProfile(profile);
-    } else {
-      const program = selectedTeacherProgram;
-      const programDepts = filterDepartmentsForProgram(departments, program);
-      const selectedDept =
-        programDepts.find((d) => d.id === teacherForm.deptId) ||
-        departments.find((d) => d.id === teacherForm.deptId) ||
-        programDepts[0];
+      const headers: Record<string, string> = {};
+      const client = getSupabaseClient();
+      if (client) {
+        const { data: sessionData } = await client.auth.getSession();
+        if (sessionData.session?.access_token) {
+          headers.Authorization = `Bearer ${sessionData.session.access_token}`;
+        }
+      }
 
-      const teacherPayload: Omit<Profile, "id" | "created_at"> = {
-        full_name: `${teacherForm.firstName.trim()} ${teacherForm.lastName.trim()}`.trim(),
-        email: teacherForm.email.trim().toLowerCase(),
-        phone: teacherForm.phone.trim(),
-        role: "teacher" as UserRoleType,
-        program_id: program?.id || selectedDept?.program_id || null,
-        department_id: selectedDept?.id || teacherForm.deptId || "dept-general",
-        department_name:
-          selectedDept?.name || program?.name || "General Academic Unit",
-        student_id: null,
-        teacher_code: resubmittingProfile?.teacher_code || null,
-        semester_id: null,
-        semester_name: null,
-        avatar_url: teacherForm.photoUrl || "",
-        is_approved: false,
-        account_status: "pending",
-        date_of_birth: teacherForm.dateOfBirth,
-        gender: teacherForm.gender,
-        blood_group: teacherForm.bloodGroup,
-        nationality: teacherForm.nationality,
-        id_document_type: "NID",
-        nid_or_birth_cert: teacherForm.nidNumber.trim(),
-        emergency_phone: teacherForm.emergencyPhone.trim(),
-        present_address: teacherForm.presentAddress.trim(),
-        permanent_address:
-          teacherForm.permanentAddress.trim() ||
-          teacherForm.presentAddress.trim(),
-        teacher_qualifications: {
-          designation: teacherForm.designation,
-          employment_type: teacherForm.employmentType,
-          highest_degree: teacherForm.highestDegree,
-          undergrad_degree: teacherForm.undergradDegree.trim(),
-          undergrad_university: teacherForm.undergradUniversity.trim(),
-          undergrad_year: teacherForm.undergradYear.trim(),
-          undergrad_cgpa: teacherForm.undergradCgpa.trim(),
-          postgrad_degree: teacherForm.postgradDegree.trim() || undefined,
-          postgrad_university:
-            teacherForm.postgradUniversity.trim() || undefined,
-          postgrad_year: teacherForm.postgradYear.trim() || undefined,
-          experience_years: teacherForm.experienceYears,
-          specialization: teacherForm.specialization.trim(),
-          cv_filename: teacherForm.cvFilename || undefined,
-          certificate_filename: teacherForm.certificateFilename || undefined,
-        },
-        email_verified: emailVerified,
-        phone_verified: phoneVerified,
+      const res = await fetch("/api/register/resubmit", {
+        method: "POST",
+        headers,
+        body: formData,
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        profile?: Profile;
+        error?: string;
       };
+      if (!res.ok || !json.profile) {
+        throw new Error(
+          json.error || "Failed to resubmit your corrected application."
+        );
+      }
+      return json.profile;
+    };
 
-      const profile = resubmittingProfile
-        ? adminService.resubmitProfile(resubmittingProfile.id, teacherPayload) ||
-          adminService.createProfile(teacherPayload)
-        : adminService.createProfile(teacherPayload);
+    setIsSubmitting(true);
+    try {
+      if (role === "student") {
+        const program = selectedStudentProgram;
+        const programDepts = filterDepartmentsForProgram(departments, program);
+        const selectedDept =
+          programDepts.find((d) => d.id === studentForm.deptId) ||
+          departments.find((d) => d.id === studentForm.deptId) ||
+          programDepts[0];
+        const semIdx = getSemesterIndex(
+          studentForm.semesterName,
+          program?.term_labels
+        );
+        const deptSlug = (
+          selectedDept?.code ||
+          program?.slug ||
+          studentForm.deptId.replace(/^dept-/, "") ||
+          "gen"
+        ).toLowerCase();
 
-      if (!resubmittingProfile && supabaseSyncBridge.isLive()) {
+        const requiredExams = program?.required_prior_exams ?? ["SSC", "HSC"];
+        const boardExams: BoardExamRecord[] = [];
+        const existingSsc = resubmittingProfile?.board_exams?.find(
+          (b) => b.exam === "SSC"
+        );
+        const existingHsc = resubmittingProfile?.board_exams?.find(
+          (b) => b.exam === "HSC"
+        );
+
+        if (
+          (requiredExams.includes("JSC") ||
+            studentForm.jscRoll.trim() ||
+            studentForm.jscGpa.trim()) &&
+          requiredExams.length > 0
+        ) {
+          boardExams.push({
+            exam: "JSC",
+            board: studentForm.jscBoard,
+            passing_year: studentForm.jscYear,
+            roll_number: studentForm.jscRoll || undefined,
+            gpa: studentForm.jscGpa || "N/A",
+          });
+        }
+
+        if (requiredExams.includes("SSC")) {
+          boardExams.push({
+            exam: "SSC",
+            board: studentForm.sscBoard,
+            group: studentForm.sscGroup,
+            passing_year: studentForm.sscYear,
+            roll_number: studentForm.sscRoll,
+            registration_number: studentForm.sscRegNo,
+            gpa: studentForm.sscGpa,
+            institution: studentForm.sscInstitution || undefined,
+            marksheet_filename: studentForm.sscMarksheetName || undefined,
+            marksheet_url: existingSsc?.marksheet_url,
+          });
+        }
+
+        if (requiredExams.includes("HSC")) {
+          boardExams.push({
+            exam: "HSC",
+            board: studentForm.hscBoard,
+            group: studentForm.hscGroup,
+            passing_year: studentForm.hscYear,
+            roll_number: studentForm.hscRoll,
+            registration_number: studentForm.hscRegNo,
+            gpa: studentForm.hscGpa,
+            institution: studentForm.hscInstitution || undefined,
+            marksheet_filename: studentForm.hscMarksheetName || undefined,
+            marksheet_url: existingHsc?.marksheet_url,
+          });
+        }
+
+        const undergradDossier: UndergradDossierRecord | null =
+          requiredExams.includes("UNDERGRAD")
+            ? {
+                degree: studentForm.undergradDegree.trim(),
+                university: studentForm.undergradUniversity.trim(),
+                department: studentForm.undergradDepartment.trim() || undefined,
+                passing_year: studentForm.undergradYear.trim(),
+                cgpa: studentForm.undergradCgpa.trim(),
+                transcript_filename:
+                  studentForm.undergradTranscriptName || undefined,
+                transcript_url:
+                  resubmittingProfile?.undergrad_dossier?.transcript_url,
+              }
+            : null;
+
+        const isSchool = isSchoolOrCollegeTier(program?.tier_category);
+        const isSecondaryGroupClass =
+          program?.tier_category === "secondary" &&
+          (studentForm.semesterName === "Class 9" ||
+            studentForm.semesterName === "Class 10");
+        const effectiveAcademicGroup =
+          program?.tier_category === "higher_secondary" || isSecondaryGroupClass
+            ? studentForm.academicGroup || "Science"
+            : null;
+
+        const studentPayload: Omit<Profile, "id" | "created_at"> = {
+          full_name: `${studentForm.firstName.trim()} ${studentForm.lastName.trim()}`.trim(),
+          email: studentForm.email.trim().toLowerCase(),
+          phone: studentForm.phone.trim(),
+          role: "student" as UserRoleType,
+          program_id: program?.id || null,
+          department_id: selectedDept?.id || studentForm.deptId || "dept-general",
+          department_name:
+            selectedDept?.name || program?.name || "General Academic Unit",
+          program_name: isSchool
+            ? program?.name || studentForm.programName.trim()
+            : studentForm.programName.trim() || program?.name || null,
+          academic_group: effectiveAcademicGroup,
+          student_id: resubmittingProfile?.student_id || null,
+          teacher_code: null,
+          semester_name: studentForm.semesterName,
+          academic_year: getAcademicYearForSemester(studentForm.semesterName),
+          semester_id: `sem-${deptSlug}-${semIdx}`,
+          avatar_url: studentForm.photoUrl || "",
+          is_approved: false,
+          account_status: "pending",
+          date_of_birth: studentForm.dateOfBirth,
+          gender: studentForm.gender,
+          blood_group: studentForm.bloodGroup,
+          religion: studentForm.religion,
+          nationality: studentForm.nationality,
+          id_document_type: studentForm.idDocumentType,
+          nid_or_birth_cert: studentForm.nidOrBirthCert.trim(),
+          father_name: studentForm.fatherName.trim(),
+          father_phone: studentForm.fatherPhone.trim(),
+          mother_name: studentForm.motherName.trim(),
+          mother_phone: studentForm.motherPhone.trim(),
+          emergency_phone: studentForm.fatherPhone.trim(),
+          present_address: studentForm.presentAddress.trim(),
+          permanent_address:
+            studentForm.permanentAddress.trim() ||
+            studentForm.presentAddress.trim(),
+          board_exams: boardExams,
+          undergrad_dossier: undergradDossier,
+          admission_payment: {
+            method: studentForm.paymentMethod,
+            trx_id: studentForm.paymentTrxId.trim(),
+            amount: studentForm.paymentAmount.trim() || "15000",
+            paid_date:
+              studentForm.paymentDate || new Date().toISOString().slice(0, 10),
+            slip_filename: studentForm.paymentSlipName || undefined,
+            slip_preview_url:
+              studentForm.paymentSlipPreviewUrl ||
+              resubmittingProfile?.admission_payment?.slip_preview_url ||
+              undefined,
+          },
+          email_verified: emailVerified,
+          phone_verified: phoneVerified,
+        };
+
+        const deptCode = selectedDept?.code || deptSlug.toUpperCase();
+        let profile: Profile;
+
+        if (supabaseSyncBridge.isLive()) {
+          if (resubmittingProfile) {
+            profile = await submitLiveResubmission(studentPayload, deptCode);
+          } else {
+            const authRes = isGoogleOAuth
+              ? await supabaseSyncBridge.completeOAuthProfile(
+                  studentPayload,
+                  deptCode,
+                  registrationFiles
+                )
+              : await supabaseSyncBridge.signUpWithProfile(
+                  studentPayload.email,
+                  password,
+                  studentPayload,
+                  deptCode,
+                  registrationFiles
+                );
+            if (authRes.error || !authRes.profile) {
+              setErrorMsg(
+                authRes.error ||
+                  "Registration could not be completed. Please review your details and try again."
+              );
+              return;
+            }
+            profile = authRes.profile;
+          }
+        } else {
+          profile = resubmittingProfile
+            ? adminService.resubmitProfile(resubmittingProfile.id, studentPayload) ||
+              adminService.createProfile(studentPayload)
+            : adminService.createProfile(studentPayload);
+        }
+
+        setResubmittingProfile(null);
+        setResubmitVerifier("");
+        setRegistrationFiles({});
+        setCreatedProfile(profile);
+      } else {
+        const program = selectedTeacherProgram;
+        const programDepts = filterDepartmentsForProgram(departments, program);
+        const selectedDept =
+          programDepts.find((d) => d.id === teacherForm.deptId) ||
+          departments.find((d) => d.id === teacherForm.deptId) ||
+          programDepts[0];
+        const existingQual = resubmittingProfile?.teacher_qualifications;
+
+        const teacherPayload: Omit<Profile, "id" | "created_at"> = {
+          full_name: `${teacherForm.firstName.trim()} ${teacherForm.lastName.trim()}`.trim(),
+          email: teacherForm.email.trim().toLowerCase(),
+          phone: teacherForm.phone.trim(),
+          role: "teacher" as UserRoleType,
+          program_id: program?.id || selectedDept?.program_id || null,
+          department_id: selectedDept?.id || teacherForm.deptId || "dept-general",
+          department_name:
+            selectedDept?.name || program?.name || "General Academic Unit",
+          student_id: null,
+          teacher_code: resubmittingProfile?.teacher_code || null,
+          semester_id: null,
+          semester_name: null,
+          avatar_url: teacherForm.photoUrl || "",
+          is_approved: false,
+          account_status: "pending",
+          date_of_birth: teacherForm.dateOfBirth,
+          gender: teacherForm.gender,
+          blood_group: teacherForm.bloodGroup,
+          nationality: teacherForm.nationality,
+          id_document_type: "NID",
+          nid_or_birth_cert: teacherForm.nidNumber.trim(),
+          emergency_phone: teacherForm.emergencyPhone.trim(),
+          present_address: teacherForm.presentAddress.trim(),
+          permanent_address:
+            teacherForm.permanentAddress.trim() ||
+            teacherForm.presentAddress.trim(),
+          teacher_qualifications: {
+            designation: teacherForm.designation,
+            employment_type: teacherForm.employmentType,
+            highest_degree: teacherForm.highestDegree,
+            undergrad_degree: teacherForm.undergradDegree.trim(),
+            undergrad_university: teacherForm.undergradUniversity.trim(),
+            undergrad_year: teacherForm.undergradYear.trim(),
+            undergrad_cgpa: teacherForm.undergradCgpa.trim(),
+            postgrad_degree: teacherForm.postgradDegree.trim() || undefined,
+            postgrad_university:
+              teacherForm.postgradUniversity.trim() || undefined,
+            postgrad_year: teacherForm.postgradYear.trim() || undefined,
+            experience_years: teacherForm.experienceYears,
+            specialization: teacherForm.specialization.trim(),
+            cv_filename: teacherForm.cvFilename || undefined,
+            cv_url: existingQual?.cv_url,
+            certificate_filename: teacherForm.certificateFilename || undefined,
+            certificate_url: existingQual?.certificate_url,
+          },
+          email_verified: emailVerified,
+          phone_verified: phoneVerified,
+        };
+
         const deptCode =
           selectedDept?.code ||
           teacherForm.deptId.replace(/^dept-/, "").toUpperCase();
-        if (isGoogleOAuth) {
-          void supabaseSyncBridge.completeOAuthProfile(
-            { ...teacherPayload, teacher_code: profile.teacher_code },
-            deptCode
-          );
-        } else {
-          void supabaseSyncBridge.signUpWithProfile(
-            teacherPayload.email,
-            password,
-            { ...teacherPayload, teacher_code: profile.teacher_code },
-            deptCode
-          );
-        }
-      }
+        let profile: Profile;
 
-      setResubmittingProfile(null);
-      setCreatedProfile(profile);
+        if (supabaseSyncBridge.isLive()) {
+          if (resubmittingProfile) {
+            profile = await submitLiveResubmission(teacherPayload, deptCode);
+          } else {
+            const authRes = isGoogleOAuth
+              ? await supabaseSyncBridge.completeOAuthProfile(
+                  teacherPayload,
+                  deptCode,
+                  registrationFiles
+                )
+              : await supabaseSyncBridge.signUpWithProfile(
+                  teacherPayload.email,
+                  password,
+                  teacherPayload,
+                  deptCode,
+                  registrationFiles
+                );
+            if (authRes.error || !authRes.profile) {
+              setErrorMsg(
+                authRes.error ||
+                  "Faculty registration could not be completed. Please review your details and try again."
+              );
+              return;
+            }
+            profile = authRes.profile;
+          }
+        } else {
+          profile = resubmittingProfile
+            ? adminService.resubmitProfile(resubmittingProfile.id, teacherPayload) ||
+              adminService.createProfile(teacherPayload)
+            : adminService.createProfile(teacherPayload);
+        }
+
+        setResubmittingProfile(null);
+        setResubmitVerifier("");
+        setRegistrationFiles({});
+        setCreatedProfile(profile);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "An unexpected error occurred during submission. Please try again."
+      );
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -1381,6 +1533,7 @@ export default function RegisterPage() {
                           step={step >= 3 ? step - 1 : step}
                           form={studentForm}
                           onChange={updateStudent}
+                          onFileSelect={handleFileSelect}
                           departments={departments}
                           enabledPrograms={enabledPrograms}
                           selectedProgram={selectedStudentProgram}
@@ -1392,6 +1545,7 @@ export default function RegisterPage() {
                           step={step >= 3 ? step - 1 : step}
                           form={teacherForm}
                           onChange={updateTeacher}
+                          onFileSelect={handleFileSelect}
                           departments={departments}
                           enabledPrograms={enabledPrograms}
                           selectedProgram={selectedTeacherProgram}
@@ -1442,7 +1596,16 @@ export default function RegisterPage() {
                           </div>
                         </div>
 
-                        {!isGoogleOAuth ? (
+                        {resubmittingProfile ? (
+                          <div className="p-3.5 rounded-xl bg-brand-soft/50 border border-brand/25 text-xs text-fg">
+                            <span className="font-semibold text-brand">
+                              Account Credentials Preserved
+                            </span>
+                            <p className="text-fg-muted mt-0.5">
+                              Your existing account login will remain active once your updated application is verified.
+                            </p>
+                          </div>
+                        ) : !isGoogleOAuth ? (
                           <>
                             <div>
                               <div className="flex items-center justify-between mb-1.5">
@@ -1578,13 +1741,17 @@ export default function RegisterPage() {
                     variant="primary"
                     size="lg"
                     fullWidth
+                    loading={isSubmitting}
+                    disabled={isSubmitting}
                     rightIcon={<ArrowRight className="w-4 h-4" />}
                   >
                     {step < totalFormSteps
                       ? "Continue"
-                      : resubmittingProfile
-                        ? "Re-Submit Application"
-                        : "Submit Application"}
+                      : isSubmitting
+                        ? "Submitting..."
+                        : resubmittingProfile
+                          ? "Re-Submit Application"
+                          : "Submit Application"}
                   </Button>
                 )}
               </form>

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/Button";
 import { Tabs, TabPanel, TabOption } from "@/components/ui/Tabs";
 import { Toast } from "@/components/ui/Toast";
 import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
@@ -28,6 +29,8 @@ import {
 
 export default function SettingsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const isTeacher = currentUser?.role === "teacher";
   const isAdmin = currentUser?.role === "admin";
   const departments = useMemo(() => adminService.getDepartments(), []);
@@ -127,9 +130,14 @@ export default function SettingsPage() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [otherSessionsActive, setOtherSessionsActive] = useState(true);
-  const [toast, setToast] = useState<{ open: boolean; message: string }>({
+  const [toast, setToast] = useState<{
+    open: boolean;
+    message: string;
+    tone?: "success" | "danger";
+  }>({
     open: false,
     message: "",
+    tone: "success",
   });
 
   const isDirty = useMemo(
@@ -145,6 +153,14 @@ export default function SettingsPage() {
   );
 
   const handleSave = () => {
+    if (isMaintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: maintenanceReason,
+      });
+      return;
+    }
     setSavedSnapshot(form);
     try {
       localStorage.setItem(settingsStorageKey, JSON.stringify(form));
@@ -169,43 +185,87 @@ export default function SettingsPage() {
         });
       }
     }
-    setToast({ open: true, message: "Preferences saved and synced to your profile." });
+    setToast({
+      open: true,
+      tone: "success",
+      message: "Preferences saved and synced to your profile.",
+    });
   };
 
   const handleDiscard = () => {
     setForm(savedSnapshot);
-    setToast({ open: true, message: "Unsaved changes discarded" });
+    setToast({ open: true, tone: "success", message: "Unsaved changes discarded" });
   };
 
   const handleNotifyPhotoSync = useCallback(() => {
+    if (isMaintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: maintenanceReason,
+      });
+      return;
+    }
     setToast({
       open: true,
+      tone: "success",
       message: "Photo upload is synced with the Institutional ID Portal.",
     });
-  }, []);
+  }, [isMaintenanceLocked, maintenanceReason]);
 
   const handlePasswordSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
+      if (isMaintenanceLocked) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message: maintenanceReason,
+        });
+        return;
+      }
       if (!currentPassword || !newPassword || newPassword !== confirmPassword) {
         setToast({
           open: true,
+          tone: "danger",
           message: "Please verify your current and matching new password.",
         });
         return;
       }
-      if (newPassword.length < 6) {
+      if (newPassword.length < 8) {
         setToast({
           open: true,
-          message: "New password must be at least 6 characters.",
+          tone: "danger",
+          message: "New password must be at least 8 characters.",
         });
         return;
       }
       if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        if (!resolvedEmail) {
+          setToast({
+            open: true,
+            tone: "danger",
+            message: "Unable to resolve your account email for password verification.",
+          });
+          return;
+        }
+        const verifyRes = await supabaseSyncBridge.verifyCurrentPassword(
+          resolvedEmail,
+          currentPassword
+        );
+        if (!verifyRes.ok) {
+          setToast({
+            open: true,
+            tone: "danger",
+            message: verifyRes.error || "Current password is incorrect.",
+          });
+          return;
+        }
         const res = await supabaseSyncBridge.updateUserPassword(newPassword);
         if (!res.ok) {
           setToast({
             open: true,
+            tone: "danger",
             message: res.error || "Could not update password on Supabase Auth.",
           });
           return;
@@ -214,18 +274,50 @@ export default function SettingsPage() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setToast({ open: true, message: "Account password updated successfully." });
+      setToast({
+        open: true,
+        tone: "success",
+        message: "Account password updated successfully.",
+      });
     },
-    [currentPassword, newPassword, confirmPassword, isDemoMode]
+    [
+      confirmPassword,
+      currentPassword,
+      isDemoMode,
+      isMaintenanceLocked,
+      maintenanceReason,
+      newPassword,
+      resolvedEmail,
+    ]
   );
 
-  const handleSignOutOtherSessions = useCallback(() => {
+  const handleSignOutOtherSessions = useCallback(async () => {
+    if (isMaintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: maintenanceReason,
+      });
+      return;
+    }
+    if (!isDemoMode && supabaseSyncBridge.isLive()) {
+      const res = await supabaseSyncBridge.signOutOtherSessions();
+      if (!res.ok) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message: res.error || "Failed to revoke other active sessions.",
+        });
+        return;
+      }
+    }
     setOtherSessionsActive(false);
     setToast({
       open: true,
+      tone: "success",
       message: "Signed out of all other sessions.",
     });
-  }, []);
+  }, [isDemoMode, isMaintenanceLocked, maintenanceReason]);
 
   const tabs: TabOption<SettingsTab>[] = isTeacher
     ? [
@@ -291,10 +383,10 @@ export default function SettingsPage() {
           <Button
             variant="primary"
             size="sm"
-            disabled={!isDirty}
+            disabled={!isDirty || isMaintenanceLocked}
             onClick={handleSave}
             className={
-              isDirty
+              isDirty && !isMaintenanceLocked
                 ? "bg-brand text-on-brand hover:bg-brand-hover"
                 : "opacity-50 cursor-not-allowed"
             }
@@ -323,6 +415,7 @@ export default function SettingsPage() {
             form={form}
             isTeacher={isTeacher}
             isAdmin={isAdmin}
+            isMaintenanceLocked={isMaintenanceLocked}
             resolvedEmail={resolvedEmail}
             resolvedDepartment={resolvedDepartment}
             teacherCode={faculty.facultyCode}
@@ -353,6 +446,8 @@ export default function SettingsPage() {
             newPassword={newPassword}
             confirmPassword={confirmPassword}
             otherSessionsActive={otherSessionsActive}
+            isDemoMode={isDemoMode}
+            isMaintenanceLocked={isMaintenanceLocked}
             onToggleTwoFactor={(val) => updateField("twoFactor", val)}
             onCurrentPasswordChange={setCurrentPassword}
             onNewPasswordChange={setNewPassword}
@@ -366,9 +461,9 @@ export default function SettingsPage() {
       <Toast
         open={toast.open}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
-        tone="success"
+        tone={toast.tone || "success"}
         message={toast.message}
-        durationMs={3000}
+        durationMs={3500}
       />
     </div>
   );

@@ -50,17 +50,6 @@ const SCOPE_STORAGE_KEY = 'unicampus_admin_scope_dept';
 const AUTH_SCHEMA_VERSION_KEY = 'unicampus_auth_schema_version';
 const AUTH_SCHEMA_VERSION = 'v3-live';
 
-function syncSessionCookies(user: Profile | null) {
-  if (typeof document === 'undefined') return;
-  if (user) {
-    document.cookie = `uc_session=1; Path=/; SameSite=Lax; Max-Age=604800`;
-    document.cookie = `uc_role=${encodeURIComponent(user.role)}; Path=/; SameSite=Lax; Max-Age=604800`;
-  } else {
-    document.cookie = `uc_session=; Path=/; SameSite=Lax; Max-Age=0`;
-    document.cookie = `uc_role=; Path=/; SameSite=Lax; Max-Age=0`;
-  }
-}
-
 function findStudentProfile(): Profile {
   return (
     INITIAL_PROFILES.find((p) => p.id === 'user-stud-1') ||
@@ -137,12 +126,10 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
               setCurrentUser(liveProfile);
               setHasExplicitSession(true);
               localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(liveProfile));
-              syncSessionCookies(liveProfile);
               void adminService.hydrateFromSupabase();
               adminService.subscribeRealtime();
             } else {
               localStorage.removeItem(AUTH_STORAGE_KEY);
-              syncSessionCookies(null);
               setCurrentUser(null);
               setHasExplicitSession(false);
             }
@@ -221,7 +208,6 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
 
   const saveUser = (user: Profile | null) => {
     setCurrentUser(user);
-    syncSessionCookies(user);
     if (typeof window !== 'undefined') {
       if (user) {
         localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
@@ -248,6 +234,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     adminRole?: AdminRoleLevel, 
     deptId?: string
   ) => {
+    if (!isDemoMode) return;
     if (role === 'admin') {
       if (adminRole === 'dept_admin' && deptId) {
         const deptAdmin = INITIAL_PROFILES.find(
@@ -280,19 +267,23 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const loginAsStudent = () => {
+    if (!isDemoMode) return;
     saveUser(findStudentProfile());
   };
 
   const loginAsFaculty = () => {
+    if (!isDemoMode) return;
     saveUser(findFacultyProfile());
   };
 
   const loginAsAdmin = () => {
+    if (!isDemoMode) return;
     saveUser(findSuperAdminProfile());
     setActiveScopeDeptId('all');
   };
 
   const loginAsDeptAdmin = (deptId: string) => {
+    if (!isDemoMode) return;
     const deptAdmin = INITIAL_PROFILES.find(
       (p) => p.role === 'admin' && p.admin_role === 'dept_admin' && p.department_id === deptId
     );

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   CheckCircle2,
@@ -12,7 +12,12 @@ import {
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
+import {
+  fetchStudentAttendanceSummary,
+  type StudentAttendanceSummary,
+} from "@/lib/attendanceService";
 import {
   ACTIVE_TERM,
   CANONICAL_STUDENT,
@@ -20,26 +25,44 @@ import {
 } from "@/lib/canonicalCampus";
 import { resolveInstitutionTerminology } from "@/lib/programTerminology";
 import { adminService } from "@/lib/services/adminService";
+import { advisingService } from "@/lib/services/advisingService";
 import { studentPaymentService } from "@/lib/services/studentPaymentService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import type { BillingModel } from "@/types/admin";
 
 interface ExamAdmitCardModalProps {
   open: boolean;
   onClose: () => void;
+  studentProfileId?: string;
   studentName: string;
   studentId: string;
+  departmentId?: string;
   departmentName: string;
   semesterName: string;
   batch?: string;
   photoUrl?: string | null;
+  billingModel?: BillingModel;
+  enrolledCredits?: number | null;
   academicHold?: boolean;
   financialHold?: boolean;
   studentIdLabel?: string;
   termLabel?: string;
   unitLabel?: string;
   courseLabel?: string;
+  campusName?: string;
+  controllerName?: string;
 }
 
-const EXAM_SCHEDULE = [
+interface ExamScheduleRow {
+  code: string;
+  title: string;
+  date: string;
+  time: string;
+  hall: string;
+  attendance: number | null;
+}
+
+const EXAM_SCHEDULE: ExamScheduleRow[] = [
   {
     code: "CSE-3101",
     title: "Design & Analysis of Algorithms",
@@ -77,20 +100,31 @@ const EXAM_SCHEDULE = [
 export function ExamAdmitCardModal({
   open,
   onClose,
+  studentProfileId,
   studentName,
   studentId,
+  departmentId,
   departmentName,
   semesterName,
   batch,
   photoUrl,
+  billingModel,
+  enrolledCredits,
   academicHold = false,
   financialHold = false,
   studentIdLabel,
   termLabel,
   unitLabel,
   courseLabel,
+  campusName,
+  controllerName,
 }: ExamAdmitCardModalProps) {
+  const { currentUser, isDemoMode } = useAdminAuth();
   const branding = useInstitutionBranding();
+  const [financeRevision, setFinanceRevision] = useState(0);
+  const [liveDataRevision, setLiveDataRevision] = useState(0);
+  const [attendanceSummary, setAttendanceSummary] =
+    useState<StudentAttendanceSummary | null>(null);
 
   const instTerms = resolveInstitutionTerminology(adminService.getPrograms());
   const resolvedIdLabel = studentIdLabel || instTerms.studentIdLabel;
@@ -98,17 +132,155 @@ export function ExamAdmitCardModal({
   const resolvedUnitLabel = unitLabel || instTerms.unitLabel;
   const resolvedCourseLabel = courseLabel || instTerms.courseLabel;
 
+  const studentCtx = useMemo(
+    () => ({
+      id: studentProfileId ?? currentUser?.id,
+      studentId,
+      name: studentName,
+      departmentName,
+      semesterName,
+      billingModel,
+      enrolledCredits,
+    }),
+    [
+      billingModel,
+      currentUser?.id,
+      departmentName,
+      enrolledCredits,
+      semesterName,
+      studentId,
+      studentName,
+      studentProfileId,
+    ]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+
+    const bumpFinance = () => setFinanceRevision((v) => v + 1);
+    window.addEventListener("unicampus:finance-updated", bumpFinance);
+
+    void studentPaymentService.hydrateFromSupabase(studentCtx).then(() => {
+      if (!cancelled) setFinanceRevision((v) => v + 1);
+    });
+
+    if (!isDemoMode && supabaseSyncBridge.isLive()) {
+      void Promise.all([
+        adminService.hydrateFromSupabase(),
+        advisingService.hydrateFromSupabase(),
+        fetchStudentAttendanceSummary({
+          studentProfileId: studentCtx.id,
+          studentId: studentCtx.studentId,
+        }),
+      ]).then(([, , summary]) => {
+        if (cancelled) return;
+        setAttendanceSummary(summary);
+        setLiveDataRevision((v) => v + 1);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("unicampus:finance-updated", bumpFinance);
+    };
+  }, [isDemoMode, open, studentCtx]);
+
   const duesSummary = useMemo(() => {
+    void financeRevision;
     if (!open) return { totalDue: 0 };
-    const invoices = studentPaymentService.getInvoices();
+    const invoices = studentPaymentService.getInvoices(studentCtx);
     const totalDue = invoices.reduce((sum, inv) => sum + inv.due_amount, 0);
     return { totalDue };
-  }, [open]);
+  }, [financeRevision, open, studentCtx]);
 
-  const minAttendanceMet = EXAM_SCHEDULE.every((c) => c.attendance >= 75);
+  const scheduleRows = useMemo<ExamScheduleRow[]>(() => {
+    void liveDataRevision;
+    if (isDemoMode) return EXAM_SCHEDULE;
+
+    const deptSubjects = adminService.getSubjects(departmentId || undefined);
+    const deptSemesters = departmentId
+      ? adminService.getSemesters(departmentId)
+      : [];
+    const matchedSemester = deptSemesters.find(
+      (sem) =>
+        String(sem.name).trim().toLowerCase() === semesterName.trim().toLowerCase()
+    );
+    const semesterSubjects = matchedSemester
+      ? deptSubjects.filter((s) => s.semester_id === matchedSemester.id)
+      : [];
+    const fallbackSubjects =
+      semesterSubjects.length > 0 ? semesterSubjects : deptSubjects;
+
+    const subjectsByCode = new Map(
+      deptSubjects.map((s) => [s.code.trim().toUpperCase(), s])
+    );
+    const routines = adminService.getRoutines(departmentName, semesterName);
+    const routineByCode = new Map(
+      routines.map((r) => [r.subject_code.trim().toUpperCase(), r])
+    );
+
+    const submission = advisingService.getStudentSubmission(studentId);
+    const approvedCodes =
+      submission && submission.status === "approved" && submission.items.length > 0
+        ? submission.items.map((item) => item.courseCode.trim().toUpperCase())
+        : fallbackSubjects.map((s) => s.code.trim().toUpperCase());
+
+    const summaryCodes = attendanceSummary
+      ? Object.keys(attendanceSummary.byCourse)
+      : [];
+    const allCodes = Array.from(new Set([...approvedCodes, ...summaryCodes]));
+
+    return allCodes.map((code) => {
+      const sub = subjectsByCode.get(code);
+      const stat = attendanceSummary?.byCourse[code];
+      const routine = routineByCode.get(code);
+      return {
+        code,
+        title: sub?.title || stat?.courseTitle || routine?.subject_title || code,
+        date: "Exam Schedule TBA",
+        time: "Per COE Circular",
+        hall: routine?.room || "Exam Hall TBA",
+        attendance: stat && stat.totalClasses > 0 ? stat.pct : null,
+      };
+    });
+  }, [
+    attendanceSummary,
+    departmentId,
+    departmentName,
+    isDemoMode,
+    liveDataRevision,
+    semesterName,
+    studentId,
+  ]);
+
+  const loggedRows = useMemo(
+    () => scheduleRows.filter((c) => c.attendance !== null),
+    [scheduleRows]
+  );
+  const hasLoggedAttendance = loggedRows.length > 0;
+  const minAttendanceMet = loggedRows.every((c) => (c.attendance ?? 0) >= 75);
   const duesCleared = duesSummary.totalDue === 0 && !financialHold;
   const attendanceCleared = minAttendanceMet && !academicHold;
   const isFullyEligible = duesCleared && attendanceCleared;
+
+  const attendanceStatusCopy = useMemo(() => {
+    if (isDemoMode) {
+      return attendanceCleared ? "All courses ≥ 86%" : "Academic Hold / Deficit";
+    }
+    if (academicHold) return "Academic Hold Active";
+    if (!minAttendanceMet) return "Attendance Deficit (<75%)";
+    if (!hasLoggedAttendance) return "Pending sessions";
+    const lowest = Math.min(...loggedRows.map((r) => r.attendance ?? 100));
+    return `All courses ≥ ${lowest}%`;
+  }, [
+    academicHold,
+    attendanceCleared,
+    hasLoggedAttendance,
+    isDemoMode,
+    loggedRows,
+    minAttendanceMet,
+  ]);
 
   const handlePrint = () => {
     if (typeof window !== "undefined") {
@@ -137,13 +309,21 @@ export function ExamAdmitCardModal({
 
           <div
             className={`p-3 rounded-xl border flex items-center gap-2 ${
-              attendanceCleared
-                ? "bg-success-light border-success/25"
-                : "bg-danger-light border-danger/25"
+              !attendanceCleared
+                ? "bg-danger-light border-danger/25"
+                : !isDemoMode && !hasLoggedAttendance
+                ? "bg-surface-2 border-line"
+                : "bg-success-light border-success/25"
             }`}
           >
             {attendanceCleared ? (
-              <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 ${
+                  !isDemoMode && !hasLoggedAttendance
+                    ? "text-fg-muted"
+                    : "text-success"
+                }`}
+              />
             ) : (
               <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
             )}
@@ -151,10 +331,14 @@ export function ExamAdmitCardModal({
               <div className="font-semibold text-fg">Attendance (&ge;75%)</div>
               <div
                 className={`text-[11px] ${
-                  attendanceCleared ? "text-success" : "text-danger"
+                  !attendanceCleared
+                    ? "text-danger"
+                    : !isDemoMode && !hasLoggedAttendance
+                    ? "text-fg-muted"
+                    : "text-success"
                 }`}
               >
-                {attendanceCleared ? "All courses ≥ 86%" : "Academic Hold / Deficit"}
+                {attendanceStatusCopy}
               </div>
             </div>
           </div>
@@ -189,7 +373,7 @@ export function ExamAdmitCardModal({
               <Link
                 href="/payments"
                 onClick={onClose}
-                className="px-2 py-1 rounded-lg bg-surface border border-line text-[11px] font-semibold text-brand hover:bg-surface-2 shrink-0 inline-flex items-center gap-1"
+                className="min-h-[44px] px-3 py-1 rounded-lg bg-surface border border-line text-[11px] font-semibold text-brand hover:bg-surface-2 shrink-0 inline-flex items-center gap-1"
               >
                 <CreditCard className="w-3 h-3" />
                 <span>Pay</span>
@@ -236,7 +420,13 @@ export function ExamAdmitCardModal({
                 {isFullyEligible ? (
                   <span className="text-success font-semibold">CLEARED FOR HALL ENTRY</span>
                 ) : (
-                  <span className="text-warning font-semibold">PROVISIONAL PREVIEW (DUES PENDING)</span>
+                  <span className="text-warning font-semibold">
+                    {!duesCleared && !attendanceCleared
+                      ? "PROVISIONAL PREVIEW (DUES & ATTENDANCE PENDING)"
+                      : !duesCleared
+                      ? "PROVISIONAL PREVIEW (DUES PENDING)"
+                      : "PROVISIONAL PREVIEW (ATTENDANCE / ACADEMIC HOLD)"}
+                  </span>
                 )}
               </div>
             </div>
@@ -274,11 +464,15 @@ export function ExamAdmitCardModal({
               </div>
               <div>
                 <span className="text-fg-muted block text-[11px]">Batch / Session</span>
-                <strong className="text-fg">{batch || CANONICAL_STUDENT.batch}</strong>
+                <strong className="text-fg">
+                  {batch || (isDemoMode ? CANONICAL_STUDENT.batch : "Current Cohort")}
+                </strong>
               </div>
               <div className="col-span-2 sm:col-span-3">
                 <span className="text-fg-muted block text-[11px]">Examination Center</span>
-                <strong className="text-fg">{branding.name} — Main Campus</strong>
+                <strong className="text-fg">
+                  {campusName || `${branding.name} Main Campus`}
+                </strong>
               </div>
             </div>
           </div>
@@ -296,19 +490,44 @@ export function ExamAdmitCardModal({
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {EXAM_SCHEDULE.map((row) => (
-                  <tr key={row.code}>
-                    <td className="py-2.5 px-3 font-mono font-bold text-brand">{row.code}</td>
-                    <td className="py-2.5 px-3 font-medium text-fg">{row.title}</td>
-                    <td className="py-2.5 px-3 text-fg-muted">
-                      {row.date} • {row.time}
-                    </td>
-                    <td className="py-2.5 px-3 text-fg font-medium">{row.hall}</td>
-                    <td className="py-2.5 px-3 text-right font-mono font-semibold text-success">
-                      {row.attendance}%
+                {scheduleRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={5}
+                      className="py-6 px-3 text-center text-xs text-fg-muted"
+                    >
+                      No enrolled courses or attendance sessions logged yet.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  scheduleRows.map((row) => (
+                    <tr key={row.code}>
+                      <td className="py-2.5 px-3 font-mono font-bold text-brand">
+                        {row.code}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-fg">
+                        {row.title}
+                      </td>
+                      <td className="py-2.5 px-3 text-fg-muted">
+                        {row.date} • {row.time}
+                      </td>
+                      <td className="py-2.5 px-3 text-fg font-medium">
+                        {row.hall}
+                      </td>
+                      <td
+                        className={`py-2.5 px-3 text-right font-mono font-semibold ${
+                          row.attendance === null
+                            ? "text-fg-muted"
+                            : row.attendance >= 75
+                            ? "text-success"
+                            : "text-danger"
+                        }`}
+                      >
+                        {row.attendance === null ? "—" : `${row.attendance}%`}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -324,9 +543,13 @@ export function ExamAdmitCardModal({
               <p>2. Report to the examination hall at least 20 minutes prior to start time.</p>
             </div>
 
-            <div className="text-center w-48 border-t border-line pt-2 shrink-0">
-              <p className="font-semibold text-fg">Dr. M. Rezaul Karim</p>
-              <p className="text-[11px] text-fg-muted">Controller of Examinations</p>
+            <div className="text-center w-52 border-t border-line pt-2 shrink-0">
+              <p className="font-semibold text-fg">
+                {controllerName || "Office of the Controller of Examinations"}
+              </p>
+              <p className="text-[11px] text-fg-muted">
+                {branding.shortName} Examination Authority
+              </p>
             </div>
           </div>
         </div>

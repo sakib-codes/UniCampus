@@ -182,7 +182,11 @@ export default function AdminFinancePage() {
   const totalDues = useMemo(
     () =>
       scopedTransactions
-        .filter((t) => t.type === "student_fee" && (t.status === "Pending" || t.status === "Overdue"))
+        .filter(
+          (t) =>
+            (t.type === "student_fee" || t.type === "late_fine") &&
+            (t.status === "Pending" || t.status === "Overdue")
+        )
         .reduce((acc, t) => acc + t.amount, 0),
     [scopedTransactions]
   );
@@ -190,7 +194,11 @@ export default function AdminFinancePage() {
   const totalPendingDues = useMemo(
     () =>
       scopedTransactions
-        .filter((t) => t.type === "student_fee" && t.status === "Pending")
+        .filter(
+          (t) =>
+            (t.type === "student_fee" || t.type === "late_fine") &&
+            t.status === "Pending"
+        )
         .reduce((acc, t) => acc + t.amount, 0),
     [scopedTransactions]
   );
@@ -198,7 +206,11 @@ export default function AdminFinancePage() {
   const totalOverdueAmount = useMemo(
     () =>
       scopedTransactions
-        .filter((t) => t.type === "student_fee" && t.status === "Overdue")
+        .filter(
+          (t) =>
+            (t.type === "student_fee" || t.type === "late_fine") &&
+            t.status === "Overdue"
+        )
         .reduce((acc, t) => acc + t.amount, 0),
     [scopedTransactions]
   );
@@ -323,28 +335,29 @@ export default function AdminFinancePage() {
     (channel: string) => {
       if (!reminderModalSemester) return;
       const count = overdueStudentsInSelectedSemester.length;
+      const isUrgent = channel === "portal_urgent";
       adminService.createNotice({
-        title: `Tuition & Semester Dues Reminder — ${reminderModalSemester}`,
+        title: `${isUrgent ? "[Urgent] " : ""}Tuition & Semester Dues Notice — ${reminderModalSemester}`,
         body: `Dear ${currentDeptObj?.code || ""} Students (${reminderModalSemester}), please clear your pending semester tuition and fee balances via bKash, SSLCommerz, or university bank counters to avoid registration holds.`,
         category: "Finance",
         target_role: "student",
         department_id: currentDeptObj?.id || null,
         department_name: currentDeptObj?.name || "Campus Wide",
         attachments: [],
-        pinned: false,
+        pinned: isUrgent,
         author_name: currentUser?.full_name || "Finance & Accounts Office",
       });
       adminService.logAction({
         category: "Finance",
-        title: "Payment Reminders Dispatched",
-        description: `Published official dues notice & ${channel.toUpperCase()} alert for ${count} pending ${reminderModalSemester} accounts.`,
+        title: "In-App Dues Notice Published",
+        description: `Published Portal Noticeboard dues reminder (${isUrgent ? "Pinned Urgent Notice" : "Standard Notice"}) for ${count} pending ${reminderModalSemester} accounts.`,
         actor_name: currentUser?.full_name || "Finance Office",
         department_id: currentDeptObj?.id || null,
         department_name: currentDeptObj?.name,
       });
       setReminderModalSemester(null);
       showToast(
-        `Published payment reminder notice & ${channel.toUpperCase()} alert for ${count} students in ${reminderModalSemester}.`
+        `Published Portal Noticeboard dues notice for ${count} pending accounts in ${reminderModalSemester}.`
       );
     },
     [
