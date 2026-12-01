@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/theme.dart';
 
 class UcChipBar extends StatelessWidget {
@@ -20,7 +20,7 @@ class UcChipBar extends StatelessWidget {
     final colors = context.appColors;
 
     return SizedBox(
-      height: 38,
+      height: 44,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: padding,
@@ -28,30 +28,49 @@ class UcChipBar extends StatelessWidget {
         separatorBuilder: (context, index) => const SizedBox(width: AppSpacing.sm),
         itemBuilder: (context, index) {
           final isSelected = index == selectedIndex;
-          final bg = isSelected ? colors.brand : colors.surface2;
-          final fg = isSelected ? Colors.white : colors.fgMuted;
+          final isDark = Theme.of(context).brightness == Brightness.dark;
+          final bg = isSelected ? colors.brand : colors.surface;
+          final fg = isSelected ? Colors.white : colors.fg;
+          final borderColor =
+              Color.lerp(colors.line, colors.fg, isDark ? 0.08 : 0.07) ??
+                  colors.line;
 
-          return Material(
-            color: bg,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            child: InkWell(
+          return Container(
+            decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(AppRadius.md),
-              onTap: () => onSelected(index),
-              child: Container(
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: isSelected
-                      ? null
-                      : Border.all(color: colors.line, width: 1.0),
-                ),
-                child: Text(
-                  chips[index],
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                    color: fg,
+              boxShadow: isSelected
+                  ? [
+                      BoxShadow(
+                        color: colors.brand.withValues(alpha: 0.22),
+                        blurRadius: 8,
+                        offset: const Offset(0, 3),
+                      ),
+                    ]
+                  : AppShadows.subtle(context),
+            ),
+            child: Material(
+              color: bg,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                onTap: () => onSelected(index),
+                child: Container(
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    border: isSelected
+                        ? null
+                        : Border.all(color: borderColor, width: 1.0),
+                  ),
+                  child: Text(
+                    chips[index],
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          isSelected ? FontWeight.w600 : FontWeight.w500,
+                      color: fg,
+                    ),
                   ),
                 ),
               ),

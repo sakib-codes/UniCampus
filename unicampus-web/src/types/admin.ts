@@ -201,6 +201,8 @@ export interface Profile {
   office_hours?: string | null;
   social_links?: Record<string, unknown> | null;
   payout_preferences?: Record<string, unknown> | null;
+  notification_preferences?: Record<string, unknown> | null;
+  base_salary?: number | null;
 }
 
 export interface UserRole {
@@ -276,6 +278,7 @@ export interface Subject {
   type?: 'Theory' | 'Lab';
   credit_mode?: SubjectCreditMode;
   is_optional_subject?: boolean;
+  prerequisites?: string[];
   assigned_teacher_id?: string | null;
   assigned_teacher_name?: string | null;
 }
@@ -293,6 +296,25 @@ export interface ClassRoutine {
   teacher_id: string | null;
   department_name: string;
   semester_name: AcademicTermName;
+  meeting_url?: string | null;
+}
+
+export interface SectionSwapRequest {
+  id: string;
+  student_profile_id: string;
+  student_id: string | null;
+  student_name: string;
+  department_id: string | null;
+  course_code: string;
+  current_section: string;
+  requested_slot: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewed_by: string | null;
+  reviewer_note: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export type NoticeTargetRole = 'all' | 'student' | 'teacher' | 'admin';

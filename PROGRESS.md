@@ -9,9 +9,10 @@
 ## 1. Executive Parity & Milestone Summary
 
 ```
-Web Portal (Next.js 16)      [████████████████████] [x] 100% Complete (Calm Campus + Production Remediation Waves 1–4A / M1–M5)
-Mobile App (Flutter 3.47)    [██████████░░░░░░░░░░] [~] UI/Mock Complete (31 screens / 35 tests; live Supabase deferred to Wave 4B)
-Backend (Supabase/Postgres)  [████████████████████] [x] M1 Hardening & pending_drop_migration.sql Applied Live on oafekkcbcauhsgtkudke
+Web Portal (Next.js 16)      [████████████████████] [x] 100% Complete (Calm Campus + Waves 1–5 + Vitest 51/51 + Playwright 3/3)
+Mobile App (Flutter 3.50.1)  [████████████████████] [x] 100% Parity Complete (Wave 4B + Wave 6: 47 screens / 199/199 tests / 0 analyze issues)
+Backend (Supabase/Postgres)  [████████████████████] [x] M1 Hardening & pending_drop_migration.sql Applied Live + Wave 5 & 6 (34 tables, 2 Edge Functions, pg_cron)
+CI Pipeline (GitHub Actions) [████████████████████] [x] Configured (.github/workflows/ci.yml — Web + Mobile jobs)
 ```
 
 ---
@@ -68,6 +69,7 @@ Backend (Supabase/Postgres)  [████████████████�
 | **Phase 45** | Bangladesh Education System Deep ERP (Phases A–F) | Authored `20261126_bd_education_erp_extensions.sql` (`academic_sections`, `exam_terms`, `promotion_history`, `issued_certificates`, `absent_alerts`, extended `profiles` & `student_grades`); added official BD Board Combined GPA 5.00 engine (`evaluateBdSubjectPass`, `calculateBdCombinedGpa` with 4th-subject `(GP - 2.00)` bonus, `rankTabulationStudents`, `resolveReligionSubjectTitle`) and `bdEducationService.ts`; built Shift/Section/Version/Class Teacher manager (`SectionsManagerModal`) in `/admin/departments`, Official Tabulation Sheet & Bilingual English/বাংলা Report Card studio (`/admin/results`), Annual Class Promotion & Merit Roll generator (`/admin/promotion`), 1-click Monthly Tuition Batch & Stipend/Waiver modal (`MonthlyBatchFeeModal`) in `/admin/finance`, Parent/Guardian Portal (`/guardian`) with sibling switcher & morning absent alerts wired to `/teacher/attendance`, and Official Bilingual Certificates (TC/Testimonial/Bonafide) + SSC/HSC Board Form Fill-Up tracker (`/admin/certificates`); verified `tsc --noEmit` (0 errors), `npm run lint` (0 errors, 0 warnings), and Next.js production build (55/55 routes) | `[x]` |
 | **Phase 46** | Production Remediation Waves 1–3 (M1–M4: DB/RLS, Academic Honesty, Registration/Guardian APIs, SSR Auth, Payments & Attendance) | **M1 (Wave 1):** Applied `20261127_production_hardening_and_missing_sync.sql` and `pending_drop_migration.sql` live on `oafekkcbcauhsgtkudke` (5 new tables: `course_materials`, `attendance_sessions`, `attendance_records`, `direct_messages`, `student_invoices`; 6 `profiles` cols; 3 `SECURITY DEFINER` RPCs; `trg_guard_profile_privileged_columns`; 5 storage buckets with 20 unified policies; 42 indexes; 26 Realtime tables; verified live `0..6` routine constraint & 0 advisor warnings). **M2 (Wave 2A):** Replaced fabricated marks/GPA on `/admin/results`, `/admin/promotion`, `/dashboard/progress`; added Exam Term selector & BD separate pass on `/teacher/grades`; added Dept Admin scoping across Results/Promotion/Certificates and hold/per-credit billing sync on `/advising` & `/teacher/advising`. **M3 (Wave 2B):** Built `/api/register/{complete,status,resubmit}` + `/api/guardian/{lookup,ack-alert}`, fixed storage uploaders, paginated >100 profiles, removed demo notice merges on `/notices` & `/teacher/notices`. **M4 (Wave 3):** Wired `@supabase/ssr@^0.12.7` JWT/role checks in `src/proxy.ts` & `AdminAuthContext.tsx` (removing `uc_session`/`uc_role` trust); guarded OTP `sandboxCode` & added Resend email path in `/api/auth/otp/send`; implemented `/api/payments/bkash/callback`, `/api/payments/sslcommerz/callback` (`validatorserverAPI.php` + `SSLCZ_*`/`SSLCOMMERZ_*`), `/api/payments/sandbox/complete`, `paymentSettlement.ts` (`service_role`), and removed `PaymentGatewayModal` catch-block auto-paid fallback; wired live `student_invoices` + `payments` reconciliation in `studentPaymentService.ts` & `/payments`; fixed `MonthlyBatchFeeModal` `receipt_number` collision, `late_fine` in `totalDues`, null `semester_name` on `teacher_wage`, and Notice reminder labels; keyed `attendance_sessions` by `courseCode::section` + `submit_attendance_checkin` RPC -> `attendance_records` + real historical attendance % on `/dashboard`, `/teacher/attendance`, `ExamAdmitCardModal`, and `getAttendanceAlerts()` | `[x]` |
 | **Phase 47** | Production Remediation Wave 4A (M5: P2 Web Polish & Maintenance Lockdown) | Cleaned all P2 Live Mode leaks & stubs while preserving Demo Mode: hydrated `/teacher/profile` from `currentUser` + live subjects/routines/office hours; wired computed stats, user-scoped bookmarks, real `fileUrl` downloads, and honest `"Export Index (.TXT)"` in `MaterialsStatsStrip` & `/materials`; added white-label controller/campus & dynamic courses to `ExamAdmitCardModal`; added full-timetable conflict check, `building` filter, and real enrollment/capacity % in `/admin/routine`; replaced fake DB stats/env strings and blocked Live Mode `switchUserRole` in `/admin/settings` & `AdminAuthContext.tsx`; wired `signOut({ scope: "others" })` and `verifyCurrentPassword` in `/settings`; enforced `maintenanceMode` write lockdown across `AppShell`, `adminSettings.ts`, `messagesService.ts`, and non-admin write routes; scoped `/admin/users` counts & per-user random temp passwords; removed fake `142` views fallback in `/admin/notices`; polished `/students`, `/teacher/payroll` (`SalarySlipModal`, `PayoutPreferencesForm`), `/profile`, and `/routine` (real RFC 5545 `.ics` download); plus M4 polish (`ContactVerificationStep` 44px targets, `MonthlyBatchFeeModal` batch token, `bkash/callback` `merchantInvoiceNumber`, `sandbox/complete` ownership verification); verified `tsc --noEmit`, `npm run lint`, and `npm run build` (exit 0, 62/62 routes + Proxy) | `[x]` |
+| **Phase 48** | Wave 5 Web Completeness, 3P Live Mode Gating, Vitest, Playwright & CI | Implemented `/api/admin/finance/gateway-status` (admin-only masked gateway readiness) and disabled Live Mode `stu-sandbox-*` mock IPN writes in `GatewayConfigPanel`; wired real `supabase.auth.mfa` TOTP enroll/verify/unenroll in `/settings`; wired `student_inquiries` (`StudentInquiryModal`, `/teacher/dashboard`), `section_swap_requests` (`SectionSwapRequestsPanel`, `/routine`, `/admin/routine`), `student_affiliations` (`/profile`), `class_routines.meeting_url` classroom links with `/materials?course=` fallback, `subjects.prerequisites` advising validation, `profiles.notification_preferences` & `base_salary` payroll sync, and `direct_messages` `is_read`/`reactions`/`is_pinned` sync; gated `ActiveCallModal` WebRTC (`callsEnabled={isDemoMode}`) and Microsoft 365 SSO in Live Mode and removed `rememberMe` auth-bypass stub; added Vitest suite (`src/__tests__/`, 5 files / 51 tests), Playwright smoke suite (`e2e/smoke.spec.ts`, 3 tests), and `.github/workflows/ci.yml` (`web` + `mobile` jobs) | `[x]` |
 
 ---
 
@@ -76,76 +78,60 @@ Backend (Supabase/Postgres)  [████████████████�
 | Route / Component | Description | Role / Gate | Status |
 |---|---|---|---|
 | `/` & `/splash` | Animated campus database sync & splash screen | Public | `[x]` |
-| `/login` | Email/password sign-in with role redirection | Public | `[x]` |
-| `/register` | Multi-step role registration (Student / Faculty) | Public | `[x]` |
-| `/dashboard` | Student Dashboard: live lecture, timetable, pinned notice | Student | `[x]` |
-| `/dashboard/progress` | Academic audit, CGPA radial gauge, SGPA trajectory spline, GPA simulator | Student | `[x]` |
-| `/profile` | Student Profile: Personal, Academic, Activity info | Student | `[x]` |
-| `/routine` | Dual-view class timetable (mobile timeline / desktop matrix) | Student | `[x]` |
-| `/notices` & `/notices/[id]` | Noticeboard with category filters & announcement detail views | Student / All | `[x]` |
+| `/login` | Email/password & Google OAuth sign-in, role redirection, Live Mode MS SSO gate | Public | `[x]` |
+| `/register` | Multi-step BD registration (Student / Faculty), OTP, status & re-apply | Public | `[x]` |
+| `/auth/callback` | OAuth callback handoff to active portal or Google new-user registration | Public | `[x]` |
+| `/dashboard` | Student Dashboard: live lecture, timetable, pinned notice, holds | Student | `[x]` |
+| `/dashboard/progress` | Live academic audit, CGPA/BD GPA 5.00 gauge, SGPA trajectory, GPA simulator | Student | `[x]` |
+| `/profile` | Student Profile: Personal, Academic ID, Affiliations (`student_affiliations`), Admit Card & `StudentEditProfileModal` (avatar drag-and-drop & profile edit) | Student | `[x]` |
+| `/routine` | Dual-view class timetable, `meeting_url` classroom links, `.ics` export & section swap requests | Student | `[x]` |
+| `/notices` & `/notices/[id]` | Noticeboard with category filters, live attachments & announcement detail views | Student / All | `[x]` |
 | `/students` | Student Directory with batch/dept filters and instant search | Student / Faculty | `[x]` |
 | `/teachers` & `/teachers/[id]` | Faculty Directory with office hours & consultation profiles | Student / Faculty | `[x]` |
-| `/settings` | Account details, notification toggles, 2FA, Supabase sync | Student / Faculty | `[x]` |
+| `/settings` | Account details, `notification_preferences`, real TOTP MFA, sessions & password | Student / Faculty | `[x]` |
 | `/materials` | Course downloads & reference library | Student | `[x]` |
-| `/messages` | Campus messaging drawer & direct chat interface | Student / Faculty | `[x]` |
-| `/payments` | Tuition & Fee Payment Portal: bKash & SSLCommerz Sandbox, semester dues, receipts | Student | `[x]` |
+| `/messages` | Campus messaging hub (`direct_messages` Realtime, reactions/pins; WebRTC gated in Live Mode) | Student / Faculty | `[x]` |
+| `/payments` | Tuition & Fee Payment Portal: bKash & SSLCommerz callbacks, sandbox gate, receipts | Student | `[x]` |
 | `/admin/dashboard` | Executive KPI cards, pending user reviews, express notice composer | Admin (`AdminRoleGate`) | `[x]` |
 | `/admin/users` | User approvals ledger, role editor, add user modal | Admin (`AdminRoleGate`) | `[x]` |
 | `/admin/notices` | Noticeboard CRUD, audience targeting, pinned announcements | Admin (`AdminRoleGate`) | `[x]` |
-| `/admin/routine` | Interactive timetable builder with live conflict detection | Admin (`AdminRoleGate`) | `[x]` |
+| `/admin/routine` | Interactive timetable builder, `meeting_url`, conflict & swap request resolver | Admin (`AdminRoleGate`) | `[x]` |
 | `/admin/departments` | Curriculum course manager (Play–MSc, Open/Closed credit toggles) & HOD assigner | Admin (`AdminRoleGate`) | `[x]` |
 | `/admin/programs` | Modular Academic Programs ON/OFF, 6 institution presets, NCTB starter seeding & custom programs | Super Admin (`SuperAdminGate`) | `[x]` |
-| `/admin/finance` | Transactions ledger, receipts, department fees, payroll vouchers | Admin (`AdminRoleGate`) | `[x]` |
-| `/teacher/dashboard` | Faculty overview: upcoming classes, quick attendance | Teacher (`TeacherRoleGate`) | `[x]` |
+| `/admin/finance` | 5-tab finance hub + `/api/admin/finance/gateway-status` + Live Mode sandbox IPN gate | Admin (`AdminRoleGate`) | `[x]` |
+| `/teacher/dashboard` | Faculty overview, upcoming classes, student inquiries (`student_inquiries`), notices | Teacher (`TeacherRoleGate`) | `[x]` |
 | `/teacher/attendance` | QR scanner & student attendance session logger | Teacher (`TeacherRoleGate`) | `[x]` |
 | `/teacher/grades` | Semester grade submission & evaluation matrix | Teacher (`TeacherRoleGate`) | `[x]` |
 | `/teacher/materials` | Course material upload & resource manager | Teacher (`TeacherRoleGate`) | `[x]` |
 | `/teacher/notices` | Faculty circular feed, scope filters & notice detail modal | Teacher (`TeacherRoleGate`) | `[x]` |
 | `/teacher/profile` | Faculty dossier, live availability switcher & course quick-links | Teacher (`TeacherRoleGate`) | `[x]` |
 | `/teacher/routine` | Faculty assigned lecture timetable across departments | Teacher (`TeacherRoleGate`) | `[x]` |
-| `/profile/edit` | Avatar drag-and-drop & profile editing modal | Student / Faculty | `[x]` |
 | `/advising` & `/assignments` | Course Advising Studio (clash check, hold gate, per-credit sync) & Assignment Submissions | Student | `[x]` |
 | `/guardian` & `/forgot-password` | Rate-limited Parent/Guardian lookup/alert portal & Supabase Auth password recovery | Public | `[x]` |
+| `/student`, `/teacher`, `/admin` | Role-root redirect routes to `/dashboard`, `/teacher/dashboard`, and `/admin/dashboard` | Role Redirects | `[x]` |
 | `/teacher/{advising,assignments,payroll}` | Advisor approval queue, assignment builder/grader, and faculty salary slip & payout portal | Teacher (`TeacherRoleGate`) | `[x]` |
 | `/admin/{results,promotion,certificates}` | BD Tabulation/Report Cards, Annual Class Promotion & Official Bilingual Certificates | Admin (`AdminRoleGate`) | `[x]` |
 | `/admin/{analytics,settings}` | At-risk attendance surveillance, analytics exports, branding, live DB diagnostics & maintenance lockdown | Admin (`AdminRoleGate`) | `[x]` |
+| **Tests & CI (`src/__tests__/`, `e2e/`, `.github/`)** | Vitest (`5` files / `51` tests), Playwright `smoke.spec.ts` (`3` tests), `.github/workflows/ci.yml` | Automated QA | `[x]` |
 
 ---
 
-## 4. Mobile App (`unicampus-mobile`) Feature Matrix *(UI/Mock Complete — Live Supabase Deferred to Wave 4B)*
+## 4. Mobile App (`unicampus-mobile`) Feature Matrix *(Wave 4B + Wave 6 Complete — Live Supabase + Demo Fallback)*
 
 | Feature / Screen | Source File | Description | Status |
 |---|---|---|---|
 | **Design System & Tokens** | `lib/src/core/theme.dart` | Calm Campus Option A Indigo, `AppColors` ThemeExtension, `AppSpacing`, `AppRadius`, `AppTypography` | `[x]` |
-| **Shared Primitives** | `lib/src/widgets/common/` | `UcCard`, `UcButton`, `UcChipBar`, `UcBadge`, `UcAvatar`, `UcSearchInput`, `UcEmptyState` | `[x]` |
-| **Adaptive Role-Based Shell** | `lib/src/widgets/shell/` | `AdaptivePortalShell`, `TopAppBar`, `BottomNavBar` (5 tabs), `MoreSheet` (Bento 2-col), `AuthController` session | `[x]` |
-| **Brand Logo & Splash** | `lib/src/features/splash/splash_screen.dart` | Animated brand splash with autoNavigate and light/dark theme support | `[x]` |
-| **Onboarding Tour (3 Steps)** | `lib/src/features/onboarding/onboarding_screen.dart` | Notices, Routine, Directory intro with custom animations | `[x]` |
-| **Auth Flow & Role Provisioning** | `lib/src/features/auth/` | Login, Register, Forgot Password, Reset Password, session management | `[x]` |
-| **Student Dashboard (Prompt 02)** | `lib/src/features/dashboard/screens/student_dashboard_screen.dart` | Live lecture hero card, 2x2 Bento KPI grid, routine preview, notices preview, direct messages | `[x]` |
-| **Class Routine Matrix (Prompt 03)** | `lib/src/features/student/screens/routine_screen.dart` | Horizontal day selector (Sun–Thu), lecture vs lab badges, room finder, teacher details | `[x]` |
-| **Academic Progress & Audit (Prompt 04)** | `lib/src/features/student/screens/progress_screen.dart` | Cumulative CGPA gauge (3.84/4.00), degree progress bar (98.5/144 Cr), semester breakdown, GPA Simulator | `[x]` |
-| **Campus Noticeboard (Prompt 05)** | `lib/src/features/student/screens/notices_screen.dart` | Categorized notices (Exam, Academic, Events, Finance), pinned/urgent tags, `NoticeDetailScreen` reader | `[x]` |
-| **Unified Messaging Hub (Prompt 06)** | `lib/src/features/messages/` | `MessagesScreen` (Instagram online notes rail, WhatsApp 72dp rows), `ChatThreadScreen`, VoIP call banner | `[x]` |
-| **Course Materials Vault (Prompt 07)** | `lib/src/features/student/screens/materials_screen.dart` | Searchable slide decks, PDFs, lab sheets with course filter chip bar and download handlers | `[x]` |
-| **Classmates Directory (Prompt 08)** | `lib/src/features/student/screens/students_screen.dart` | Peer student cards with live presence, status notes, roll number, direct message CTA | `[x]` |
-| **Faculty Directory (Prompt 08)** | `lib/src/features/student/screens/teachers_screen.dart` | Teacher cards with consultation hours, In Office/In Class status pills, detail bottom sheet | `[x]` |
-| **Digital Student ID (Prompt 09)** | `lib/src/features/student/screens/profile_screen.dart` | DCC official student card, verified badge, RFID barcode/QR code, Apple/Google wallet export | `[x]` |
-| **Portal Settings (Prompt 09)** | `lib/src/features/student/screens/settings_screen.dart` | System preferences, push notification toggles, offline routine cache, biometric unlock | `[x]` |
-| **Teacher Dashboard (Prompt 10)** | `lib/src/features/teacher/screens/teacher_dashboard_screen.dart` | Active class command card, 2x2 faculty KPIs, attendance launcher, quick actions | `[x]` |
-| **Attendance Hub (Prompt 11)** | `lib/src/features/teacher/screens/attendance_hub_screen.dart` | Live dynamic QR generator (5s refresh), manual roll-call roster with present/absent toggles | `[x]` |
-| **Gradebook Studio (Prompt 12)** | `lib/src/features/teacher/screens/gradebook_screen.dart` | Grade distribution summary, score matrix, letter grades, publish official grades CTA | `[x]` |
-| **Teacher Master Routine (Prompt 13)** | `lib/src/features/teacher/screens/teacher_routine_screen.dart` | Weekly teaching schedule with room numbers and batch tags | `[x]` |
-| **Teacher Materials Hub (Prompt 14)** | `lib/src/features/teacher/screens/teacher_materials_screen.dart` | Upload sheet for lecture slides/PDFs, published resources management | `[x]` |
-| **Teacher Notices (Prompt 15)** | `lib/src/features/teacher/screens/teacher_notices_screen.dart` | Circular & class alert composer with student broadcast trigger | `[x]` |
-| **Admin Overview Dashboard (Prompt 16)** | `lib/src/features/admin/screens/admin_dashboard_screen.dart` | Pending approvals triage card, 2x2 executive KPIs, department health & attendance overview | `[x]` |
-| **Admin User Accounts (Prompt 17)** | `lib/src/features/admin/screens/admin_users_screen.dart` | User provisioning, role assignment, pending approval triage for students and faculty | `[x]` |
-| **Admin Departments (Prompt 18)** | `lib/src/features/admin/screens/admin_departments_screen.dart` | Academic department governance, department heads, student/faculty headcount cards | `[x]` |
-| **Admin Master Routine (Prompt 19)** | `lib/src/features/admin/screens/admin_routine_screen.dart` | Classroom allocation engine, collision detector, occupied room status | `[x]` |
-| **Admin Broadcasts (Prompt 20)** | `lib/src/features/admin/screens/admin_notices_screen.dart` | Institution-wide broadcast notice publisher | `[x]` |
-| **Admin Treasury & Finance (Prompt 21)** | `lib/src/features/admin/screens/admin_finance_screen.dart` | ৳ 42.8M tuition revenue tracker, cleared vs outstanding collection, gateway audit logs | `[x]` |
-| **Admin Analytics (Prompt 22)** | `lib/src/features/admin/screens/admin_analytics_screen.dart` | Real-time campus attendance average, DAU engagement rates across departments | `[x]` |
-| **Automated Test Suite** | `test/` | 35/35 unit, widget, and interactive sheet tests passing across `widget_test.dart`, `portal_test.dart`, `screens_test.dart`, and `interactive_sheets_test.dart` (including multi-viewport mobile 320dp–412dp & landscape tests with 0 RenderFlex overflows in both Classes and Peer Circles modes) | `[x]` |
+| **Live Supabase & Engines** | `lib/src/core/services/supabase_service.dart`, `models/` | `--dart-define` Live Mode + `flutter_secure_storage`, RPCs, Realtime, Storage, Demo fallback; `academic_programs.dart`, `advising_engine.dart`, `grading_engine.dart` | `[x]` |
+| **Shared Primitives** | `lib/src/widgets/common/` | `UcCard`, `UcButton`, `UcChipBar`, `UcBadge`, `UcAvatar`, `UcSearchInput`, `UcEmptyState`, `UcAnimatedCounter`, `UcViewfinderScanner` | `[x]` |
+| **Adaptive Role-Based Shell** | `lib/src/widgets/shell/` | `AdaptivePortalShell`, `TopAppBar`, `BottomNavBar` (5 tabs), `MoreSheet` (Bento 2-col), `AuthController` live session | `[x]` |
+| **Brand Logo, Splash & Onboarding** | `lib/src/features/splash/`, `onboarding/` | Animated brand splash + 3-step tour (`splash_screen.dart`, `onboarding_screen.dart`) | `[x]` |
+| **Auth & Public Guardian Portal** | `lib/src/features/auth/`, `guardian/` | Login, Register, Forgot/Reset Password + `guardian_portal_screen.dart` (phone lookup & absent alert ack) | `[x]` |
+| **Student Core Screens (10)** | `lib/src/features/dashboard/`, `student/` | Dashboard, Routine, Progress, Notices, NoticeDetail, Materials, Students, Teachers, Profile, Settings | `[x]` |
+| **Student Phase 22–45 Screens (5)** | `lib/src/features/student/screens/` | `student_payments_screen.dart`, `student_advising_screen.dart`, `student_assignments_screen.dart`, `exam_admit_card_screen.dart`, `id_card_request_screen.dart` | `[x]` |
+| **Unified Messaging Hub (2)** | `lib/src/features/messages/` | `messages_screen.dart` (Realtime online notes, 72dp rows) & `chat_thread_screen.dart` | `[x]` |
+| **Teacher Core & Phase 22–45 (10)** | `lib/src/features/teacher/screens/` | Dashboard, Attendance Hub (`MobileScanner`), Gradebook, Routine, Materials, Notices + `teacher_advising_screen.dart`, `teacher_assignments_screen.dart`, `teacher_payroll_screen.dart`, `teacher_profile_screen.dart` | `[x]` |
+| **Admin Core & Phase 22–45 (13)** | `lib/src/features/admin/screens/` | Dashboard, Users, Departments, Routine, Notices, Finance, Analytics + `admin_programs_screen.dart`, `admin_results_screen.dart`, `admin_promotion_screen.dart`, `admin_certificates_screen.dart`, `admin_id_cards_screen.dart`, `admin_settings_screen.dart` | `[x]` |
+| **Automated Test Suite & Hygiene** | `test/` (10 files) | `199/199` tests passing (incl. `m5_admin_viewport_test.dart` `24/24` at `320x568`/`640x360`), `0` `flutter analyze` issues, `0` empty handlers, `0` `material.dart` imports (`47` screens) | `[x]` |
 
 ---
 
@@ -155,11 +141,15 @@ Backend (Supabase/Postgres)  [████████████████�
 |---|---|---|---|
 | **Core Database Schema** | `migrations/20261017_admin_portal_schema.sql` | 9 core relational tables deployed live on Supabase (`oafekkcbcauhsgtkudke`) | `[x]` |
 | **Production ERP Scale Schema** | `migrations/20261122_production_erp_scale.sql` | 7 scale tables (`advising_submissions`, `assignments`, `assignment_submissions`, `gradebook_policies`, `audit_logs`, `idempotency_keys`, `academic_id_counters`), atomic `generate_academic_id()` RPC, composite indexes | `[x]` |
-| **Row Level Security (RLS)** | Live Supabase (`production_erp_scale_rls`, `harden_rls_and_rpc_permissions`) | Scalar-subquery RLS enabled & verified across all 16 `public` tables + `storage.objects` | `[x]` |
+| **Modular & BD ERP Migrations** | `migrations/20261123_*` .. `20261126_*` | ID cards, admin sync, semester/payment checks, Wave B/C LMS & DM, modular programs, BD ERP (`34` unique `public.*` tables total across 15 migrations) | `[x]` |
+| **Row Level Security (RLS)** | Live Supabase (`production_erp_scale_rls`, `harden_rls_and_rpc_permissions`) | Scalar-subquery RLS enabled & verified across all `public` tables + `storage.objects` | `[x]` |
 | **Canonical Seed Data** | Live Supabase (`seed_canonical_campus`) | 5 departments (`CSE`, `EEE`, `BBA`, `PHARM`, `ENG`), 40 ordinal semesters (`1st`–`8th`), 19 subjects | `[x]` |
-| **Production Hardening & Live Sync** | `migrations/20261127_production_hardening_and_missing_sync.sql` | **Applied live (`oafekkcbcauhsgtkudke`):** 5 new tables (`course_materials`, `attendance_sessions`, `attendance_records`, `direct_messages`, `student_invoices`), 6 `profiles` cols, `notices.author_id`, `payments.invoice_id`, `trg_guard_profile_privileged_columns`, 3 `SECURITY DEFINER` RPCs (`get_campus_directory`, `increment_material_download`, `submit_attendance_checkin`), `rls_auto_enable()` revocation, 42 indexes, 26 Realtime tables | `[x]` |
+| **Production Hardening & Live Sync** | `migrations/20261127_production_hardening_and_missing_sync.sql` | **Applied live (`oafekkcbcauhsgtkudke`):** 5 tables (`course_materials`, `attendance_sessions`, `attendance_records`, `direct_messages`, `student_invoices`), `trg_guard_profile_privileged_columns`, 3 `SECURITY DEFINER` RPCs, 42 indexes | `[x]` |
 | **DROP & Policy-Split SQL** | `migrations/pending_drop_migration.sql` | **Applied live (`oafekkcbcauhsgtkudke`):** `class_routines` `day_of_week` `0..6`, `student_grades` per-term unique index, nullable `payments.semester_name`, 16-table RLS policy splits, unified 5-bucket `storage.objects` (20 policies), 0 advisor warnings | `[x]` |
+| **Wave 5 Schema Completeness** | `migrations/20261128_wave5_web_completeness.sql` | **Applied live (`oafekkcbcauhsgtkudke`):** `student_inquiries`, `section_swap_requests`, `student_affiliations`, `verification_otps` hardening, 6 new columns (`meeting_url`, `prerequisites`, `notification_preferences`, `base_salary`, `reactions`, `is_pinned`), `base_salary` trigger guard | `[x]` |
+| **Wave 6 Edge Functions & Cron** | `config.toml`, `functions/`, `migrations/20261128_wave6_edge_function_cron_schedules.sql` | `mark-overdue-invoices` & `cleanup-ephemeral-tokens` Edge Functions + `pg_cron`/`pg_net` Vault-guarded schedules | `[x]` |
 | **Storage Buckets** | Supabase Storage (`oafekkcbcauhsgtkudke`) | 5 buckets active: `avatars` (public 5MB), `academic-documents` (private 10MB), `assignment-submissions` (private 25MB), `notices` (public 10MB), `course-materials` (public 25MB) | `[x]` |
+| **CI Pipeline** | `.github/workflows/ci.yml` | Automated `web` (Node 24: `tsc`, `lint`, `test`, `build`, Playwright) + `mobile` (Flutter `3.50.1`: `pub get`, `analyze`, `test`) jobs | `[x]` |
 
 ---
 
@@ -167,6 +157,8 @@ Backend (Supabase/Postgres)  [████████████████�
 
 | Date | Agent / Contributor | Scope | Description |
 |---|---|---|---|
+| **2026-11-30** | Antigravity Teamwork (M6) | Monorepo Docs | Synced `PROGRESS.md`, `BUGS_AND_DEBT.md`, `WEB_CONTEXT.md`, `MOBILE_CONTEXT.md`, `BACKEND_CONTEXT.md`, and `TESTING_AND_VERIFICATION.md` with verified disk state (`47` Web pages + `16` APIs, `47` Mobile screens / `199/199` tests / `0` analyze issues, `15` SQL migrations / `34` tables, `2` Edge Functions, `.github/workflows/ci.yml`), fixed stale workspace `file:///` links, and ensured `< 350` lines/file. |
+| **2026-11-28** | Antigravity Teamwork (M2–M5) | `unicampus-mobile`, `unicampus-web`, `unicampus-supabase`, CI | **Completed Wave 4B + Wave 6 Mobile Parity, Wave 5 Web Completeness, Edge Functions & CI:** Added `20261128_wave5_web_completeness.sql` (`student_inquiries`, `section_swap_requests`, `student_affiliations`, 6 columns, `base_salary` trigger guard), `20261128_wave6_edge_function_cron_schedules.sql`, and Edge Functions `mark-overdue-invoices` & `cleanup-ephemeral-tokens`; wired `/api/admin/finance/gateway-status`, real `supabase.auth.mfa` TOTP, Wave 5 modules, and Live Mode 3P gating (`ActiveCallModal` `callsEnabled={isDemoMode}`, Microsoft 365 SSO block, `GatewayConfigPanel` IPN gate); added Vitest (`5` files / `51` tests), Playwright `smoke.spec.ts` (`3` tests), and `.github/workflows/ci.yml`; completed Mobile Wave 4B (`SupabaseService`, `AuthController`, `qr_flutter`, `mobile_scanner`, `file_picker`, `flutter_secure_storage`, 10 empty handlers fixed) and Wave 6 Phase 22–45 (`47` screens, `199/199` tests passing across 10 files incl. `24/24` `m5_admin_viewport_test.dart`, `0` `flutter analyze` issues, `0` `material.dart` imports). |
 | **2026-11-27** | Antigravity Teamwork (M1–M5) | `unicampus-web` & `unicampus-supabase` | **Completed Production Remediation Waves 1–4A (M1–M5):** Applied `20261127_production_hardening_and_missing_sync.sql` and `pending_drop_migration.sql` live on `oafekkcbcauhsgtkudke` (verified live `0..6` routine constraint, 20 storage policies, 0 advisor warnings); eliminated fabricated marks/GPA & added Dept Admin scoping across `/admin/results`, `/admin/promotion`, `/admin/certificates`, `/teacher/grades`, `/dashboard/progress`, `/advising`; added `/api/register/*` & `/api/guardian/*` server routes, >100 profile pagination, and live notices; wired `@supabase/ssr` JWT verification in `src/proxy.ts` & `AdminAuthContext.tsx`, production OTP guard + Resend email path, bKash/SSLCommerz callback verification + `service_role` `paymentSettlement.ts` + sandbox gate, live `student_invoices` reconciliation, and concurrent `courseCode::section` attendance sessions with `attendance_records` history; completed Wave 4A P2 polish across `/teacher/profile`, `MaterialsStatsStrip`, `ExamAdmitCardModal`, `/admin/routine`, `/admin/settings`, `/settings`, `/admin/users`, `/admin/notices`, `/students`, `/teacher/payroll`, `/profile`, `/routine` (`.ics`), and `maintenanceMode` lockdown while keeping Demo Mode intact and `unicampus-mobile` untouched. **Verified:** `npx tsc --noEmit` (0 errors), `npm run lint` (0 errors/warnings), `npm run build` (Next.js 16.4.6 Turbopack, 62/62 routes + `ƒ Proxy (Middleware)`, exit 0), `git status --short unicampus-mobile` empty. |
 | **2026-11-22** | Antigravity AI | `unicampus-web` | Implemented Course Advising & Pre-Registration Studio (`/advising`) and Student Profile Avatar/Bio Uploader (`/profile` & `StudentEditProfileModal`). Restored spring morph bounce micro-interactions across SideNav, BottomTabs, Tabs, and TopBar. Cleaned 100% of ESLint unused imports. Verified 0 TS errors, 0 ESLint warnings, 90/90 role navigation checks, and 98/98 Tier 4 E2E checks passing cleanly. |
 | **2026-11-21** | Student Experience Final Remediation Worker (Iteration 3) | `unicampus-mobile` | Remediated the 4 residual RenderFlex overflow locations in `routine_screen.dart` under `Peer Circles` mode on ultra-compact 320x568 dp: restructured Propose Slot CTA banner with top Icon+Text Row and full-width `UcButton`, and replaced Study Circle card header Row with responsive `Wrap`. Added explicit automated regression test in `interactive_sheets_test.dart` asserting 0 exceptions on 320x568 dp with sliver scroll traversal. Tested all 7 viewports in both Classes and Peer Circles modes. Verified `flutter analyze` 0 issues, `flutter test` 35/35 tests passing 100%, and negative string constraint ('LIVE NOW' present, 'Live Lecture' 0 occurrences in `lib/`) strictly preserved. |

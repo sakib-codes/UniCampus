@@ -1,7 +1,7 @@
 "use client";
 
 import React, { memo } from "react";
-import { ArrowLeft, BellOff, Info, Phone, Search, Video, X } from "lucide-react";
+import { ArrowLeft, BellOff, Info, Monitor, Phone, Search, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Conversation } from "./types";
 
@@ -10,10 +10,11 @@ interface ChatHeaderProps {
   isDetailsOpen: boolean;
   isSearchInChatOpen: boolean;
   inChatSearchTerm: string;
+  callsEnabled?: boolean;
   onBackMobile: () => void;
   onToggleSearchInChat: () => void;
   onSearchTermChange: (val: string) => void;
-  onStartCall: (type: "audio" | "video") => void;
+  onStartCall: (type: "audio" | "screen") => void;
   onToggleDetails: () => void;
 }
 
@@ -22,6 +23,7 @@ export const ChatHeader = memo(function ChatHeader({
   isDetailsOpen,
   isSearchInChatOpen,
   inChatSearchTerm,
+  callsEnabled = false,
   onBackMobile,
   onToggleSearchInChat,
   onSearchTermChange,
@@ -97,25 +99,29 @@ export const ChatHeader = memo(function ChatHeader({
             <Search className="w-[18px] h-[18px]" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => onStartCall("audio")}
-            className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-9 sm:h-9 sm:min-w-0 sm:min-h-0 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
-            title="Start voice call"
-            aria-label="Start voice call"
-          >
-            <Phone className="w-[18px] h-[18px]" />
-          </button>
+          {callsEnabled && (
+            <>
+              <button
+                type="button"
+                onClick={() => onStartCall("audio")}
+                className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-9 sm:h-9 sm:min-w-0 sm:min-h-0 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                title="Start voice call"
+                aria-label="Start voice call"
+              >
+                <Phone className="w-[18px] h-[18px]" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => onStartCall("video")}
-            className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-9 sm:h-9 sm:min-w-0 sm:min-h-0 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
-            title="Start video call"
-            aria-label="Start video call"
-          >
-            <Video className="w-[18px] h-[18px]" />
-          </button>
+              <button
+                type="button"
+                onClick={() => onStartCall("screen")}
+                className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-9 sm:h-9 sm:min-w-0 sm:min-h-0 rounded-full flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                title="Start audio call with screen share"
+                aria-label="Start audio call with screen share"
+              >
+                <Monitor className="w-[18px] h-[18px]" />
+              </button>
+            </>
+          )}
 
           <button
             type="button"

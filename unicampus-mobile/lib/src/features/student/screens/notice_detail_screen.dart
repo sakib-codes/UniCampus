@@ -1,5 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
@@ -21,7 +23,14 @@ class NoticeDetailScreen extends StatelessWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.share_outlined),
+            tooltip: 'Share Notice',
             onPressed: () {
+              Clipboard.setData(
+                ClipboardData(
+                  text:
+                      '${notice.title}\n${notice.attachmentUrl ?? notice.content}',
+                ),
+              );
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(content: Text('Notice link copied to clipboard')),
               );
@@ -35,22 +44,30 @@ class NoticeDetailScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                UcBadge(
-                  label: notice.category.toUpperCase(),
-                  variant: notice.isUrgent
-                      ? UcBadgeVariant.danger
-                      : UcBadgeVariant.brand,
-                ),
-                if (notice.isPinned) ...[
-                  const SizedBox(width: AppSpacing.sm),
-                  UcBadge(
-                    label: 'PINNED',
-                    variant: UcBadgeVariant.neutral,
-                    icon: Icons.push_pin,
+                Expanded(
+                  child: Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      UcBadge(
+                        label: notice.category.toUpperCase(),
+                        variant: notice.isUrgent
+                            ? UcBadgeVariant.danger
+                            : UcBadgeVariant.brand,
+                      ),
+                      if (notice.isPinned)
+                        UcBadge(
+                          label: 'PINNED',
+                          variant: UcBadgeVariant.neutral,
+                          icon: Icons.push_pin,
+                        ),
+                    ],
                   ),
-                ],
-                const Spacer(),
+                ),
+                const SizedBox(width: AppSpacing.sm),
                 Text(
                   notice.date,
                   style: TextStyle(fontSize: 12, color: colors.fgMuted),
@@ -175,6 +192,18 @@ class NoticeDetailScreen extends StatelessWidget {
                       variant: UcButtonVariant.secondary,
                       height: 36,
                       onPressed: () {
+                        if (SupabaseService.instance.isLiveMode &&
+                            notice.attachmentUrl != null) {
+                          Clipboard.setData(
+                              ClipboardData(text: notice.attachmentUrl!));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  'Attachment link copied: ${notice.attachmentName}'),
+                            ),
+                          );
+                          return;
+                        }
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                               content: Text(

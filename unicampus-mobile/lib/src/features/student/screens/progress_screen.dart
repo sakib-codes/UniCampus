@@ -1,13 +1,19 @@
+import 'dart:async';
 import 'dart:math';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_empty_state.dart';
+import '../../auth/controllers/auth_controller.dart';
 
 class ProgressScreen extends StatefulWidget {
-  const ProgressScreen({super.key});
+  final bool embedded;
+
+  const ProgressScreen({super.key, this.embedded = false});
 
   @override
   State<ProgressScreen> createState() => _ProgressScreenState();
@@ -15,6 +21,119 @@ class ProgressScreen extends StatefulWidget {
 
 class _ProgressScreenState extends State<ProgressScreen> {
   int _selectedSplineIndex = 4; // Sem 5 selected by default
+  List<SemesterRecord> _history = List.from(MockData.academicHistory);
+  double _cgpa = 3.84;
+  double _completedCredits = 98.5;
+  double _activeCredits = 15.0;
+  StreamSubscription<List<Map<String, dynamic>>>? _gradesSub;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SupabaseService.instance.isLiveMode) {
+      _history = const [];
+      _cgpa = AuthController.instance.user.cgpa ?? 0.0;
+      _completedCredits = 0.0;
+      _activeCredits = 0.0;
+      _selectedSplineIndex = 0;
+      _initLiveGrades();
+    }
+  }
+
+  Future<void> _initLiveGrades() async {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode || supabase.client == null) return;
+    final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
+
+    try {
+      final rows = await supabase.fetchStudentGrades(studentProfileId: uid);
+      if (!mounted) return;
+      _applyGradeRows(rows);
+
+      _gradesSub?.cancel();
+      _gradesSub = supabase
+          .streamStudentGrades(studentProfileId: uid)
+          .listen((rows) {
+        if (!mounted) return;
+        _applyGradeRows(rows);
+      }, onError: (_) {});
+    } catch (_) {}
+  }
+
+  void _applyGradeRows(List<Map<String, dynamic>> rows) {
+    final grouped = <String, List<CourseProgress>>{};
+    double totalWeighted = 0.0;
+    double totalCompletedCr = 0.0;
+    double activeCr = 0.0;
+
+    for (final r in rows) {
+      final sem = (r['semester_name'] ?? 'Current Semester').toString();
+      final cr = (r['credits'] is num)
+          ? (r['credits'] as num).toDouble()
+          : double.tryParse(r['credits']?.toString() ?? '') ?? 3.0;
+      final rawGp = r['gpa'] ?? r['grade_point'];
+      final gp = (rawGp is num)
+          ? rawGp.toDouble()
+          : double.tryParse(rawGp?.toString() ?? '') ?? 0.0;
+      final grade = (r['letter_grade'] ?? r['grade'] ?? (gp > 0 ? 'A' : 'IP'))
+          .toString();
+
+      grouped.putIfAbsent(sem, () => <CourseProgress>[]).add(
+            CourseProgress(
+              code: (r['course_code'] ?? 'COURSE').toString(),
+              title: (r['course_title'] ?? r['course_code'] ?? 'Course')
+                  .toString(),
+              credits: cr,
+              grade: grade,
+              point: gp,
+            ),
+          );
+
+      if (gp > 0) {
+        totalWeighted += gp * cr;
+        totalCompletedCr += cr;
+      } else {
+        activeCr += cr;
+      }
+    }
+
+    final records = <SemesterRecord>[];
+    grouped.forEach((sem, courses) {
+      final semCr = courses.fold<double>(0.0, (s, c) => s + c.credits);
+      final semWeighted =
+          courses.fold<double>(0.0, (s, c) => s + (c.point * c.credits));
+      final sgpa = semCr > 0 ? semWeighted / semCr : 0.0;
+      records.add(
+        SemesterRecord(
+          semester: sem,
+          gpa: double.parse(sgpa.toStringAsFixed(2)),
+          credits: semCr,
+          courses: courses,
+        ),
+      );
+    });
+
+    setState(() {
+      _history = records;
+      _completedCredits = totalCompletedCr;
+      _activeCredits = activeCr;
+      _cgpa = totalCompletedCr > 0
+          ? totalWeighted / totalCompletedCr
+          : (AuthController.instance.user.cgpa ?? 0.0);
+      if (_history.isNotEmpty) {
+        _selectedSplineIndex =
+            _selectedSplineIndex.clamp(0, _history.length - 1);
+      } else {
+        _selectedSplineIndex = 0;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _gradesSub?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -22,24 +141,79 @@ class _ProgressScreenState extends State<ProgressScreen> {
 
     return Scaffold(
       backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Academic Progress & Degree Audit'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.calculate_outlined),
-            tooltip: 'GPA Simulator',
-            onPressed: () => _showGpaSimulator(context, colors),
-          ),
-        ],
-      ),
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              title: const Text('Academic Progress & Degree Audit'),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.calculate_outlined),
+                  tooltip: 'GPA Simulator',
+                  onPressed: () => _showGpaSimulator(context, colors),
+                ),
+              ],
+            ),
       body: CustomScrollView(
         slivers: [
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.lg),
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.lg,
+                AppSpacing.lg,
+                widget.embedded ? 96 : AppSpacing.lg,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (widget.embedded) ...[
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Academic Progress',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.fg,
+                                  letterSpacing: -0.4,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'CGPA gauge, degree audit & GPA simulator',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colors.fgMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            Icons.calculate_outlined,
+                            color: colors.brand,
+                          ),
+                          tooltip: 'GPA Simulator',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          onPressed: () => _showGpaSimulator(context, colors),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
                   // 1. CGPA 240° Radial Gauge & Degree Progress Card
                   _buildCgpaGaugeCard(context, colors),
 
@@ -69,7 +243,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
                       const SizedBox(width: AppSpacing.sm),
                       Flexible(
                         child: Text(
-                          '5 Semesters Completed',
+                          SupabaseService.instance.isLiveMode
+                              ? '${_history.length} Semesters Recorded'
+                              : '5 Semesters Completed',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -84,7 +260,15 @@ class _ProgressScreenState extends State<ProgressScreen> {
                   const SizedBox(height: AppSpacing.md),
 
                   // Semester list items
-                  ...MockData.academicHistory.map((semester) {
+                  if (_history.isEmpty)
+                    const UcEmptyState.card(
+                      icon: Icons.school_outlined,
+                      title: 'No published semester grades recorded yet.',
+                      subtitle:
+                          'Completed semester transcripts will appear here.',
+                    )
+                  else
+                    ..._history.map((semester) {
                     return Padding(
                       padding: const EdgeInsets.only(bottom: AppSpacing.lg),
                       child: UcCard(
@@ -214,6 +398,16 @@ class _ProgressScreenState extends State<ProgressScreen> {
   }
 
   Widget _buildCgpaGaugeCard(BuildContext context, AppColors colors) {
+    final isLive = SupabaseService.instance.isLiveMode;
+    final cgpa = isLive ? _cgpa : 3.84;
+    final completed = isLive ? _completedCredits : 98.5;
+    final active = isLive ? _activeCredits : 15.0;
+    final remaining = max(0.0, 144.0 - completed - active);
+    final pct = ((completed / 144.0) * 100).clamp(0.0, 100.0);
+    final completedFlex = max(1, (completed * 10).round());
+    final activeFlex = max(1, (active * 10).round());
+    final remainingFlex = max(1, (remaining * 10).round());
+
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.xl),
       borderRadius: AppRadius.xl,
@@ -237,7 +431,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
               ),
               const SizedBox(width: AppSpacing.sm),
               UcBadge(
-                label: 'HONORS STANDING',
+                label: cgpa >= 3.75 ? 'HONORS STANDING' : 'GOOD STANDING',
                 variant: UcBadgeVariant.brand,
               ),
             ],
@@ -247,21 +441,21 @@ class _ProgressScreenState extends State<ProgressScreen> {
           // 240° Radial Gauge
           SizedBox(
             width: 220,
-            height: 150,
+            height: 176,
             child: Stack(
               alignment: Alignment.center,
               children: [
                 CustomPaint(
-                  size: const Size(220, 150),
+                  size: const Size(220, 176),
                   painter: _CgpaRadialGaugePainter(
-                    cgpa: 3.84,
+                    cgpa: cgpa,
                     maxGpa: 4.0,
                     trackColor: colors.surface2,
                     activeColor: colors.brand,
                   ),
                 ),
                 Positioned(
-                  bottom: 12,
+                  bottom: 24,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -271,7 +465,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                         textBaseline: TextBaseline.alphabetic,
                         children: [
                           Text(
-                            '3.84',
+                            cgpa.toStringAsFixed(2),
                             style: TextStyle(
                               fontSize: 36,
                               fontWeight: FontWeight.w800,
@@ -331,7 +525,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
               const SizedBox(width: AppSpacing.sm),
               Flexible(
                 child: Text(
-                  '98.5 of 144 Credits (68.4%)',
+                  '${completed.toStringAsFixed(1)} / 144 Cr (${pct.toStringAsFixed(0)}%)',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -354,17 +548,17 @@ class _ProgressScreenState extends State<ProgressScreen> {
               child: Row(
                 children: [
                   Expanded(
-                    flex: 985,
+                    flex: completedFlex,
                     child: Container(color: colors.brand),
                   ),
                   const SizedBox(width: 2),
                   Expanded(
-                    flex: 150,
+                    flex: activeFlex,
                     child: Container(color: colors.warning),
                   ),
                   const SizedBox(width: 2),
                   Expanded(
-                    flex: 305,
+                    flex: remainingFlex,
                     child: Container(color: colors.surface2),
                   ),
                 ],
@@ -378,9 +572,12 @@ class _ProgressScreenState extends State<ProgressScreen> {
             spacing: 12,
             runSpacing: 4,
             children: [
-              _buildLegendDot(colors.brand, 'Completed 98.5 Cr', colors),
-              _buildLegendDot(colors.warning, 'Active 15.0 Cr', colors),
-              _buildLegendDot(colors.fgSubtle, 'Remaining 30.5 Cr', colors),
+              _buildLegendDot(colors.brand,
+                  'Completed ${completed.toStringAsFixed(1)} Cr', colors),
+              _buildLegendDot(colors.warning,
+                  'Active ${active.toStringAsFixed(1)} Cr', colors),
+              _buildLegendDot(colors.fgSubtle,
+                  'Remaining ${remaining.toStringAsFixed(1)} Cr', colors),
             ],
           ),
 
@@ -422,15 +619,26 @@ class _ProgressScreenState extends State<ProgressScreen> {
   }
 
   Widget _buildSgpaTrajectoryCard(BuildContext context, AppColors colors) {
-    final trajectoryData = const [
-      _SgpaPoint('Sem 1', 3.75, 19.5),
-      _SgpaPoint('Sem 2', 3.80, 20.0),
-      _SgpaPoint('Sem 3', 3.78, 19.5),
-      _SgpaPoint('Sem 4', 3.85, 20.0),
-      _SgpaPoint('Sem 5', 3.88, 19.5),
-    ];
+    final isLive = SupabaseService.instance.isLiveMode;
+    final trajectoryData = isLive
+        ? (_history.isNotEmpty
+            ? _history
+                .map((s) => _SgpaPoint(s.semester, s.gpa, s.credits))
+                .toList()
+            : [ _SgpaPoint('Current', _cgpa, _completedCredits) ])
+        : const [
+            _SgpaPoint('Sem 1', 3.75, 19.5),
+            _SgpaPoint('Sem 2', 3.80, 20.0),
+            _SgpaPoint('Sem 3', 3.78, 19.5),
+            _SgpaPoint('Sem 4', 3.85, 20.0),
+            _SgpaPoint('Sem 5', 3.88, 19.5),
+          ];
 
-    final currentPoint = trajectoryData[_selectedSplineIndex];
+    final safeIdx = _selectedSplineIndex.clamp(0, trajectoryData.length - 1);
+    final currentPoint = trajectoryData[safeIdx];
+    final peakGpa = trajectoryData
+        .map((p) => p.sgpa)
+        .fold<double>(0.0, (a, b) => max(a, b));
 
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.lg),
@@ -478,7 +686,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     Icon(Icons.trending_up, size: 14, color: colors.success),
                     const SizedBox(width: 4),
                     Text(
-                      'Peak: 3.88',
+                      'Peak: ${peakGpa.toStringAsFixed(2)}',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -529,17 +737,19 @@ class _ProgressScreenState extends State<ProgressScreen> {
             width: double.infinity,
             child: GestureDetector(
               onTapUp: (details) {
+                if (trajectoryData.length <= 1) return;
                 final width = MediaQuery.of(context).size.width - 64;
                 final tapX = details.localPosition.dx;
                 final segment = width / (trajectoryData.length - 1);
-                final index = (tapX / segment).round().clamp(0, trajectoryData.length - 1);
+                final index =
+                    (tapX / segment).round().clamp(0, trajectoryData.length - 1);
                 AppHaptics.selection();
                 setState(() => _selectedSplineIndex = index);
               },
               child: CustomPaint(
                 painter: _SgpaSplineChartPainter(
                   points: trajectoryData,
-                  selectedIndex: _selectedSplineIndex,
+                  selectedIndex: safeIdx,
                   lineColor: colors.brand,
                   gridColor: colors.line,
                   textColor: colors.fgMuted,
@@ -553,17 +763,16 @@ class _ProgressScreenState extends State<ProgressScreen> {
   }
 
   void _showGpaSimulator(BuildContext context, AppColors colors) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: colors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius:
-            BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
+    final isLive = SupabaseService.instance.isLiveMode;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _GpaSimulatorSheetContent(
+          colors: colors,
+          initialCompletedCredits: isLive ? _completedCredits : 98.5,
+          initialCgpa: isLive ? _cgpa : 3.84,
+        ),
       ),
-      builder: (ctx) {
-        return _GpaSimulatorSheetContent(colors: colors);
-      },
     );
   }
 }
@@ -591,8 +800,8 @@ class _CgpaRadialGaugePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height * 0.85);
-    final radius = size.width * 0.42;
+    final center = Offset(size.width / 2, size.height * 0.58);
+    final radius = min(size.width, size.height) * 0.44;
     const strokeWidth = 14.0;
 
     // 240 degrees arc: 150 deg to 390 deg
@@ -679,10 +888,10 @@ class _SgpaSplineChartPainter extends CustomPainter {
     // Calculate node coordinates
     final nodeCoords = <Offset>[];
     for (int i = 0; i < points.length; i++) {
-      final x = (i / (points.length - 1)) * width;
+      final x = points.length <= 1 ? width / 2 : (i / (points.length - 1)) * width;
       final y = topPad +
           chartHeight *
-              (1.0 - (points[i].sgpa - minGpa) / (maxGpa - minGpa));
+              (1.0 - ((points[i].sgpa - minGpa) / (maxGpa - minGpa)).clamp(0.0, 1.0));
       nodeCoords.add(Offset(x, y));
     }
 
@@ -780,8 +989,14 @@ class _SimulatedCourse {
 
 class _GpaSimulatorSheetContent extends StatefulWidget {
   final AppColors colors;
+  final double initialCompletedCredits;
+  final double initialCgpa;
 
-  const _GpaSimulatorSheetContent({required this.colors});
+  const _GpaSimulatorSheetContent({
+    required this.colors,
+    this.initialCompletedCredits = 98.5,
+    this.initialCgpa = 3.84,
+  });
 
   @override
   State<_GpaSimulatorSheetContent> createState() =>
@@ -789,14 +1004,16 @@ class _GpaSimulatorSheetContent extends StatefulWidget {
 }
 
 class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
-  final double _priorCompletedCredits = 98.5;
-  final double _priorCgpa = 3.84;
+  late final double _priorCompletedCredits;
+  late final double _priorCgpa;
 
   late final List<_SimulatedCourse> _courses;
 
   @override
   void initState() {
     super.initState();
+    _priorCompletedCredits = widget.initialCompletedCredits;
+    _priorCgpa = widget.initialCgpa;
     _courses = [
       _SimulatedCourse(
           code: 'CSE-3101', title: 'Distributed Systems', credits: 3.0, gradePoint: 4.00),
@@ -834,35 +1051,25 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
     final projectedSgpa = _projectedSgpa;
     final delta = projectedCgpa - _priorCgpa;
 
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
+    return Scaffold(
+      backgroundColor: colors.canvas,
+      appBar: AppBar(
+        backgroundColor: colors.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        title: const Text('GPA Target Simulator'),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1),
+          child: Container(height: 1, color: colors.line),
+        ),
+      ),
+      body: SafeArea(
+        top: false,
         child: SingleChildScrollView(
+          padding: const EdgeInsets.all(AppSpacing.lg),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colors.line,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              Text(
-                'GPA Target Simulator',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: colors.fg,
-                  letterSpacing: -0.3,
-                ),
-              ),
-              const SizedBox(height: 4),
               Text(
                 'Adjust planned course grades to predict your future semester and cumulative CGPA.',
                 style: TextStyle(fontSize: 13, color: colors.fgMuted),
@@ -945,7 +1152,7 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                             ],
                           ),
                           Text(
-                            'Current: 3.84',
+                            'Current: ${_priorCgpa.toStringAsFixed(2)}',
                             style: TextStyle(fontSize: 11, color: colors.fgSubtle),
                           ),
                         ],

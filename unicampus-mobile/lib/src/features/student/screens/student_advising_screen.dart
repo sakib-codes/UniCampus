@@ -1,0 +1,1349 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/supabase_service.dart';
+import '../../../core/theme.dart';
+import '../../../widgets/common/uc_badge.dart';
+import '../../../widgets/common/uc_button.dart';
+import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_chip_bar.dart';
+import '../../../widgets/common/uc_empty_state.dart';
+import '../../../widgets/common/uc_search_input.dart';
+import '../../auth/controllers/auth_controller.dart';
+import 'student_payments_screen.dart';
+
+class StudentAdvisingScreen extends StatefulWidget {
+  final UserProfile? userOverride;
+  final String? effectiveModeOverride;
+  final VoidCallback? onOpenPayments;
+
+  const StudentAdvisingScreen({
+    super.key,
+    this.userOverride,
+    this.effectiveModeOverride,
+    this.onOpenPayments,
+  });
+
+  @override
+  State<StudentAdvisingScreen> createState() => _StudentAdvisingScreenState();
+}
+
+class _StudentAdvisingScreenState extends State<StudentAdvisingScreen> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  int _categoryIdx = 0;
+  static const List<String> _categories = [
+    'All',
+    'Core Requirement',
+    'Major Elective',
+    'Open Elective',
+  ];
+
+  bool _loading = false;
+  bool _saving = false;
+  String? _error;
+
+  EffectiveAdvisingState _effectiveState = const EffectiveAdvisingState(
+    effectiveMode: 'hybrid',
+    advisingEnabled: true,
+    lockedCourseCodes: ['CSE-4101', 'CSE-4102', 'CSE-4109'],
+    advisableCourseCodes: ['CSE-4111', 'CSE-4215', 'CSE-4221', 'ACT-2101'],
+    minCredits: 9.0,
+    maxCredits: 21.0,
+    honorMaxCredits: 24.0,
+  );
+
+  double _creditLimit = 24.0;
+  List<AdvisingCourse> _offerings = const [];
+  List<SelectedRegistrationItem> _selectedItems = const [];
+  String _status = 'draft'; // draft | submitted | approved | revision_requested
+  String? _submissionId;
+  String? _advisorNote;
+  StreamSubscription<List<Map<String, dynamic>>>? _submissionSub;
+
+  UserProfile get _user => widget.userOverride ?? AuthController.instance.user;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+  }
+
+  @override
+  void didUpdateWidget(covariant StudentAdvisingScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.userOverride != oldWidget.userOverride ||
+        widget.effectiveModeOverride != oldWidget.effectiveModeOverride) {
+      _loadData();
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _submissionSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadData() async {
+    final supabase = SupabaseService.instance;
+    final user = _user;
+    final cgpa = user.cgpa ?? 3.5;
+
+    if (!supabase.isLiveMode) {
+      final modeOverride = widget.effectiveModeOverride;
+      final isClosed = modeOverride == 'closed';
+      final effective = EffectiveAdvisingState(
+        effectiveMode: modeOverride ?? 'hybrid',
+        advisingEnabled: !isClosed,
+        lockedCourseCodes: isClosed
+            ? MockData.advisingOfferings.map((c) => c.code).toList()
+            : const ['CSE-4101', 'CSE-4102', 'CSE-4109'],
+        advisableCourseCodes: isClosed
+            ? const []
+            : const ['CSE-4111', 'CSE-4215', 'CSE-4221', 'ACT-2101'],
+        minCredits: isClosed ? 0 : 9.0,
+        maxCredits: isClosed ? 0 : 21.0,
+        honorMaxCredits: isClosed ? 0 : 24.0,
+      );
+
+      setState(() {
+        _effectiveState = effective;
+        _creditLimit = AdvisingEngine.resolveMaxCredits(cgpa);
+        _offerings = List<AdvisingCourse>.from(MockData.advisingOfferings);
+        _selectedItems =
+            List<SelectedRegistrationItem>.from(MockData.initialAdvisingSelection);
+        _status = MockData.advisingSubmissionDemo.status;
+        _submissionId = MockData.advisingSubmissionDemo.id;
+        _advisorNote = MockData.advisingSubmissionDemo.advisorNote;
+      });
+      return;
+    }
+
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final uid = supabase.currentUser?.id ?? user.id;
+      final results = await Future.wait([
+        supabase.fetchDepartments(),
+        supabase.fetchAcademicPrograms(activeOnly: false),
+        supabase.fetchSubjects(departmentId: user.departmentId),
+        supabase.fetchClassRoutines(),
+        supabase.fetchStudentGrades(studentProfileId: uid),
+        supabase.fetchAdvisingSubmissions(studentProfileId: uid),
+        supabase.fetchSemesters(),
+      ]);
+      if (!mounted) return;
+
+      final depts = results[0];
+      final programs = results[1];
+      final subjects = results[2];
+      final routines = results[3];
+      final grades = results[4];
+      final submissions = results[5];
+      final semesters = results[6];
+      final semNameById = <String, String>{
+        for (final s in semesters)
+          if (s['id'] != null && s['name'] != null)
+            s['id'].toString(): s['name'].toString(),
+      };
+
+      final dept = depts.cast<Map<String, dynamic>?>().firstWhere(
+            (d) =>
+                d?['id']?.toString() == user.departmentId ||
+                d?['code']?.toString() == user.departmentCode,
+            orElse: () => null,
+          );
+      final program = AdvisingEngine.resolveStudentProgram(
+        programs,
+        userProgramId: user.programId,
+        department: dept,
+      );
+
+      final termSubjects = subjects.where((s) {
+        final sid = s['semester_id']?.toString();
+        if (user.semesterId != null && sid != null && sid == user.semesterId) {
+          return true;
+        }
+        final resolvedSemName =
+            (sid != null ? semNameById[sid] : null) ??
+                s['semester_name']?.toString();
+        if (user.semesterName == null ||
+            resolvedSemName == null ||
+            resolvedSemName.isEmpty) {
+          return true;
+        }
+        return resolvedSemName == user.semesterName;
+      }).toList();
+      final activeSubjects = termSubjects.isNotEmpty ? termSubjects : subjects;
+
+      final resolvedState = AdvisingEngine.resolveEffectiveAdvisingState(
+        program: program,
+        department: dept,
+        termSubjects: activeSubjects,
+      );
+      final maxCr = AdvisingEngine.resolveMaxCredits(
+        cgpa,
+        deptMax: resolvedState.maxCredits > 0 ? resolvedState.maxCredits : null,
+        programMax: resolvedState.maxCredits > 0 ? resolvedState.maxCredits : null,
+        honorMax: resolvedState.honorMaxCredits > 0
+            ? resolvedState.honorMaxCredits
+            : null,
+      );
+
+      final builtOfferings = _buildLiveOfferings(
+        subjects: activeSubjects,
+        routines: routines,
+        grades: grades,
+        effectiveState: resolvedState,
+      );
+
+      AdvisingSubmission? latestSub;
+      if (submissions.isNotEmpty) {
+        latestSub = AdvisingSubmission.fromSupabase(submissions.first);
+      }
+
+      var initialItems =
+          latestSub?.items ?? const <SelectedRegistrationItem>[];
+      if (resolvedState.effectiveMode == 'hybrid') {
+        final existingCodes = initialItems
+            .map((e) => AdvisingEngine.normalizeCourseCode(e.courseCode))
+            .toSet();
+        final merged = List<SelectedRegistrationItem>.from(initialItems);
+        for (final c in builtOfferings) {
+          if (c.isLocked &&
+              c.sections.isNotEmpty &&
+              !existingCodes.contains(AdvisingEngine.normalizeCourseCode(c.code))) {
+            merged.add(
+              SelectedRegistrationItem(
+                courseCode: c.code,
+                sectionId: c.sections.first.id,
+                addedAt: DateTime.now().toIso8601String(),
+              ),
+            );
+          }
+        }
+        initialItems = merged;
+      }
+
+      setState(() {
+        _effectiveState = resolvedState;
+        _creditLimit = maxCr;
+        _offerings = builtOfferings;
+        _selectedItems = initialItems;
+        _status = latestSub?.status ?? 'draft';
+        _submissionId = latestSub?.id;
+        _advisorNote = latestSub?.advisorNote;
+      });
+
+      await _submissionSub?.cancel();
+      _submissionSub = supabase
+          .streamAdvisingSubmissions(studentProfileId: uid)
+          .listen((rows) {
+        if (!mounted || rows.isEmpty) return;
+        final sub = AdvisingSubmission.fromSupabase(rows.first);
+        setState(() {
+          _submissionId = sub.id;
+          _status = sub.status;
+          _advisorNote = sub.advisorNote;
+          if (sub.items.isNotEmpty) {
+            _selectedItems = sub.items;
+          }
+        });
+      }, onError: (_) {});
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = 'Failed to load advising offerings: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _loading = false);
+      }
+    }
+  }
+
+  List<AdvisingCourse> _buildLiveOfferings({
+    required List<Map<String, dynamic>> subjects,
+    required List<Map<String, dynamic>> routines,
+    required List<Map<String, dynamic>> grades,
+    required EffectiveAdvisingState effectiveState,
+  }) {
+    const dayNames = [
+      'Sunday',
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+    ];
+
+    return subjects.map((subj) {
+      final code = AdvisingEngine.normalizeCourseCode(
+        (subj['code'] ?? 'COURSE').toString(),
+      );
+      final title = (subj['title'] ?? subj['name'] ?? code).toString();
+      final rawCr = subj['credit'] ?? subj['credits'];
+      final credits = rawCr is num
+          ? rawCr.toDouble()
+          : double.tryParse(rawCr?.toString() ?? '') ?? 3.0;
+      final type = (subj['type'] ?? 'Theory').toString();
+      final category = (subj['category'] ?? 'Core Requirement').toString();
+      final creditMode = (subj['credit_mode'] ?? 'open').toString();
+      final rawPrereqs = subj['prerequisites'];
+      final prereqs = rawPrereqs is List
+          ? rawPrereqs.map((e) => e.toString()).toList()
+          : <String>[];
+      final eval = AdvisingEngine.evaluatePrerequisites(prereqs, grades);
+
+      final matchedRoutines = routines.where((r) {
+        final rCode = AdvisingEngine.normalizeCourseCode(
+          (r['subject_code'] ?? r['course_code'] ?? '').toString(),
+        );
+        return rCode == code;
+      }).toList();
+
+      final bySec = <String, List<Map<String, dynamic>>>{};
+      for (final r in matchedRoutines) {
+        final sec = (r['section'] ?? 'Section A').toString();
+        bySec.putIfAbsent(sec, () => <Map<String, dynamic>>[]).add(r);
+      }
+
+      final sections = <CourseSection>[];
+      if (bySec.isEmpty) {
+        sections.add(
+          CourseSection(
+            id: '${code.toLowerCase()}-sec-a',
+            sectionName: 'Section A',
+            instructor: 'Department Faculty',
+            days: const ['Monday', 'Wednesday'],
+            timeSlot: '10:00 AM - 11:30 AM',
+            startMinutes: 600,
+            endMinutes: 690,
+            room: 'TBA',
+            totalSeats: 45,
+            enrolledSeats: 0,
+          ),
+        );
+      } else {
+        final usedSecIds = <String>{};
+        bySec.forEach((secName, slots) {
+          final first = slots.first;
+          final days = slots
+              .map((s) {
+                final idx = s['day_of_week'] is int
+                    ? s['day_of_week'] as int
+                    : int.tryParse(s['day_of_week']?.toString() ?? '') ?? 1;
+                return dayNames[idx.clamp(0, 6)];
+              })
+              .toSet()
+              .toList();
+          final startStr = (first['start_time'] ?? '10:00 AM').toString();
+          final endStr = (first['end_time'] ?? '11:30 AM').toString();
+          final slug = AdvisingEngine.deriveSectionSlug(secName);
+          final baseSecId = '${code.toLowerCase()}-sec-$slug';
+          var secId = baseSecId;
+          var dupIndex = 2;
+          while (usedSecIds.contains(secId)) {
+            secId = '$baseSecId-$dupIndex';
+            dupIndex++;
+          }
+          usedSecIds.add(secId);
+          final trimmedSec = secName.trim();
+          final displaySecName = trimmedSec.toLowerCase().startsWith('sec')
+              ? trimmedSec
+              : 'Section $trimmedSec';
+          sections.add(
+            CourseSection(
+              id: secId,
+              sectionName: displaySecName,
+              instructor:
+                  (first['teacher_name'] ?? 'Department Faculty').toString(),
+              days: days,
+              timeSlot: '$startStr - $endStr',
+              startMinutes: AdvisingEngine.parseTimeMinutes(startStr),
+              endMinutes: AdvisingEngine.parseTimeMinutes(endStr),
+              room: (first['room'] ?? 'TBA').toString(),
+              totalSeats: 45,
+              enrolledSeats: 0,
+            ),
+          );
+        });
+      }
+
+      final isLocked = effectiveState.effectiveMode != 'open' &&
+          (effectiveState.lockedCourseCodes.contains(code) ||
+              creditMode == 'closed');
+
+      return AdvisingCourse(
+        code: code,
+        title: title,
+        credits: credits,
+        type: type,
+        category: category,
+        department: _user.department,
+        creditMode: creditMode,
+        isLocked: isLocked,
+        prerequisites: eval.prerequisites,
+        prereqMet: eval.prereqMet,
+        missingPrerequisites: eval.missingPrerequisites,
+        prereqGrade: eval.prereqGrade,
+        description: (subj['description'] ?? '').toString(),
+        sections: sections,
+      );
+    }).toList();
+  }
+
+  bool get _hasHold => AdvisingEngine.hasAdvisingHold(_user);
+
+  bool get _isEditableStatus =>
+      _status == 'draft' || _status == 'revision_requested';
+
+  double get _selectedCredits {
+    var total = 0.0;
+    for (final item in _selectedItems) {
+      final idx = _offerings.indexWhere(
+        (c) =>
+            AdvisingEngine.normalizeCourseCode(c.code) ==
+            AdvisingEngine.normalizeCourseCode(item.courseCode),
+      );
+      if (idx >= 0) total += _offerings[idx].credits;
+    }
+    return total;
+  }
+
+  List<AdvisingClash> get _clashes =>
+      AdvisingEngine.detectAdvisingClashes(_selectedItems, _offerings);
+
+  SelectedRegistrationItem? _selectedFor(String courseCode) {
+    final norm = AdvisingEngine.normalizeCourseCode(courseCode);
+    for (final item in _selectedItems) {
+      if (AdvisingEngine.normalizeCourseCode(item.courseCode) == norm) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  void _toggleCourse(AdvisingCourse course, {String? sectionId}) {
+    if (_hasHold) {
+      _showMessage(
+        'Action blocked: ${AdvisingEngine.advisingHoldLabel(_user)} is active.',
+      );
+      return;
+    }
+    if (!_isEditableStatus) {
+      _showMessage('Withdraw or await advisor review before editing courses.');
+      return;
+    }
+    final existing = _selectedFor(course.code);
+    if (existing != null && sectionId == null) {
+      if (course.isLocked && _effectiveState.effectiveMode == 'hybrid') {
+        _showMessage('${course.code} is a locked core requirement.');
+        return;
+      }
+      AppHaptics.selection();
+      setState(() {
+        _selectedItems = _selectedItems
+            .where((e) =>
+                AdvisingEngine.normalizeCourseCode(e.courseCode) !=
+                AdvisingEngine.normalizeCourseCode(course.code))
+            .toList();
+      });
+      return;
+    }
+
+    if (!course.prereqMet) {
+      _showMessage(
+        'Missing prerequisite(s): ${course.missingPrerequisites.join(', ')}',
+      );
+      return;
+    }
+
+    final targetSection = sectionId != null
+        ? course.sections.firstWhere(
+            (s) => s.id == sectionId,
+            orElse: () => course.sections.first,
+          )
+        : course.sections.first;
+    if (targetSection.isFull) {
+      _showMessage('${targetSection.sectionName} is currently full.');
+      return;
+    }
+
+    if (existing == null && _selectedCredits + course.credits > _creditLimit) {
+      _showMessage(
+        'Adding ${course.code} exceeds your ${_creditLimit.toStringAsFixed(1)} Cr limit.',
+      );
+      return;
+    }
+
+    AppHaptics.selection();
+    final updated = List<SelectedRegistrationItem>.from(_selectedItems);
+    updated.removeWhere(
+      (e) =>
+          AdvisingEngine.normalizeCourseCode(e.courseCode) ==
+          AdvisingEngine.normalizeCourseCode(course.code),
+    );
+    updated.add(
+      SelectedRegistrationItem(
+        courseCode: course.code,
+        sectionId: targetSection.id,
+        addedAt: DateTime.now().toIso8601String(),
+      ),
+    );
+    setState(() => _selectedItems = updated);
+  }
+
+  Future<void> _persistSubmission(String nextStatus) async {
+    if (_saving) return;
+    if (_hasHold) {
+      _showMessage(
+        'Cannot submit while ${AdvisingEngine.advisingHoldLabel(_user)} is active.',
+      );
+      return;
+    }
+    if (nextStatus == 'submitted') {
+      if (_selectedItems.isEmpty) {
+        _showMessage('Select at least one course before submitting.');
+        return;
+      }
+      if (_clashes.isNotEmpty) {
+        _showMessage('Resolve schedule clashes before submitting.');
+        return;
+      }
+      if (_selectedCredits < _effectiveState.minCredits ||
+          _selectedCredits > _creditLimit) {
+        _showMessage(
+          'Total credits must be between ${_effectiveState.minCredits.toStringAsFixed(0)} and ${_creditLimit.toStringAsFixed(1)} Cr.',
+        );
+        return;
+      }
+    }
+
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode) {
+      setState(() {
+        _status = nextStatus;
+      });
+      AppHaptics.success();
+      _showMessage(
+        nextStatus == 'submitted'
+            ? 'Advising plan submitted for faculty advisor approval.'
+            : 'Advising draft saved.',
+      );
+      return;
+    }
+
+    setState(() => _saving = true);
+    try {
+      final uid = supabase.currentUser?.id ?? _user.id;
+      final saved = await supabase.upsertAdvisingSubmission({
+        if (_submissionId != null && _submissionId!.isNotEmpty)
+          'id': _submissionId,
+        'student_profile_id': uid,
+        'student_id': _user.studentId ?? _user.campusId,
+        'student_name': _user.name,
+        'department_id': _user.departmentId,
+        'department_code': _user.departmentCode ?? 'CSE',
+        'semester_name': _user.semesterName ?? '6th Semester',
+        'cgpa': _user.cgpa ?? 0.0,
+        'max_credits': _creditLimit,
+        'selected_courses': _selectedItems.map((e) => e.toJson()).toList(),
+        'status': nextStatus,
+        if (nextStatus == 'submitted')
+          'submitted_at': DateTime.now().toIso8601String(),
+      });
+      if (!mounted) return;
+      setState(() {
+        _submissionId = saved['id']?.toString() ?? _submissionId;
+        _status = (saved['status'] ?? nextStatus).toString();
+      });
+      AppHaptics.success();
+      _showMessage(
+        nextStatus == 'submitted'
+            ? 'Advising plan submitted to advisor!'
+            : 'Advising draft saved.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Could not save advising plan: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+      }
+    }
+  }
+
+  void _openReviewSheet() {
+    bool policyAccepted = true;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final colors = ctx.appColors;
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final clashes = _clashes;
+            final canConfirm = !_hasHold &&
+                clashes.isEmpty &&
+                _selectedItems.isNotEmpty &&
+                _selectedCredits >= _effectiveState.minCredits &&
+                _selectedCredits <= _creditLimit &&
+                policyAccepted;
+
+            return Container(
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: AppRadius.roundedSheet,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: SafeArea(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      left: AppSpacing.lg,
+                      right: AppSpacing.lg,
+                      top: AppSpacing.md,
+                      bottom:
+                          MediaQuery.viewInsetsOf(ctx).bottom + AppSpacing.lg,
+                    ),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Review Advising Slip',
+                                  style: AppTypography.screenTitle(ctx),
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              UcBadge(
+                                label:
+                                    '${_selectedCredits.toStringAsFixed(1)} / ${_creditLimit.toStringAsFixed(1)} Cr',
+                                variant: _selectedCredits > _creditLimit
+                                    ? UcBadgeVariant.danger
+                                    : UcBadgeVariant.brand,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                          for (final item in _selectedItems)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.only(bottom: AppSpacing.xs),
+                              child: UcCard(
+                                backgroundColor: colors.surface2,
+                                padding: const EdgeInsets.all(AppSpacing.sm),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        item.courseCode,
+                                        style: AppTypography.monospace(ctx),
+                                      ),
+                                    ),
+                                    const SizedBox(width: AppSpacing.sm),
+                                    Flexible(
+                                      child: Text(
+                                        item.sectionId.toUpperCase(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.end,
+                                        style: AppTypography.metadata(ctx),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          if (clashes.isNotEmpty) ...[
+                            const SizedBox(height: AppSpacing.sm),
+                            UcCard(
+                              backgroundColor: colors.dangerSoft,
+                              borderColor: colors.danger,
+                              padding: const EdgeInsets.all(AppSpacing.sm),
+                              child: Text(
+                                'Schedule clash detected: ${clashes.first.courseA} vs ${clashes.first.courseB} (${clashes.first.day})',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.danger,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: AppSpacing.sm),
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            value: policyAccepted,
+                            onChanged: (v) {
+                              setSheetState(() => policyAccepted = v ?? false);
+                            },
+                            title: const Text(
+                              'I confirm my selected sections have no exam conflicts.',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                          UcButton(
+                            label: 'Confirm & Send to Advisor',
+                            width: double.infinity,
+                            isLoading: _saving,
+                            onPressed: canConfirm
+                                ? () {
+                                    Navigator.pop(ctx);
+                                    _persistSubmission('submitted');
+                                  }
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showMessage(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  void _openPayments() {
+    if (widget.onOpenPayments != null) {
+      widget.onOpenPayments!();
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => StudentPaymentsScreen(userOverride: widget.userOverride),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final user = _user;
+    final cgpa = user.cgpa ?? 3.5;
+    final query = _searchCtrl.text.trim().toLowerCase();
+    final selectedCat = _categories[_categoryIdx];
+
+    final filteredCourses = _offerings.where((c) {
+      if (selectedCat != 'All' && c.category != selectedCat) return false;
+      if (query.isNotEmpty &&
+          !c.code.toLowerCase().contains(query) &&
+          !c.title.toLowerCase().contains(query)) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    final clashes = _clashes;
+
+    return Scaffold(
+      backgroundColor: colors.canvas,
+      appBar: AppBar(
+        title: const Text('Course Advising'),
+        actions: [
+          IconButton(
+            tooltip: 'Review Advising Slip',
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            icon: const Icon(Icons.fact_check_outlined),
+            onPressed: _openReviewSheet,
+          ),
+        ],
+      ),
+      bottomNavigationBar: _effectiveState.advisingEnabled
+          ? _buildBottomBar(colors, clashes)
+          : null,
+      body: SafeArea(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: _loadData,
+                child: CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.lg,
+                          AppSpacing.md,
+                          AppSpacing.lg,
+                          0,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (_hasHold) ...[
+                              _buildHoldBanner(colors, user),
+                              const SizedBox(height: AppSpacing.md),
+                            ],
+                            if (_error != null) ...[
+                              UcCard(
+                                backgroundColor: colors.dangerSoft,
+                                borderColor: colors.danger,
+                                child: Text(
+                                  _error!,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.danger,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.md),
+                            ],
+                            _buildStatusHeader(colors, cgpa),
+                            const SizedBox(height: AppSpacing.md),
+                            if (clashes.isNotEmpty) ...[
+                              _buildClashBanner(colors, clashes),
+                              const SizedBox(height: AppSpacing.md),
+                            ],
+                            if (_effectiveState.advisingEnabled) ...[
+                              UcSearchInput(
+                                controller: _searchCtrl,
+                                hintText: 'Search course code or title...',
+                                onChanged: (_) => setState(() {}),
+                                onClear: () {
+                                  _searchCtrl.clear();
+                                  setState(() {});
+                                },
+                              ),
+                              const SizedBox(height: AppSpacing.sm),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_effectiveState.advisingEnabled) ...[
+                      SliverToBoxAdapter(
+                        child: UcChipBar(
+                          chips: _categories,
+                          selectedIndex: _categoryIdx,
+                          onSelected: (idx) {
+                            AppHaptics.selection();
+                            setState(() => _categoryIdx = idx);
+                          },
+                        ),
+                      ),
+                      const SliverToBoxAdapter(
+                        child: SizedBox(height: AppSpacing.md),
+                      ),
+                    ],
+                    if (filteredCourses.isEmpty)
+                      const SliverToBoxAdapter(
+                        child: UcEmptyState(
+                          icon: Icons.playlist_add_check_outlined,
+                          title: 'No Courses Match Filter',
+                          subtitle:
+                              'Adjust your search or category filter to inspect available offerings.',
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.lg,
+                        ),
+                        sliver: SliverList.separated(
+                          itemCount: filteredCourses.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: AppSpacing.md),
+                          itemBuilder: (context, idx) =>
+                              _buildCourseCard(colors, filteredCourses[idx]),
+                        ),
+                      ),
+                    const SliverToBoxAdapter(
+                      child: SizedBox(height: AppSpacing.xxl),
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
+  Widget _buildHoldBanner(AppColors colors, UserProfile user) {
+    return UcCard(
+      backgroundColor: colors.dangerSoft,
+      borderColor: colors.danger,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.block_outlined, color: colors.danger),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: UcBadge(
+                  label: AdvisingEngine.advisingHoldLabel(user).toUpperCase(),
+                  variant: UcBadgeVariant.danger,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            user.holdReason ??
+                'Course add/drop and advising submission are disabled until this hold is cleared.',
+            style: TextStyle(fontSize: 12, color: colors.fg),
+          ),
+          if (user.financialHold) ...[
+            const SizedBox(height: AppSpacing.sm),
+            UcButton(
+              label: 'Resolve Dues',
+              height: 44,
+              variant: UcButtonVariant.danger,
+              icon: const Icon(Icons.payments_outlined, size: 18),
+              onPressed: _openPayments,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusHeader(AppColors colors, double cgpa) {
+    final badgeVariant = _status == 'approved'
+        ? UcBadgeVariant.success
+        : (_status == 'submitted'
+            ? UcBadgeVariant.brand
+            : (_status == 'revision_requested'
+                ? UcBadgeVariant.warning
+                : UcBadgeVariant.neutral));
+    final ratio = _creditLimit > 0
+        ? (_selectedCredits / _creditLimit).clamp(0.0, 1.0)
+        : 0.0;
+
+    return UcCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              UcBadge(
+                label: _effectiveState.advisingEnabled
+                    ? _status.replaceAll('_', ' ').toUpperCase()
+                    : 'FIXED CURRICULUM',
+                variant: badgeVariant,
+              ),
+              UcBadge(
+                label: 'MODE: ${_effectiveState.effectiveMode.toUpperCase()}',
+                variant: UcBadgeVariant.brand,
+              ),
+              UcBadge(
+                label: cgpa >= 3.75
+                    ? 'HONOR CAP: ${_creditLimit.toStringAsFixed(1)} CR'
+                    : 'MAX: ${_creditLimit.toStringAsFixed(1)} CR',
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${_selectedCredits.toStringAsFixed(1)} / ${_creditLimit.toStringAsFixed(1)} Cr Selected',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.cardTitle(context),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Flexible(
+                child: Text(
+                  'Min ${_effectiveState.minCredits.toStringAsFixed(0)} • Max ${_creditLimit.toStringAsFixed(0)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.metadata(context),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: ratio,
+              minHeight: 7,
+              backgroundColor: colors.surface2,
+              color: _selectedCredits > _creditLimit
+                  ? colors.danger
+                  : colors.brand,
+            ),
+          ),
+          if (_advisorNote != null && _advisorNote!.trim().isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(AppSpacing.sm),
+              decoration: BoxDecoration(
+                color: colors.warningSoft,
+                borderRadius: AppRadius.roundedSm,
+              ),
+              child: Text(
+                'Advisor Note: $_advisorNote',
+                style: TextStyle(fontSize: 12, color: colors.fg),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildClashBanner(AppColors colors, List<AdvisingClash> clashes) {
+    return UcCard(
+      backgroundColor: colors.dangerSoft,
+      borderColor: colors.danger,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.schedule_outlined, color: colors.danger),
+              const SizedBox(width: AppSpacing.xs),
+              Expanded(
+                child: Text(
+                  'Schedule Clash Detected (${clashes.length})',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: colors.danger,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final c in clashes)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                '• ${c.courseA} conflicts with ${c.courseB} on ${c.day} (${c.timeSlot})',
+                style: TextStyle(fontSize: 12, color: colors.fg),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCourseCard(AppColors colors, AdvisingCourse course) {
+    final selected = _selectedFor(course.code);
+    final isSelected = selected != null;
+    final canEditCourse =
+        _effectiveState.advisingEnabled && !_hasHold && _isEditableStatus;
+
+    return UcCard(
+      borderColor: isSelected ? colors.brand : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: colors.brandSoft,
+                  borderRadius: BorderRadius.circular(AppRadius.xs),
+                ),
+                child: Text(
+                  course.code,
+                  style: AppTypography.monospace(
+                    context,
+                    fontSize: 12,
+                    color: colors.brand,
+                  ),
+                ),
+              ),
+              UcBadge(label: '${course.credits.toStringAsFixed(1)} Cr'),
+              UcBadge(
+                label: course.isLocked ? 'LOCKED CORE' : 'OPEN CREDIT',
+                variant: course.isLocked
+                    ? UcBadgeVariant.neutral
+                    : UcBadgeVariant.brand,
+              ),
+              UcBadge(label: course.category),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(course.title, style: AppTypography.cardTitle(context)),
+          if (course.description.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              course.description,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.metadata(context),
+            ),
+          ],
+          if (course.prerequisites.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              children: [
+                Icon(
+                  course.prereqMet
+                      ? Icons.check_circle_outline
+                      : Icons.error_outline,
+                  size: 16,
+                  color: course.prereqMet ? colors.success : colors.danger,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    course.prereqMet
+                        ? 'Prerequisites met (${course.prerequisites.join(', ')})'
+                        : 'Missing prerequisite: ${course.missingPrerequisites.join(', ')}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: course.prereqMet ? colors.success : colors.danger,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: AppSpacing.sm),
+          Column(
+            children: course.sections.map((sec) {
+              final secActive = selected?.sectionId == sec.id;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+                child: InkWell(
+                  borderRadius: AppRadius.roundedMd,
+                  onTap: (canEditCourse && course.prereqMet && !sec.isFull)
+                      ? () => _toggleCourse(course, sectionId: sec.id)
+                      : null,
+                  child: Container(
+                    width: double.infinity,
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding: const EdgeInsets.all(AppSpacing.sm),
+                    decoration: BoxDecoration(
+                      color: secActive ? colors.brandSoft : colors.surface2,
+                      borderRadius: AppRadius.roundedMd,
+                      border: Border.all(
+                        color: secActive ? colors.brand : colors.line,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${sec.sectionName} • ${sec.instructor}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: secActive ? colors.brand : colors.fg,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.sm),
+                            Text(
+                              '${sec.enrolledSeats}/${sec.totalSeats} seats',
+                              style: AppTypography.metadata(context),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${sec.days.join(', ')} • ${sec.timeSlot} • ${sec.room}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colors.fgMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          if (_effectiveState.advisingEnabled) ...[
+            const SizedBox(height: AppSpacing.xs),
+            UcButton(
+              label: !course.prereqMet
+                  ? 'Prerequisite Locked'
+                  : (isSelected
+                      ? (course.isLocked &&
+                              _effectiveState.effectiveMode == 'hybrid'
+                          ? 'Required Core (Selected)'
+                          : 'Remove from Plan')
+                      : 'Add to Plan'),
+              height: 44,
+              width: double.infinity,
+              variant: isSelected
+                  ? UcButtonVariant.secondary
+                  : UcButtonVariant.primary,
+              onPressed: (!canEditCourse ||
+                      !course.prereqMet ||
+                      (isSelected &&
+                          course.isLocked &&
+                          _effectiveState.effectiveMode == 'hybrid'))
+                  ? null
+                  : () => _toggleCourse(course),
+            ),
+          ] else ...[
+            const SizedBox(height: AppSpacing.xs),
+            const UcBadge(
+              label: 'AUTO-ENROLLED',
+              variant: UcBadgeVariant.success,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomBar(AppColors colors, List<AdvisingClash> clashes) {
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(top: BorderSide(color: colors.line)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg,
+            vertical: AppSpacing.sm,
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final summary = Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${_selectedItems.length} Courses • ${_selectedCredits.toStringAsFixed(1)} Cr',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.cardTitle(context),
+                  ),
+                  Text(
+                    clashes.isNotEmpty
+                        ? '${clashes.length} schedule clash(es)'
+                        : 'Limit: ${_creditLimit.toStringAsFixed(1)} Cr',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color:
+                          clashes.isNotEmpty ? colors.danger : colors.fgMuted,
+                    ),
+                  ),
+                ],
+              );
+
+              if (constraints.maxWidth < 460) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    summary,
+                    const SizedBox(height: AppSpacing.xs),
+                    if (_isEditableStatus)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: UcButton(
+                              label: 'Save Draft',
+                              height: 44,
+                              variant: UcButtonVariant.secondary,
+                              isLoading: _saving,
+                              onPressed: _hasHold
+                                  ? null
+                                  : () => _persistSubmission('draft'),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: UcButton(
+                              label: 'Review & Submit',
+                              height: 44,
+                              onPressed: _hasHold ? null : _openReviewSheet,
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      UcButton(
+                        label: _status == 'submitted'
+                            ? 'Withdraw Draft'
+                            : 'View Advising Slip',
+                        height: 44,
+                        width: double.infinity,
+                        variant: UcButtonVariant.secondary,
+                        onPressed: _status == 'submitted' && !_hasHold
+                            ? () => _persistSubmission('draft')
+                            : _openReviewSheet,
+                      ),
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: summary),
+                  const SizedBox(width: AppSpacing.sm),
+                  if (_isEditableStatus) ...[
+                    UcButton(
+                      label: 'Save Draft',
+                      height: 44,
+                      variant: UcButtonVariant.secondary,
+                      isLoading: _saving,
+                      onPressed:
+                          _hasHold ? null : () => _persistSubmission('draft'),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    UcButton(
+                      label: 'Review & Submit',
+                      height: 44,
+                      onPressed: _hasHold ? null : _openReviewSheet,
+                    ),
+                  ] else
+                    UcButton(
+                      label: _status == 'submitted'
+                          ? 'Withdraw Draft'
+                          : 'View Advising Slip',
+                      height: 44,
+                      variant: UcButtonVariant.secondary,
+                      onPressed: _status == 'submitted' && !_hasHold
+                          ? () => _persistSubmission('draft')
+                          : _openReviewSheet,
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}

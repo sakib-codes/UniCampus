@@ -97,6 +97,19 @@ export function MessagingDrawer({
     }
   }, [isOpen, activeConv?.messages]);
 
+  useEffect(() => {
+    if (!isOpen || !activeConv || activeConv.unreadCount <= 0) return;
+    const isThreadVisible =
+      isMobileThreadOpen ||
+      (typeof window !== "undefined" && window.innerWidth >= 768);
+    if (!isThreadVisible) return;
+    queueMicrotask(() => {
+      setConversations(
+        messagesService.markThreadAsRead(currentUser, isDemoMode, activeConv.id)
+      );
+    });
+  }, [activeConv, currentUser, isDemoMode, isMobileThreadOpen, isOpen]);
+
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault();
     if (isMaintenanceLocked) {
@@ -246,11 +259,10 @@ export function MessagingDrawer({
                       setActiveConvId(conv.id);
                       setIsMobileThreadOpen(true);
                       setConversations(
-                        messagesService.updateConversationMeta(
+                        messagesService.markThreadAsRead(
                           currentUser,
                           isDemoMode,
-                          conv.id,
-                          (c) => ({ ...c, unreadCount: 0 })
+                          conv.id
                         )
                       );
                     }}

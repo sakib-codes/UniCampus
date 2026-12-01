@@ -18,6 +18,7 @@ export type ScheduleSlot = {
   metaTopic?: string;
   isLab?: boolean;
   labHours?: string;
+  meetingUrl?: string | null;
   primaryAction?: {
     label: string;
     icon: typeof Video | typeof ExternalLink;
@@ -29,6 +30,36 @@ export type ScheduleSlot = {
     href?: string;
   };
 };
+
+export function sanitizeHttpUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveClassroomLink(
+  courseCode?: string,
+  meetingUrl?: string | null
+): { href: string; isExternal: boolean } {
+  const safeUrl = sanitizeHttpUrl(meetingUrl);
+  if (safeUrl) {
+    return { href: safeUrl, isExternal: true };
+  }
+  const code = courseCode?.trim();
+  return {
+    href: code ? `/materials?course=${encodeURIComponent(code)}` : "/materials",
+    isExternal: false,
+  };
+}
 
 export type WeeklyMatrixRow = {
   time: string;

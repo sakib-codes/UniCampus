@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/theme.dart';
 
 /// High-performance animated numeric transition widget for metrics and counters.

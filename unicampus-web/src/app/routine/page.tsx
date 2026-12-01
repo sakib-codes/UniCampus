@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo, useCallback, useEffect } from "react";
-import { FolderOpen, ExternalLink } from "lucide-react";
+import { FolderOpen, ExternalLink, Clock, Trash2 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import {
@@ -9,9 +9,13 @@ import {
   readAdminSettings,
 } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { advisingService } from "@/lib/services/advisingService";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import { matchesSectionName, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { normalizeCourseCode } from "@/components/advising/advisingData";
+import { Badge, Button } from "@/components/ui";
 import { Toast, type ToastTone } from "@/components/ui/Toast";
-import type { ClassRoutine } from "@/types/admin";
+import type { ClassRoutine, SectionSwapRequest } from "@/types/admin";
 import {
   DAYS_LIST,
   WEEKLY_ROUTINE_DATA,
@@ -24,6 +28,7 @@ import { WeeklyMatrixView } from "@/components/routine/WeeklyMatrixView";
 import {
   CalendarSyncModal,
   SwapRequestModal,
+  type SwapCourseOption,
 } from "@/components/routine/RoutineModals";
 
 const DAYS_OF_WEEK = [
@@ -80,6 +85,7 @@ function mapAdminSlotToScheduleSlot(r: ClassRoutine, idx: number): ScheduleSlot 
   const isLab =
     r.room.toLowerCase().includes("lab") ||
     r.subject_code.toLowerCase().includes("lab");
+  const materialsHref = `/materials?course=${encodeURIComponent(r.subject_code)}`;
   return {
     id: r.id || `admin-slot-${idx}`,
     startTime: r.start_time,
@@ -92,8 +98,13 @@ function mapAdminSlotToScheduleSlot(r: ClassRoutine, idx: number): ScheduleSlot 
     room: r.room,
     metaTopic: `${isLab ? "Lab Practical" : "Theory"} • ${r.section || "Sec A"}`,
     isLab,
-    secondaryAction: { label: "Course Materials", icon: FolderOpen, href: "/materials" },
-    primaryAction: { label: "Classroom Link", icon: ExternalLink, href: "#" },
+    meetingUrl: r.meeting_url ?? null,
+    secondaryAction: { label: "Course Materials", icon: FolderOpen, href: materialsHref },
+    primaryAction: {
+      label: "Classroom Link",
+      icon: ExternalLink,
+      href: r.meeting_url || materialsHref,
+    },
   };
 }
 
@@ -120,6 +131,9 @@ export default function RoutinePage() {
   const [isSwapModalOpen, setIsSwapModalOpen] = useState(false);
   const [calendarSyncSuccess, setCalendarSyncSuccess] = useState(false);
   const [swapSubmitted, setSwapSubmitted] = useState(false);
+  const [swapSubmitting, setSwapSubmitting] = useState(false);
+  const [swapRequests, setSwapRequests] = useState<SectionSwapRequest[]>([]);
+  const [cancellingSwapId, setCancellingSwapId] = useState<string | null>(null);
   const [adminRoutines, setAdminRoutines] = useState<ClassRoutine[]>([]);
   const [toast, setToast] = useState<{
     open: boolean;
@@ -144,6 +158,9 @@ export default function RoutinePage() {
     void adminService.hydrateFromSupabase().then((h) => {
       if (h) setSyncTick((v) => v + 1);
     });
+    void advisingService.hydrateFromSupabase().then(() => {
+      setSyncTick((v) => v + 1);
+    });
     queueMicrotask(() => {
       loadRoutines();
     });
@@ -160,21 +177,94 @@ export default function RoutinePage() {
     syncMaintenance();
     window.addEventListener("unicampus:routines-updated", handleUpdate);
     window.addEventListener("unicampus:departments-updated", handleUpdate);
+    window.addEventListener("unicampus:advising-updated", handleUpdate);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", handleUpdate);
     window.addEventListener("storage", syncMaintenance);
     return () => {
       window.removeEventListener("unicampus:routines-updated", handleUpdate);
       window.removeEventListener("unicampus:departments-updated", handleUpdate);
+      window.removeEventListener("unicampus:advising-updated", handleUpdate);
       window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", handleUpdate);
       window.removeEventListener("storage", syncMaintenance);
     };
   }, [currentUser?.role, loadRoutines]);
 
-  // Filter published routines to this student's department & semester
+  const currentUserProfileId = currentUser?.id;
+  const currentUserId = currentUserProfileId || "default";
+
+  const loadSwapRequests = useCallback(async () => {
+    if (isLive && currentUserProfileId) {
+      const rows = await supabaseSyncBridge.fetchSectionSwapRequests({
+        studentProfileId: currentUserProfileId,
+      });
+      setSwapRequests(rows);
+      return;
+    }
+    try {
+      const storageKey = `unicampus:routine-swap-requests:${currentUserId}`;
+      const raw = localStorage.getItem(storageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        setSwapRequests(parsed as SectionSwapRequest[]);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [currentUserId, currentUserProfileId, isLive]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadSwapRequests();
+    });
+    if (!isLive || !currentUserProfileId) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const channel = client
+      .channel(`unicampus-student-swaps-${currentUserProfileId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "section_swap_requests",
+          filter: `student_profile_id=eq.${currentUserProfileId}`,
+        },
+        () => {
+          void loadSwapRequests();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [currentUserProfileId, isLive, loadSwapRequests]);
+
+  // Filter published routines to this student's approved advising courses/sections or department, semester & section
   const studentRoutines = useMemo(() => {
+    void syncTick;
     if (!isLive) return adminRoutines;
+
+    const approvedSubmission = advisingService.getStudentSubmission(student.studentId);
+    if (
+      approvedSubmission &&
+      approvedSubmission.status === "approved" &&
+      approvedSubmission.items.length > 0
+    ) {
+      const approvedRoutines = adminRoutines.filter((r) =>
+        approvedSubmission.items.some(
+          (item) =>
+            (normalizeCourseCode(item.courseCode) || item.courseCode.trim().toUpperCase()) ===
+              (normalizeCourseCode(r.subject_code) || r.subject_code.trim().toUpperCase()) &&
+            matchesSectionName(r.section, item.sectionId)
+        )
+      );
+      if (approvedRoutines.length > 0) return approvedRoutines;
+    }
+
     const deptName = student.departmentName.toLowerCase();
     const deptCode = student.departmentCode.toLowerCase();
     const semName = student.semester.toLowerCase();
@@ -195,8 +285,26 @@ export default function RoutinePage() {
       return !rSem || rSem === semName || rSem.includes(semName.split(" ")[0]);
     });
 
-    return semMatched.length > 0 ? semMatched : deptMatched;
-  }, [adminRoutines, isLive, student.departmentCode, student.departmentName, student.semester]);
+    const basePool = semMatched.length > 0 ? semMatched : deptMatched;
+    const targetSection = student.sectionName?.trim();
+    if (
+      targetSection &&
+      targetSection.toLowerCase() !== "all" &&
+      targetSection.toLowerCase() !== "all sections"
+    ) {
+      return basePool.filter((r) => matchesSectionName(r.section, targetSection));
+    }
+    return basePool;
+  }, [
+    adminRoutines,
+    isLive,
+    student.departmentCode,
+    student.departmentName,
+    student.sectionName,
+    student.semester,
+    student.studentId,
+    syncTick,
+  ]);
 
   const activeDaySlots = useMemo(() => {
     const dayAdminSlots = studentRoutines.filter(
@@ -254,6 +362,8 @@ export default function RoutinePage() {
           r.day_of_week >= 0 && r.day_of_week <= 6 ? r.day_of_week : 1,
         startTime: r.start_time,
         endTime: r.end_time,
+        courseCode: r.subject_code,
+        section: r.section || student.sectionName,
         summary: `${r.subject_code} — ${r.subject_title}`,
         location: r.room,
         description: `Instructor: ${r.teacher_name} | Section: ${r.section || student.sectionName}`,
@@ -265,6 +375,8 @@ export default function RoutinePage() {
       dayIndex: number;
       startTime: string;
       endTime: string;
+      courseCode: string;
+      section: string;
       summary: string;
       location: string;
       description: string;
@@ -279,6 +391,8 @@ export default function RoutinePage() {
           dayIndex,
           startTime: s.startTime,
           endTime: s.endTime,
+          courseCode: s.courseCode,
+          section: student.sectionName || "Section A",
           summary: `${s.courseCode} — ${s.courseTitle || ""}`,
           location: s.room || "Campus",
           description: `Instructor: ${s.instructorName || "Faculty"} | ${s.metaTopic || ""}`,
@@ -288,7 +402,7 @@ export default function RoutinePage() {
     return demoEvents;
   }, [isDemoMode, isLive, student.sectionName, studentRoutines]);
 
-  const swapCourseOptions = useMemo(() => {
+  const swapCourseOptions = useMemo<SwapCourseOption[]>(() => {
     if (icsEvents.length === 0) return [];
     const seen = new Set<string>();
     return icsEvents
@@ -300,8 +414,11 @@ export default function RoutinePage() {
       .map((ev) => ({
         value: ev.uid,
         label: `${ev.summary} (${DAYS_OF_WEEK[ev.dayIndex]} ${ev.startTime})`,
+        courseCode: ev.courseCode,
+        section: ev.section,
+        departmentId: student.departmentId || null,
       }));
-  }, [icsEvents]);
+  }, [icsEvents, student.departmentId]);
 
   const handleNotify = useCallback((message: string, tone: ToastTone = "success") => {
     setToast({ open: true, message, tone });
@@ -378,10 +495,15 @@ export default function RoutinePage() {
     }, 1800);
   }, [handleNotify, icsEvents, student.departmentCode, student.semester]);
 
-  const currentUserId = currentUser?.id || "default";
-
   const handleSwapSubmit = useCallback(
-    (payload: { courseSlot: string; proposedTime: string; reason: string }) => {
+    async (payload: {
+      courseSlot: string;
+      courseCode?: string;
+      currentSection?: string;
+      departmentId?: string | null;
+      proposedTime: string;
+      reason: string;
+    }) => {
       if (maintenanceLocked) {
         handleNotify(
           "Maintenance mode is active. Swap proposals are temporarily paused.",
@@ -389,34 +511,122 @@ export default function RoutinePage() {
         );
         return;
       }
+
+      const courseCode =
+        payload.courseCode ||
+        payload.courseSlot.split(/\s+/)[0]?.toUpperCase() ||
+        "COURSE";
+      const currentSection = payload.currentSection || student.sectionName || "Section A";
+
+      setSwapSubmitting(true);
       try {
-        const storageKey = `unicampus:routine-swap-requests:${currentUserId}`;
-        const existingRaw = localStorage.getItem(storageKey);
-        const existing = existingRaw ? JSON.parse(existingRaw) : [];
-        const next = [
-          {
-            id: `swap-${Date.now()}`,
+        if (isLive && currentUser?.id) {
+          const created = await supabaseSyncBridge.createSectionSwapRequest({
+            studentProfileId: currentUser.id,
             studentId: student.studentId,
-            courseSlot: payload.courseSlot,
-            proposedTime: payload.proposedTime,
+            studentName: student.name,
+            departmentId: payload.departmentId ?? student.departmentId ?? null,
+            courseCode,
+            currentSection,
+            requestedSlot: payload.proposedTime,
             reason: payload.reason,
-            submittedAt: new Date().toISOString(),
-            status: "submitted",
-          },
-          ...(Array.isArray(existing) ? existing : []),
-        ];
-        localStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        // ignore storage errors
+          });
+          if (!created) {
+            handleNotify("Unable to submit swap request. Please try again.", "danger");
+            return;
+          }
+          setSwapRequests((prev) => [created, ...prev]);
+        } else {
+          const nowIso = new Date().toISOString();
+          const demoItem: SectionSwapRequest = {
+            id: `swap-${Date.now()}`,
+            student_profile_id: currentUserId,
+            student_id: student.studentId,
+            student_name: student.name,
+            department_id: student.departmentId || null,
+            course_code: courseCode,
+            current_section: currentSection,
+            requested_slot: payload.proposedTime,
+            reason: payload.reason,
+            status: "pending",
+            reviewed_by: null,
+            reviewer_note: null,
+            reviewed_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          setSwapRequests((prev) => {
+            const next = [demoItem, ...prev];
+            try {
+              localStorage.setItem(
+                `unicampus:routine-swap-requests:${currentUserId}`,
+                JSON.stringify(next)
+              );
+            } catch {
+              // ignore storage errors
+            }
+            return next;
+          });
+        }
+
+        setSwapSubmitted(true);
+        handleNotify("Reschedule & swap proposal submitted for review.");
+        setTimeout(() => {
+          setSwapSubmitted(false);
+          setIsSwapModalOpen(false);
+        }, 1600);
+      } finally {
+        setSwapSubmitting(false);
       }
-      setSwapSubmitted(true);
-      handleNotify("Reschedule proposal logged for review.");
-      setTimeout(() => {
-        setSwapSubmitted(false);
-        setIsSwapModalOpen(false);
-      }, 1800);
     },
-    [currentUserId, handleNotify, maintenanceLocked, student.studentId]
+    [
+      currentUser?.id,
+      currentUserId,
+      handleNotify,
+      isLive,
+      maintenanceLocked,
+      student.departmentId,
+      student.name,
+      student.sectionName,
+      student.studentId,
+    ]
+  );
+
+  const handleCancelSwapRequest = useCallback(
+    async (id: string) => {
+      if (maintenanceLocked) {
+        handleNotify("Maintenance mode is active. Actions are paused.", "warning");
+        return;
+      }
+      setCancellingSwapId(id);
+      try {
+        if (isLive) {
+          const ok = await supabaseSyncBridge.deleteSectionSwapRequest(id);
+          if (!ok) {
+            handleNotify("Unable to cancel swap request.", "danger");
+            return;
+          }
+          setSwapRequests((prev) => prev.filter((item) => item.id !== id));
+        } else {
+          setSwapRequests((prev) => {
+            const next = prev.filter((item) => item.id !== id);
+            try {
+              localStorage.setItem(
+                `unicampus:routine-swap-requests:${currentUserId}`,
+                JSON.stringify(next)
+              );
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+        }
+        handleNotify("Pending swap request cancelled.");
+      } finally {
+        setCancellingSwapId(null);
+      }
+    },
+    [currentUserId, handleNotify, isLive, maintenanceLocked]
   );
 
   return (
@@ -471,6 +681,86 @@ export default function RoutinePage() {
         />
       )}
 
+      {/* 2b. Student Section Swap / Reschedule Requests Tracker */}
+      {swapRequests.length > 0 && (
+        <section className="rounded-2xl bg-surface border border-line p-5 space-y-3 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-brand shrink-0" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-fg">
+                My Reschedule &amp; Swap Requests
+              </h2>
+            </div>
+            <span className="text-xs text-fg-muted tabular-nums">
+              {swapRequests.length} {swapRequests.length === 1 ? "request" : "requests"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {swapRequests.map((req) => (
+              <div
+                key={req.id}
+                className="p-3.5 rounded-xl bg-surface-2 border border-line space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-xs font-semibold text-brand">
+                        {req.course_code}
+                      </span>
+                      <span className="text-xs text-fg-muted">{req.current_section}</span>
+                    </div>
+                    <p className="text-xs font-semibold text-fg mt-0.5">
+                      Requested: {req.requested_slot}
+                    </p>
+                  </div>
+                  <Badge
+                    variant={
+                      req.status === "approved"
+                        ? "success"
+                        : req.status === "rejected"
+                        ? "danger"
+                        : "warning"
+                    }
+                  >
+                    {req.status === "approved"
+                      ? "Approved"
+                      : req.status === "rejected"
+                      ? "Rejected"
+                      : "Pending"}
+                  </Badge>
+                </div>
+
+                <p className="text-xs text-fg-muted line-clamp-2">{req.reason}</p>
+
+                {req.reviewer_note && (
+                  <p className="text-xs text-fg bg-surface border border-line rounded-lg px-2.5 py-1.5">
+                    <span className="font-semibold">Committee Note: </span>
+                    {req.reviewer_note}
+                  </p>
+                )}
+
+                {req.status === "pending" && (
+                  <div className="flex justify-end pt-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-[44px] text-danger"
+                      disabled={maintenanceLocked || cancellingSwapId === req.id}
+                      onClick={() => void handleCancelSwapRequest(req.id)}
+                      leftIcon={<Trash2 className="w-3.5 h-3.5" />}
+                    >
+                      {cancellingSwapId === req.id ? "Cancelling..." : "Cancel Request"}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* 3. Modals */}
       <CalendarSyncModal
         open={isCalendarModalOpen}
@@ -484,8 +774,10 @@ export default function RoutinePage() {
       <SwapRequestModal
         open={isSwapModalOpen}
         submitted={swapSubmitted}
+        submitting={swapSubmitting}
+        isDemoMode={!isLive}
         onClose={() => setIsSwapModalOpen(false)}
-        onSubmit={handleSwapSubmit}
+        onSubmit={(payload) => void handleSwapSubmit(payload)}
         courseOptions={swapCourseOptions}
         maintenanceLocked={maintenanceLocked}
       />

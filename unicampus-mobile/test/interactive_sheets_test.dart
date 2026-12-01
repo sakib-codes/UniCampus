@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:unicampus_mobile/src/core/theme.dart';
 import 'package:unicampus_mobile/src/features/dashboard/screens/student_dashboard_screen.dart';

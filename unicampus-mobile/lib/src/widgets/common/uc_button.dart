@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/theme.dart';
 
 enum UcButtonVariant { primary, secondary, outline, ghost, danger }
@@ -72,7 +72,10 @@ class UcButton extends StatelessWidget {
           )
         else ...[
           if (icon != null) ...[
-            icon!,
+            IconTheme(
+              data: IconThemeData(color: fg, size: 18),
+              child: icon!,
+            ),
             const SizedBox(width: AppSpacing.sm),
           ],
           Flexible(
@@ -91,9 +94,25 @@ class UcButton extends StatelessWidget {
       ],
     );
 
-    return SizedBox(
+    final showPrimaryShadow =
+        variant == UcButtonVariant.primary && onPressed != null;
+
+    return Container(
       height: height,
       width: width,
+      decoration: showPrimaryShadow
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(borderRadius),
+              boxShadow: [
+                BoxShadow(
+                  color: colors.brand.withValues(alpha: 0.24),
+                  blurRadius: 14,
+                  spreadRadius: -2,
+                  offset: const Offset(0, 5),
+                ),
+              ],
+            )
+          : null,
       child: Material(
         color: onPressed == null ? bg.withValues(alpha: 0.5) : bg,
         shape: RoundedRectangleBorder(
@@ -103,7 +122,10 @@ class UcButton extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: (isLoading || onPressed == null) ? null : onPressed,
-          splashColor: colors.brandSoft,
+          splashColor: variant == UcButtonVariant.primary ||
+                  variant == UcButtonVariant.danger
+              ? Colors.white.withValues(alpha: 0.18)
+              : colors.brandSoft,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
             child: Center(child: content),

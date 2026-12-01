@@ -37,6 +37,10 @@ import {
   PROGRAMS_UPDATED_EVENT,
 } from "@/lib/services/adminService";
 import {
+  supabaseSyncBridge,
+  type SyncStudentGradeRow,
+} from "@/lib/supabase/syncBridge";
+import {
   BUILT_IN_ACADEMIC_PROGRAMS,
   resolveEffectiveAdvisingState,
   resolveEffectiveBillingModel,
@@ -53,6 +57,7 @@ export default function TeacherAdvisingPage() {
     useMaintenanceLockdown(currentUser?.role);
   const [catalogTick, setCatalogTick] = useState(0);
   const [submissions, setSubmissions] = useState<AdvisingSubmissionRecord[]>([]);
+  const [allStudentGrades, setAllStudentGrades] = useState<SyncStudentGradeRow[]>([]);
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionTargetId, setRevisionTargetId] = useState<string | null>(null);
@@ -72,6 +77,11 @@ export default function TeacherAdvisingPage() {
       if (hydrated) setCatalogTick((t) => t + 1);
     });
     void advisingService.hydrateFromSupabase();
+    if (!isDemoMode && supabaseSyncBridge.isLive()) {
+      void supabaseSyncBridge.fetchStudentGrades({}).then((rows) => {
+        setAllStudentGrades(rows);
+      });
+    }
     const syncSubmissions = () => {
       queueMicrotask(() => {
         setSubmissions(advisingService.getSubmissions());
@@ -93,7 +103,7 @@ export default function TeacherAdvisingPage() {
       window.removeEventListener("unicampus:routines-updated", bumpCatalog);
       window.removeEventListener(PROGRAMS_UPDATED_EVENT, bumpCatalog);
     };
-  }, []);
+  }, [isDemoMode]);
 
   const advisingContext = useMemo(() => {
     void catalogTick;
@@ -163,6 +173,7 @@ export default function TeacherAdvisingPage() {
           departments,
           semesters,
           approvedSubmissions: advisingService.getSubmissions(),
+          studentGrades: allStudentGrades,
         });
 
     const subjectModeMap = new Map<string, "closed" | "open">();
@@ -183,7 +194,7 @@ export default function TeacherAdvisingPage() {
       activeOfferings,
       subjectModeMap,
     };
-  }, [catalogTick, currentUser, isDemoMode]);
+  }, [allStudentGrades, catalogTick, currentUser, isDemoMode]);
 
   const {
     faculty,

@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:unicampus_mobile/main.dart';
 import 'package:unicampus_mobile/src/core/theme.dart';
@@ -15,7 +15,6 @@ void main() {
 
     // Verify Student Portal loads
     expect(find.text('Student Portal'), findsOneWidget);
-    expect(find.text('STUDENT'), findsOneWidget);
   });
 
   test('Calm Campus Design System tokens adhere strictly to Calm Campus Option A', () {

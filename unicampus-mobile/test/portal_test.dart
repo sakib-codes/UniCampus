@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:unicampus_mobile/src/core/models/user_role.dart';
 import 'package:unicampus_mobile/src/core/theme.dart';
@@ -26,9 +26,8 @@ void main() {
     await tester.pumpWidget(createTestWidget(const AdaptivePortalShell()));
     await tester.pumpAndSettle();
 
-    // Verify AppBar title and role badge
+    // Verify AppBar title
     expect(find.text('Student Portal'), findsOneWidget);
-    expect(find.text('STUDENT'), findsOneWidget);
 
     // Verify Student Dashboard metrics
     expect(find.text('Cumulative CGPA'), findsOneWidget);
@@ -45,7 +44,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Faculty Portal'), findsOneWidget);
-    expect(find.text('FACULTY'), findsOneWidget);
     expect(find.text('Classes Today'), findsOneWidget);
   });
 
@@ -57,7 +55,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Campus Command Overview'), findsOneWidget);
-    expect(find.text('CAMPUS ADMIN'), findsOneWidget);
+    expect(find.text('Campus Admin Console'), findsOneWidget);
     expect(find.text('Total Students'), findsOneWidget);
   });
 }

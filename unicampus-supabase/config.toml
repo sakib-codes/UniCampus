@@ -1,0 +1,7 @@
+project_id = "oafekkcbcauhsgtkudke"
+
+[functions.mark-overdue-invoices]
+verify_jwt = false
+
+[functions.cleanup-ephemeral-tokens]
+verify_jwt = false

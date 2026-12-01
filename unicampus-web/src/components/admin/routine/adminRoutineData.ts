@@ -25,6 +25,7 @@ export interface SlotData {
   enrolled: number;
   deptType: DeptType;
   conflictFree: boolean;
+  meetingUrl?: string;
 }
 
 export const COURSE_OPTIONS = [

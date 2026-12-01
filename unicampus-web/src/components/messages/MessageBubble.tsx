@@ -1,8 +1,16 @@
 "use client";
 
 import React, { memo } from "react";
-import Image from "next/image";
-import { CheckCheck, Maximize2, Pause, Pin, Play, Reply } from "lucide-react";
+import {
+  CheckCheck,
+  Download,
+  FileText,
+  Maximize2,
+  Pause,
+  Pin,
+  Play,
+  Reply,
+} from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import {
   EMOJI_REACTIONS_LIST,
@@ -136,20 +144,47 @@ export const MessageBubble = memo(function MessageBubble({
           <button
             type="button"
             onClick={() => onOpenLightbox(msg.imageAttachment!)}
-            className="relative w-64 max-w-full h-48 rounded-2xl overflow-hidden mb-1.5 cursor-pointer border border-line group/img shadow-2xs block text-left"
+            className="relative w-64 max-w-full h-48 rounded-2xl overflow-hidden mb-1.5 cursor-pointer border border-line group/img shadow-2xs block text-left bg-surface-2"
             aria-label="View attached image full screen"
           >
-            <Image
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
               src={msg.imageAttachment}
               alt="Attached media"
-              fill
-              sizes="256px"
-              className="object-cover group-hover/img:scale-105 transition-transform duration-200"
+              className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-200"
             />
             <div className="absolute inset-0 bg-black/0 group-hover/img:bg-black/20 transition-colors flex items-center justify-center">
               <Maximize2 className="w-6 h-6 text-on-brand opacity-0 group-hover/img:opacity-100 transition-opacity drop-shadow-md" />
             </div>
           </button>
+        )}
+
+        {/* Bubble Content: File Attachment */}
+        {msg.fileAttachment && (
+          <a
+            href={msg.fileAttachment.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            download={msg.fileAttachment.name}
+            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-2xl border mb-1.5 transition-colors max-w-xs ${
+              isMe
+                ? "bg-brand/10 border-brand/25 hover:bg-brand/15 text-fg"
+                : "bg-surface-2 border-line hover:bg-surface-3 text-fg"
+            }`}
+          >
+            <div className="w-10 h-10 rounded-xl bg-brand/15 text-brand flex items-center justify-center shrink-0">
+              <FileText className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1 text-left">
+              <p className="text-xs font-semibold text-fg truncate">
+                {msg.fileAttachment.name}
+              </p>
+              <p className="text-[11px] text-fg-muted font-mono">
+                {msg.fileAttachment.ext || "FILE"} • Click to open
+              </p>
+            </div>
+            <Download className="w-4 h-4 text-fg-muted shrink-0" />
+          </a>
         )}
 
         {/* Bubble Content: Voice Note */}

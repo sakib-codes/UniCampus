@@ -1,10 +1,16 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
-import { KeyRound, Monitor, Smartphone } from "lucide-react";
+import { Check, Copy, KeyRound, Monitor, ShieldCheck, Smartphone } from "lucide-react";
 import { Switch } from "@/components/common/Switch";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
+import {
+  supabaseSyncBridge,
+  type SyncMfaEnrollment,
+  type SyncMfaStatus,
+} from "@/lib/supabase/syncBridge";
 import { SETTINGS_INPUT_CLASS, type SettingsFormState } from "./settingsTypes";
 
 function summarizeUserAgent(ua: string): string {
@@ -39,8 +45,13 @@ interface SecurityTabProps {
   confirmPassword: string;
   otherSessionsActive: boolean;
   isDemoMode?: boolean;
+  isLiveMfa?: boolean;
+  mfaLoading?: boolean;
+  mfaStatus?: SyncMfaStatus | null;
   isMaintenanceLocked?: boolean;
   onToggleTwoFactor: (val: boolean) => void;
+  onRefreshMfa?: () => Promise<void> | void;
+  onNotify?: (message: string, tone?: "success" | "danger") => void;
   onCurrentPasswordChange: (val: string) => void;
   onNewPasswordChange: (val: string) => void;
   onConfirmPasswordChange: (val: string) => void;
@@ -55,8 +66,13 @@ export const SecurityTab = memo(function SecurityTab({
   confirmPassword,
   otherSessionsActive,
   isDemoMode = false,
+  isLiveMfa = false,
+  mfaLoading = false,
+  mfaStatus = null,
   isMaintenanceLocked = false,
   onToggleTwoFactor,
+  onRefreshMfa,
+  onNotify,
   onCurrentPasswordChange,
   onNewPasswordChange,
   onConfirmPasswordChange,
@@ -65,18 +81,128 @@ export const SecurityTab = memo(function SecurityTab({
 }: SecurityTabProps) {
   const [browserSummary, setBrowserSummary] = useState("Current Web Browser • Active now");
 
+  // Live TOTP enrollment modal state
+  const [enrollModalOpen, setEnrollModalOpen] = useState(false);
+  const [enrolling, setEnrolling] = useState(false);
+  const [enrollment, setEnrollment] = useState<SyncMfaEnrollment | null>(null);
+  const [enrollCode, setEnrollCode] = useState("");
+  const [enrollError, setEnrollError] = useState<string | null>(null);
+  const [verifyingEnroll, setVerifyingEnroll] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+
+  // Live TOTP unenroll confirmation modal state
+  const [disableModalOpen, setDisableModalOpen] = useState(false);
+  const [disableCode, setDisableCode] = useState("");
+  const [disableRequiresCode, setDisableRequiresCode] = useState(false);
+  const [disableError, setDisableError] = useState<string | null>(null);
+  const [unenrolling, setUnenrolling] = useState(false);
+
   useEffect(() => {
     if (typeof navigator === "undefined") return;
     const summary = summarizeUserAgent(navigator.userAgent);
     queueMicrotask(() => setBrowserSummary(summary));
   }, []);
+
+  const handleTwoFactorSwitch = async (nextVal: boolean) => {
+    if (isMaintenanceLocked) return;
+
+    if (!isLiveMfa) {
+      onToggleTwoFactor(nextVal);
+      return;
+    }
+
+    if (nextVal) {
+      setEnrollError(null);
+      setEnrollCode("");
+      setEnrollment(null);
+      setEnrollModalOpen(true);
+      setEnrolling(true);
+      const res = await supabaseSyncBridge.enrollTotpFactor("UniCampus Authenticator");
+      setEnrolling(false);
+      if (!res.ok || !res.enrollment) {
+        const msg = res.error || "Could not start authenticator enrollment.";
+        setEnrollError(msg);
+        onNotify?.(msg, "danger");
+        return;
+      }
+      setEnrollment(res.enrollment);
+    } else {
+      setDisableError(null);
+      setDisableCode("");
+      setDisableRequiresCode(mfaStatus?.aal !== "aal2");
+      setDisableModalOpen(true);
+    }
+  };
+
+  const handleVerifyEnrollment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!enrollment) return;
+    setVerifyingEnroll(true);
+    setEnrollError(null);
+    const res = await supabaseSyncBridge.verifyTotpFactor(enrollment.factorId, enrollCode);
+    setVerifyingEnroll(false);
+    if (!res.ok) {
+      setEnrollError(res.error || "Invalid 6-digit verification code.");
+      return;
+    }
+    setEnrollModalOpen(false);
+    setEnrollment(null);
+    setEnrollCode("");
+    onToggleTwoFactor(true);
+    await onRefreshMfa?.();
+    onNotify?.("Authenticator 2FA verified and enabled on your account.", "success");
+  };
+
+  const handleConfirmUnenroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const factorId = mfaStatus?.verifiedFactorId;
+    if (!factorId) {
+      setDisableModalOpen(false);
+      onToggleTwoFactor(false);
+      return;
+    }
+    setUnenrolling(true);
+    setDisableError(null);
+    const res = await supabaseSyncBridge.unenrollTotpFactor(
+      factorId,
+      disableRequiresCode ? disableCode : undefined
+    );
+    setUnenrolling(false);
+    if (!res.ok) {
+      if (res.requiresCode) setDisableRequiresCode(true);
+      setDisableError(res.error || "Could not disable two-factor authentication.");
+      return;
+    }
+    setDisableModalOpen(false);
+    setDisableCode("");
+    onToggleTwoFactor(false);
+    await onRefreshMfa?.();
+    onNotify?.("Two-factor authentication has been disabled.", "success");
+  };
+
+  const handleCopySecret = async () => {
+    if (!enrollment?.secret || typeof navigator === "undefined" || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(enrollment.secret).catch(() => {});
+    setCopiedSecret(true);
+    setTimeout(() => setCopiedSecret(false), 1500);
+  };
+
   return (
     <div className="space-y-5 max-w-3xl">
       {/* Two-Factor Authentication */}
       <div className="rounded-2xl bg-surface border border-line p-6 space-y-4">
-        <h2 className="text-base font-semibold text-fg">
-          Security &amp; Account Access
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-fg">
+            Security &amp; Account Access
+          </h2>
+          {isLiveMfa ? (
+            <Badge variant={twoFactor ? "success" : "neutral"}>
+              {mfaLoading ? "Checking…" : twoFactor ? "TOTP Active" : "Disabled"}
+            </Badge>
+          ) : (
+            <Badge variant="warning">Demo Mode</Badge>
+          )}
+        </div>
 
         <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-canvas border border-line">
           <div className="space-y-0.5">
@@ -84,15 +210,15 @@ export const SecurityTab = memo(function SecurityTab({
               Two-Factor Authentication (2FA)
             </h3>
             <p className="text-xs text-fg-muted">
-              Secure your university portal with authenticator OTP verification.
+              {isLiveMfa
+                ? "Protect your account using any TOTP authenticator app (Google Authenticator, 1Password, Authy)."
+                : "Secure your university portal with authenticator OTP verification."}
             </p>
           </div>
           <Switch
             checked={twoFactor}
-            onChange={(val) => {
-              if (!isMaintenanceLocked) onToggleTwoFactor(val);
-            }}
-            disabled={isMaintenanceLocked}
+            onChange={(val) => void handleTwoFactorSwitch(val)}
+            disabled={isMaintenanceLocked || (isLiveMfa && mfaLoading)}
             ariaLabel="Toggle two-factor authentication"
           />
         </div>
@@ -103,7 +229,9 @@ export const SecurityTab = memo(function SecurityTab({
               Institutional Session
             </h3>
             <p className="text-xs text-fg-muted">
-              Signed in with your verified UniCampus institutional credentials.
+              {isLiveMfa && mfaStatus?.aal === "aal2"
+                ? "Verified at AAL2 with active TOTP authenticator challenge."
+                : "Signed in with your verified UniCampus institutional credentials."}
             </p>
           </div>
           <Badge variant="success">Verified</Badge>
@@ -117,9 +245,7 @@ export const SecurityTab = memo(function SecurityTab({
       >
         <div className="flex items-center gap-2">
           <KeyRound className="w-4 h-4 text-brand" />
-          <h2 className="text-base font-semibold text-fg">
-            Change Password
-          </h2>
+          <h2 className="text-base font-semibold text-fg">Change Password</h2>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -189,9 +315,7 @@ export const SecurityTab = memo(function SecurityTab({
       <div className="rounded-2xl bg-surface border border-line p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-fg">
-              Active Sessions
-            </h2>
+            <h2 className="text-base font-semibold text-fg">Active Sessions</h2>
             <p className="text-xs text-fg-muted mt-0.5">
               Devices currently signed in to your UniCampus account.
             </p>
@@ -218,9 +342,7 @@ export const SecurityTab = memo(function SecurityTab({
                 <p className="text-sm font-medium text-fg truncate">
                   Current Browser Session
                 </p>
-                <p className="text-xs text-fg-muted truncate">
-                  {browserSummary}
-                </p>
+                <p className="text-xs text-fg-muted truncate">{browserSummary}</p>
               </div>
             </div>
             <Badge variant="success">Current</Badge>
@@ -248,6 +370,198 @@ export const SecurityTab = memo(function SecurityTab({
           )}
         </div>
       </div>
+
+      {/* Modal 1: Enroll TOTP Authenticator */}
+      <Modal
+        open={enrollModalOpen}
+        onClose={() => {
+          if (!verifyingEnroll) setEnrollModalOpen(false);
+        }}
+        size="sm"
+        title={
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-brand-soft text-brand flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <span>Enable Authenticator 2FA</span>
+          </div>
+        }
+        description="Scan the QR code with your authenticator app and enter the 6-digit code."
+      >
+        {enrolling ? (
+          <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-fg-muted">
+            <div className="w-6 h-6 rounded-full border-2 border-brand border-t-transparent animate-spin" />
+            <span>Generating TOTP authenticator secret…</span>
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleVerifyEnrollment(e)} className="space-y-4">
+            {enrollment && (
+              <>
+                <div className="flex justify-center p-4 rounded-2xl bg-canvas border border-line">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={enrollment.qrCodeDataUrl}
+                    alt="TOTP Authenticator QR Code"
+                    width={192}
+                    height={192}
+                    className="w-48 h-48 rounded-lg"
+                  />
+                </div>
+
+                <div className="p-3 rounded-xl bg-surface-2 border border-line space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-fg-muted">
+                      Manual Setup Key
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySecret()}
+                      className="min-h-[44px] px-2 inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline cursor-pointer"
+                    >
+                      {copiedSecret ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Key
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="font-mono text-xs text-fg break-all select-all">
+                    {enrollment.secret}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="mfa-enroll-code"
+                    className="block text-xs font-semibold text-fg"
+                  >
+                    6-Digit Verification Code
+                  </label>
+                  <input
+                    id="mfa-enroll-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    required
+                    value={enrollCode}
+                    onChange={(e) => setEnrollCode(e.target.value.replace(/\D/g, ""))}
+                    placeholder="123456"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line text-sm font-mono tracking-widest text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+                  />
+                </div>
+              </>
+            )}
+
+            {enrollError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger"
+              >
+                {enrollError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-[44px]"
+                disabled={verifyingEnroll}
+                onClick={() => setEnrollModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                className="min-h-[44px]"
+                disabled={!enrollment || verifyingEnroll || enrollCode.length !== 6}
+              >
+                {verifyingEnroll ? "Verifying…" : "Verify & Enable"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Modal 2: Disable TOTP Authenticator */}
+      <Modal
+        open={disableModalOpen}
+        onClose={() => {
+          if (!unenrolling) setDisableModalOpen(false);
+        }}
+        size="sm"
+        title="Disable Two-Factor Authentication"
+        description="Removing your authenticator factor lowers account protection to password-only sign-in."
+      >
+        <form onSubmit={(e) => void handleConfirmUnenroll(e)} className="space-y-4">
+          {disableRequiresCode && (
+            <div className="space-y-1.5">
+              <label
+                htmlFor="mfa-disable-code"
+                className="block text-xs font-semibold text-fg"
+              >
+                Confirm 6-Digit Authenticator Code
+              </label>
+              <input
+                id="mfa-disable-code"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                required
+                value={disableCode}
+                onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="123456"
+                className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line text-sm font-mono tracking-widest text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+              />
+              <p className="text-xs text-fg-muted">
+                Supabase requires an active AAL2 verification code before removing a verified TOTP factor.
+              </p>
+            </div>
+          )}
+
+          {disableError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger"
+            >
+              {disableError}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-[44px]"
+              disabled={unenrolling}
+              onClick={() => setDisableModalOpen(false)}
+            >
+              Keep 2FA Active
+            </Button>
+            <Button
+              type="submit"
+              variant="danger"
+              size="sm"
+              className="min-h-[44px]"
+              disabled={unenrolling || (disableRequiresCode && disableCode.length !== 6)}
+            >
+              {unenrolling ? "Disabling…" : "Disable 2FA"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 });

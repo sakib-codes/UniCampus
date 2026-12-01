@@ -1,7 +1,7 @@
 "use client";
 
 import React, { memo, useState, useEffect, useRef } from "react";
-import { Paperclip, Reply, Send, Smile, X } from "lucide-react";
+import { Loader2, Paperclip, Reply, Send, Smile, X } from "lucide-react";
 import { SendIcon, type SendIconHandle } from "@/components/icons/send";
 import { Conversation, MessageItem, THEME_GRADIENTS, formatTimer } from "./types";
 
@@ -11,6 +11,7 @@ interface MessageComposerProps {
   disabled?: boolean;
   disabledReason?: string;
   onClearReply: () => void;
+  onUploadFile?: (file: File) => Promise<void>;
   onSendMessage: (
     textToSend?: string,
     isThumbsUp?: boolean,
@@ -26,15 +27,18 @@ export const MessageComposer = memo(function MessageComposer({
   disabled = false,
   disabledReason,
   onClearReply,
+  onUploadFile,
   onSendMessage,
 }: MessageComposerProps) {
   const [inputText, setInputText] = useState("");
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
 
   const recordingTimerRef = useRef<NodeJS.Timeout | null>(null);
   const sendIconRef = useRef<SendIconHandle>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeTheme = THEME_GRADIENTS[activeConv?.themeColor || "classic"];
 
   useEffect(() => {
@@ -143,20 +147,47 @@ export const MessageComposer = memo(function MessageComposer({
             onSubmit={handleSubmit}
             className="flex items-center gap-2 w-full max-w-4xl mx-auto"
           >
-            {/* Attachment Action (44px tap target) */}
+            {/* Real File Attachment Input & Button (44px tap target) */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.txt,.csv"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file || disabled || !onUploadFile) return;
+                setIsUploadingFile(true);
+                try {
+                  await onUploadFile(file);
+                } finally {
+                  setIsUploadingFile(false);
+                }
+              }}
+            />
             <button
               type="button"
-              disabled={disabled}
+              disabled={disabled || isUploadingFile}
               onClick={() => {
-                if (!disabled) {
-                  onSendMessage("Shared assignment PDF: 3NF_Review.pdf");
+                if (!disabled && !isUploadingFile) {
+                  fileInputRef.current?.click();
                 }
               }}
               className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full hover:bg-surface-2 text-fg-muted hover:text-fg disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              title={disabled ? disabledReason || "Messaging disabled during maintenance" : "Attach files"}
+              title={
+                disabled
+                  ? disabledReason || "Messaging disabled during maintenance"
+                  : isUploadingFile
+                  ? "Uploading file..."
+                  : "Attach file or image (max 25 MB)"
+              }
               aria-label="Attach files"
             >
-              <Paperclip className="w-4 h-4" />
+              {isUploadingFile ? (
+                <Loader2 className="w-4 h-4 animate-spin text-brand" />
+              ) : (
+                <Paperclip className="w-4 h-4" />
+              )}
             </button>
 
             {/* Messenger Pill Input Field */}

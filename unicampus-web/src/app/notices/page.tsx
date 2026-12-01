@@ -2,8 +2,6 @@ import { Suspense } from "react";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { NoticeboardContent } from "@/components/notices/NoticeboardContent";
 
-export { NoticeboardContent };
-
 export default function NoticesPage() {
   return (
     <Suspense

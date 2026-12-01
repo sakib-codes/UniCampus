@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -180,26 +180,72 @@ class AppRadius {
 
 /// Calm Campus Elevation Tokens (Flat 1px card borders + subtle floating shadows)
 class AppShadows {
+  /// Whisper-soft card shadow matching web --shadow-sm
+  static List<BoxShadow> subtle(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? darkSubtle : lightSubtle;
+  }
+
+  static const List<BoxShadow> lightSubtle = [
+    BoxShadow(
+      blurRadius: 3,
+      offset: Offset(0, 1),
+      color: Color(0x1414141B),
+    ),
+    BoxShadow(
+      blurRadius: 12,
+      spreadRadius: -2,
+      offset: Offset(0, 4),
+      color: Color(0x1014141B),
+    ),
+  ];
+
+  static const List<BoxShadow> darkSubtle = [
+    BoxShadow(
+      blurRadius: 4,
+      offset: Offset(0, 1),
+      color: Color(0x40000000),
+    ),
+    BoxShadow(
+      blurRadius: 12,
+      spreadRadius: -2,
+      offset: Offset(0, 4),
+      color: Color(0x33000000),
+    ),
+  ];
+
   /// Subtle elevation token for floating action buttons, popovers, and sticky bars
   static List<BoxShadow> floating(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return isDark ? darkFloating : lightFloating;
   }
 
-  /// Light mode 6% opacity shadow
+  /// Light mode floating shadow matching web --shadow-lg with crisp contact layer
   static const List<BoxShadow> lightFloating = [
     BoxShadow(
-      blurRadius: 12,
-      offset: Offset(0, 4),
-      color: Color(0x0F000000),
+      blurRadius: 28,
+      spreadRadius: -4,
+      offset: Offset(0, 10),
+      color: Color(0x2414141B),
+    ),
+    BoxShadow(
+      blurRadius: 6,
+      offset: Offset(0, 2),
+      color: Color(0x1414141B),
     ),
   ];
 
-  /// Dark mode 30% opacity shadow
+  /// Dark mode floating shadow
   static const List<BoxShadow> darkFloating = [
     BoxShadow(
-      blurRadius: 12,
-      offset: Offset(0, 4),
+      blurRadius: 28,
+      spreadRadius: -4,
+      offset: Offset(0, 10),
+      color: Color(0x80000000),
+    ),
+    BoxShadow(
+      blurRadius: 6,
+      offset: Offset(0, 2),
       color: Color(0x4D000000),
     ),
   ];
@@ -349,6 +395,26 @@ class AppTheme {
   static const Color accentAmber = Color(0xFFB45309);
   static const Color accentEmerald = Color(0xFF12A150);
 
+  static TextTheme _interTextTheme(TextTheme base) {
+    return TextTheme(
+      displayLarge: GoogleFonts.inter(textStyle: base.displayLarge),
+      displayMedium: GoogleFonts.inter(textStyle: base.displayMedium),
+      displaySmall: GoogleFonts.inter(textStyle: base.displaySmall),
+      headlineLarge: GoogleFonts.inter(textStyle: base.headlineLarge),
+      headlineMedium: GoogleFonts.inter(textStyle: base.headlineMedium),
+      headlineSmall: GoogleFonts.inter(textStyle: base.headlineSmall),
+      titleLarge: GoogleFonts.inter(textStyle: base.titleLarge),
+      titleMedium: GoogleFonts.inter(textStyle: base.titleMedium),
+      titleSmall: GoogleFonts.inter(textStyle: base.titleSmall),
+      bodyLarge: GoogleFonts.inter(textStyle: base.bodyLarge),
+      bodyMedium: GoogleFonts.inter(textStyle: base.bodyMedium),
+      bodySmall: GoogleFonts.inter(textStyle: base.bodySmall),
+      labelLarge: GoogleFonts.inter(textStyle: base.labelLarge),
+      labelMedium: GoogleFonts.inter(textStyle: base.labelMedium),
+      labelSmall: GoogleFonts.inter(textStyle: base.labelSmall),
+    );
+  }
+
   static ThemeData lightTheme = ThemeData(
     useMaterial3: true,
     brightness: Brightness.light,
@@ -363,13 +429,16 @@ class AppTheme {
       onSurface: AppColors.light.fg,
     ),
     extensions: const [AppColors.light],
-    textTheme: GoogleFonts.interTextTheme(
+    textTheme: _interTextTheme(
       ThemeData.light().textTheme,
     ),
     appBarTheme: AppBarTheme(
       backgroundColor: AppColors.light.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
+      shape: Border(
+        bottom: BorderSide(color: AppColors.light.line, width: 1.0),
+      ),
       iconTheme: IconThemeData(color: AppColors.light.fg),
       titleTextStyle: GoogleFonts.inter(
         fontSize: 18,
@@ -381,6 +450,29 @@ class AppTheme {
       color: AppColors.light.line,
       thickness: 1,
       space: 1,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: AppColors.light.surface2,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+      hintStyle: TextStyle(color: AppColors.light.fgSubtle, fontSize: 14),
+      labelStyle: TextStyle(color: AppColors.light.fgMuted, fontSize: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.light.line, width: 1.0),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.light.line, width: 1.0),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.light.brand, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.light.danger, width: 1.2),
+      ),
     ),
   );
 
@@ -398,13 +490,16 @@ class AppTheme {
       onSurface: AppColors.dark.fg,
     ),
     extensions: const [AppColors.dark],
-    textTheme: GoogleFonts.interTextTheme(
+    textTheme: _interTextTheme(
       ThemeData.dark().textTheme,
     ),
     appBarTheme: AppBarTheme(
       backgroundColor: AppColors.dark.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
+      shape: Border(
+        bottom: BorderSide(color: AppColors.dark.line, width: 1.0),
+      ),
       iconTheme: IconThemeData(color: AppColors.dark.fg),
       titleTextStyle: GoogleFonts.inter(
         fontSize: 18,
@@ -416,6 +511,29 @@ class AppTheme {
       color: AppColors.dark.line,
       thickness: 1,
       space: 1,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: AppColors.dark.surface2,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+      hintStyle: TextStyle(color: AppColors.dark.fgSubtle, fontSize: 14),
+      labelStyle: TextStyle(color: AppColors.dark.fgMuted, fontSize: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.dark.line, width: 1.0),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.dark.line, width: 1.0),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.dark.brand, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderSide: BorderSide(color: AppColors.dark.danger, width: 1.2),
+      ),
     ),
   );
 }

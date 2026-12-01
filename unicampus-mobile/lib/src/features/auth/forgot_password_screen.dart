@@ -1,8 +1,12 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/services/supabase_service.dart';
+import '../../core/theme.dart';
+import 'controllers/auth_controller.dart';
+import 'reset_password_screen.dart';
 import 'widgets/auth_header.dart';
 import 'widgets/auth_text_field.dart';
-import 'reset_password_screen.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
   const ForgotPasswordScreen({super.key});
@@ -13,6 +17,8 @@ class ForgotPasswordScreen extends StatefulWidget {
 
 class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   final TextEditingController _emailController = TextEditingController();
+  bool _isSubmitting = false;
+  bool _linkSentInLiveMode = false;
 
   @override
   void dispose() {
@@ -20,7 +26,59 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     super.dispose();
   }
 
-  void _sendResetLink() {
+  Future<void> _sendResetLink() async {
+    if (_isSubmitting) return;
+    final email = _emailController.text.trim();
+    if (email.isEmpty || !email.contains('@')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Please enter a valid university email address'),
+          backgroundColor: const Color(0xFFE5484D),
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isSubmitting = true);
+    final ok = await AuthController.instance.sendPasswordResetEmail(email);
+    if (!mounted) return;
+    setState(() => _isSubmitting = false);
+
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AuthController.instance.errorMessage ??
+                'Unable to send reset link. Please try again.',
+          ),
+          backgroundColor: const Color(0xFFE5484D),
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      );
+      return;
+    }
+
+    if (SupabaseService.instance.isLiveMode) {
+      setState(() => _linkSentInLiveMode = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Password reset instructions sent to your university email.',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      );
+      return;
+    }
+
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (context) => const ResetPasswordScreen(),
@@ -30,10 +88,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
-    SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.dark);
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    SystemChrome.setSystemUIOverlayStyle(
+      isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+    );
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF7F8FD),
+      backgroundColor: colors.canvas,
       body: SafeArea(
         child: Column(
           children: [
@@ -53,32 +115,26 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                         width: 80,
                         height: 80,
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: colors.surface,
                           borderRadius: BorderRadius.circular(26),
                           border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.9),
-                            width: 2,
+                            color: colors.line,
+                            width: 1.5,
                           ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF605BFF).withValues(alpha: 0.12),
-                              blurRadius: 30,
-                              offset: const Offset(0, 8),
-                            ),
-                          ],
+                          boxShadow: AppShadows.floating(context),
                         ),
                         child: Center(
                           child: Container(
                             width: 44,
                             height: 44,
                             decoration: BoxDecoration(
-                              color: const Color(0xFFEEEDFE),
+                              color: colors.brandSoft,
                               borderRadius: BorderRadius.circular(14),
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.lock_outline_rounded,
                               size: 24,
-                              color: Color(0xFF605BFF),
+                              color: colors.brand,
                             ),
                           ),
                         ),
@@ -91,36 +147,31 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                       width: double.infinity,
                       padding: const EdgeInsets.all(26),
                       decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(32),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFF605BFF).withValues(alpha: 0.06),
-                            blurRadius: 30,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
+                        color: colors.surface,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: colors.line, width: 1.0),
+                        boxShadow: AppShadows.subtle(context),
                       ),
                       child: Column(
                         children: [
-                          const Text(
+                          Text(
                             'Forgot Password?',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 22,
                               fontWeight: FontWeight.w900,
-                              color: Color(0xFF0F172A),
+                              color: colors.fg,
                               letterSpacing: -0.3,
                             ),
                           ),
                           const SizedBox(height: 10),
-                          const Text(
+                          Text(
                             'No worries! Enter your registered university email below and we will send you instructions to reset it.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,
                               height: 1.5,
-                              color: Color(0xFF64748B),
+                              color: colors.fgMuted,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
@@ -140,7 +191,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                             width: double.infinity,
                             height: 52,
                             child: ElevatedButton(
-                              onPressed: _sendResetLink,
+                              onPressed: _isSubmitting ? null : _sendResetLink,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: const Color(0xFF605BFF),
                                 foregroundColor: Colors.white,
@@ -149,15 +200,51 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                                   borderRadius: BorderRadius.circular(18),
                                 ),
                               ),
+                              child: _isSubmitting
+                                  ? const SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.5,
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                          Colors.white,
+                                        ),
+                                      ),
+                                    )
+                                  : const Text(
+                                      'Send Reset Link',
+                                      style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                            ),
+                          ),
+
+                          if (_linkSentInLiveMode) ...[
+                            const SizedBox(height: 16),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFE2F4EE),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
                               child: const Text(
-                                'Send Reset Link',
+                                'Reset instructions sent. Check your inbox to continue.',
+                                textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF0F766E),
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
                                 ),
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),

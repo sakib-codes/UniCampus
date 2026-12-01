@@ -1,11 +1,16 @@
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'dart:async';
 import 'dart:ui';
-import 'package:animations/animations.dart';
-import '../../widgets/brand_logo.dart';
-import 'widgets/auth_text_field.dart';
 
-enum UserRole { student, teacher }
+import 'package:animations/animations.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models/user_role.dart';
+import '../../core/services/supabase_service.dart';
+import '../../core/theme.dart';
+import '../../widgets/brand_logo.dart';
+import 'controllers/auth_controller.dart';
+import 'widgets/auth_text_field.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -17,30 +22,134 @@ class RegisterScreen extends StatefulWidget {
 class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _fullNameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
-  
+
   final TextEditingController _rollNoController = TextEditingController();
-  final TextEditingController _departmentController = TextEditingController();
-  final TextEditingController _semesterController = TextEditingController();
   final TextEditingController _designationController = TextEditingController();
 
   final TextEditingController _passwordController = TextEditingController();
-  final TextEditingController _confirmPasswordController = TextEditingController();
-  
+  final TextEditingController _confirmPasswordController =
+      TextEditingController();
+
   int _currentStep = 0; // 0: Role, 1: Info, 2: Academic, 3: Password
   bool _isGoingBack = false;
+  bool _isSubmitting = false;
   UserRole _role = UserRole.student;
+  Timer? _redirectTimer;
+
+  List<Map<String, dynamic>> _departments = const [
+    {
+      'id': 'dept_cse',
+      'name': 'Computer Science & Engineering',
+      'code': 'CSE',
+    },
+    {
+      'id': 'dept_eee',
+      'name': 'Electrical & Electronic Engineering',
+      'code': 'EEE',
+    },
+    {
+      'id': 'dept_bba',
+      'name': 'Business Administration',
+      'code': 'BBA',
+    },
+  ];
+
+  List<Map<String, dynamic>> _semesters = const [
+    {'id': 'sem_1', 'name': '1st Semester'},
+    {'id': 'sem_2', 'name': '2nd Semester'},
+    {'id': 'sem_3', 'name': '3rd Semester'},
+    {'id': 'sem_4', 'name': '4th Semester'},
+    {'id': 'sem_5', 'name': '5th Semester'},
+    {'id': 'sem_6', 'name': '6th Semester'},
+    {'id': 'sem_7', 'name': '7th Semester'},
+    {'id': 'sem_8', 'name': '8th Semester'},
+  ];
+
+  String? _selectedDepartmentName;
+  String? _selectedSemesterName;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedDepartmentName = _departments.first['name'] as String?;
+    _selectedSemesterName = _semesters.first['name'] as String?;
+    if (SupabaseService.instance.isLiveMode) {
+      _loadAcademicOptions();
+    }
+  }
+
+  Future<void> _loadAcademicOptions() async {
+    try {
+      final depts = await SupabaseService.instance.fetchDepartments();
+      if (!mounted || depts.isEmpty) return;
+
+      final firstDeptId = depts.first['id']?.toString();
+      final sems = await SupabaseService.instance.fetchSemesters(
+        departmentId: firstDeptId,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        _departments = depts;
+        _selectedDepartmentName = depts.first['name']?.toString();
+        if (sems.isNotEmpty) {
+          _semesters = sems;
+          _selectedSemesterName = sems.first['name']?.toString();
+        }
+      });
+    } catch (_) {
+      // Keep fallback options cleanly on transient error.
+    }
+  }
+
+  Future<void> _onDepartmentChanged(String? departmentName) async {
+    setState(() {
+      _selectedDepartmentName = departmentName;
+    });
+    if (!SupabaseService.instance.isLiveMode || departmentName == null) return;
+
+    final dept = _departments.firstWhere(
+      (d) => d['name']?.toString() == departmentName,
+      orElse: () => const {},
+    );
+    final deptId = dept['id']?.toString();
+    if (deptId == null || deptId.isEmpty) return;
+
+    try {
+      final sems = await SupabaseService.instance.fetchSemesters(
+        departmentId: deptId,
+      );
+      if (!mounted || sems.isEmpty) return;
+      setState(() {
+        _semesters = sems;
+        _selectedSemesterName = sems.first['name']?.toString();
+      });
+    } catch (_) {}
+  }
 
   @override
   void dispose() {
+    _redirectTimer?.cancel();
     _fullNameController.dispose();
     _emailController.dispose();
     _rollNoController.dispose();
-    _departmentController.dispose();
-    _semesterController.dispose();
     _designationController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     super.dispose();
+  }
+
+  void _showMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor:
+            isError ? const Color(0xFFE5484D) : const Color(0xFF10B981),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    );
   }
 
   void _nextStep() {
@@ -61,28 +170,77 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
-  void _handleRegister() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Text('Account created successfully!'),
-        backgroundColor: const Color(0xFF10B981),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
+  Future<void> _handleRegister() async {
+    if (_isSubmitting) return;
+
+    final password = _passwordController.text;
+    final confirm = _confirmPasswordController.text;
+
+    if (password.length < 6) {
+      _showMessage(
+        'Password must be at least 6 characters long',
+        isError: true,
+      );
+      return;
+    }
+    if (password != confirm) {
+      _showMessage('Passwords do not match', isError: true);
+      return;
+    }
+
+    final dept = _departments.firstWhere(
+      (d) => d['name']?.toString() == _selectedDepartmentName,
+      orElse: () => const {},
     );
-    Future.delayed(const Duration(milliseconds: 1000), () {
-      if (mounted) {
-        Navigator.of(context).popUntil((route) => route.isFirst);
-      }
+    final sem = _semesters.firstWhere(
+      (s) => s['name']?.toString() == _selectedSemesterName,
+      orElse: () => const {},
+    );
+
+    setState(() => _isSubmitting = true);
+    final result = await AuthController.instance.register(
+      fullName: _fullNameController.text,
+      email: _emailController.text,
+      password: password,
+      role: _role,
+      departmentId: dept['id']?.toString(),
+      departmentName: _selectedDepartmentName,
+      departmentCode: dept['code']?.toString(),
+      semesterId: sem['id']?.toString(),
+      semesterName: _selectedSemesterName,
+      rollNumber: _rollNoController.text.trim(),
+      designation: _designationController.text.trim(),
+    );
+
+    if (!mounted) return;
+    setState(() => _isSubmitting = false);
+
+    if (!result.success) {
+      _showMessage(
+        result.message ?? 'Registration failed. Please check your inputs.',
+        isError: true,
+      );
+      return;
+    }
+
+    _showMessage(result.message ?? 'Account created successfully!');
+    _redirectTimer?.cancel();
+    _redirectTimer = Timer(const Duration(milliseconds: 1000), () {
+      if (!mounted) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.dark);
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    SystemChrome.setSystemUIOverlayStyle(
+      isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+    );
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF7F8FD),
+      backgroundColor: colors.canvas,
       body: SafeArea(
         child: Column(
           children: [
@@ -98,17 +256,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       width: 44,
                       height: 44,
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.4),
+                        color: colors.surface.withValues(alpha: 0.7),
                         shape: BoxShape.circle,
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.6),
-                          width: 1.2,
+                          color: colors.line,
+                          width: 1.0,
                         ),
                       ),
                       child: IconButton(
                         onPressed: _prevStep,
-                        icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
-                        color: const Color(0xFF0F172A),
+                        icon: const Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          size: 20,
+                        ),
+                        color: colors.fg,
                         padding: EdgeInsets.zero,
                         constraints: const BoxConstraints(),
                       ),
@@ -126,18 +287,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     const SizedBox(height: 12),
-                    
+
                     // App Logo
                     const BrandLogo(size: 96, withOuterContainer: true),
                     const SizedBox(height: 24),
-                    
+
                     // Welcome Text
-                    const Text(
+                    Text(
                       'Join UniCampus',
                       style: TextStyle(
                         fontSize: 28,
                         fontWeight: FontWeight.w900,
-                        color: Color(0xFF0F172A),
+                        color: colors.fg,
                         letterSpacing: -0.5,
                       ),
                     ),
@@ -165,20 +326,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         child: _buildCurrentStep(),
                       )
                     else
-                      // Other steps render inside the white card
+                      // Other steps render inside the surface card
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(24),
                         decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(32),
-                          boxShadow: [
-                            BoxShadow(
-                              color: const Color(0xFF605BFF).withValues(alpha: 0.06),
-                              blurRadius: 30,
-                              offset: const Offset(0, 8),
-                            ),
-                          ],
+                          color: colors.surface,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: colors.line, width: 1.0),
+                          boxShadow: AppShadows.subtle(context),
                         ),
                         child: PageTransitionSwitcher(
                           duration: const Duration(milliseconds: 400),
@@ -191,7 +347,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             return SharedAxisTransition(
                               animation: animation,
                               secondaryAnimation: secondaryAnimation,
-                              transitionType: SharedAxisTransitionType.horizontal,
+                              transitionType:
+                                  SharedAxisTransitionType.horizontal,
                               fillColor: Colors.white,
                               child: child,
                             );
@@ -238,24 +395,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ),
         ),
         const SizedBox(height: 36),
-        
         Row(
           children: [
-            Expanded(child: _buildRoleCard(
-              role: UserRole.student,
-              imagePath: 'assets/images/role_student.png',
-              label: 'Student',
-            )),
+            Expanded(
+              child: _buildRoleCard(
+                role: UserRole.student,
+                imagePath: 'assets/images/role_student.png',
+                label: 'Student',
+              ),
+            ),
             const SizedBox(width: 16),
-            Expanded(child: _buildRoleCard(
-              role: UserRole.teacher,
-              imagePath: 'assets/images/role_teacher.png',
-              label: 'Teacher',
-            )),
+            Expanded(
+              child: _buildRoleCard(
+                role: UserRole.teacher,
+                imagePath: 'assets/images/role_teacher.png',
+                label: 'Teacher',
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 36),
-        
         SizedBox(
           width: double.infinity,
           height: 52,
@@ -275,8 +434,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
               ),
+            ),
           ),
-        ),),
+        ),
       ],
     );
   }
@@ -286,6 +446,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     required String imagePath,
     required String label,
   }) {
+    final colors = context.appColors;
     final bool isSelected = _role == role;
 
     return GestureDetector(
@@ -295,32 +456,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: colors.surface,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: isSelected ? const Color(0xFF605BFF) : const Color(0xFFE2E8F0),
+            color: isSelected ? colors.brand : colors.line,
             width: isSelected ? 2.0 : 1.0,
           ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: const Color(0xFF605BFF).withValues(alpha: 0.12),
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                  ),
-                ]
-              : [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.03),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
+          boxShadow: AppShadows.subtle(context),
         ),
         child: Column(
           children: [
             const SizedBox(height: 8),
-            // Illustration
             Image.asset(
               imagePath,
               width: 76,
@@ -328,28 +474,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
               fit: BoxFit.contain,
             ),
             const SizedBox(height: 16),
-            // Label
             Text(
               label,
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w800,
-                color: isSelected
-                    ? const Color(0xFF605BFF)
-                    : const Color(0xFF0F172A),
+                color: isSelected ? colors.brand : colors.fg,
                 letterSpacing: -0.3,
               ),
             ),
             const SizedBox(height: 16),
-            // Selection indicator pill
             AnimatedContainer(
               duration: const Duration(milliseconds: 300),
               width: isSelected ? 40 : 24,
               height: 4,
               decoration: BoxDecoration(
-                color: isSelected
-                    ? const Color(0xFF605BFF)
-                    : const Color(0xFFE2E8F0),
+                color: isSelected ? colors.brand : colors.line,
                 borderRadius: BorderRadius.circular(2),
               ),
             ),
@@ -361,29 +501,28 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Widget _buildInfoStep() {
+    final colors = context.appColors;
     return Column(
       key: const ValueKey('info_step'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Center(
+        Center(
           child: Text(
             'Basic Info',
             style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w900,
-              color: Color(0xFF0F172A),
+              color: colors.fg,
             ),
           ),
         ),
         const SizedBox(height: 32),
-        
         AuthTextField(
           label: 'Full Name',
           hintText: 'Enter full name',
           controller: _fullNameController,
         ),
         const SizedBox(height: 16),
-
         AuthTextField(
           label: 'Email Address',
           hintText: 'Enter email address',
@@ -391,19 +530,25 @@ class _RegisterScreenState extends State<RegisterScreen> {
           keyboardType: TextInputType.emailAddress,
         ),
         const SizedBox(height: 28),
-        
         SizedBox(
           width: double.infinity,
           height: 52,
           child: ElevatedButton(
             onPressed: () {
-              if (_fullNameController.text.isNotEmpty && _emailController.text.isNotEmpty) {
-                _nextStep();
-              } else {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Please fill in all fields')),
-                );
+              final fullName = _fullNameController.text.trim();
+              final email = _emailController.text.trim();
+              if (fullName.isEmpty || email.isEmpty) {
+                _showMessage('Please fill in all fields', isError: true);
+                return;
               }
+              if (!email.contains('@')) {
+                _showMessage(
+                  'Please enter a valid email address',
+                  isError: true,
+                );
+                return;
+              }
+              _nextStep();
             },
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF605BFF),
@@ -429,6 +574,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Widget _buildAcademicStep() {
+    final departmentNames = _departments
+        .map((d) => d['name']?.toString() ?? '')
+        .where((name) => name.isNotEmpty)
+        .toList();
+    final semesterNames = _semesters
+        .map((s) => s['name']?.toString() ?? '')
+        .where((name) => name.isNotEmpty)
+        .toList();
+
     return Column(
       key: const ValueKey('academic_step'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -444,30 +598,45 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ),
         ),
         const SizedBox(height: 32),
-
         if (_role == UserRole.student) ...[
           AuthTextField(
             label: 'Roll Number',
-            hintText: 'e.g. 2021CS01',
+            hintText: 'e.g. 2023-1-60-042',
             controller: _rollNoController,
           ),
           const SizedBox(height: 16),
           AuthTextField(
             label: 'Department',
-            hintText: 'e.g. Computer Science',
-            controller: _departmentController,
+            hintText: 'Select department',
+            dropdownItems: departmentNames,
+            selectedDropdownValue:
+                departmentNames.contains(_selectedDepartmentName)
+                    ? _selectedDepartmentName
+                    : null,
+            onDropdownChanged: _onDepartmentChanged,
           ),
           const SizedBox(height: 16),
           AuthTextField(
             label: 'Semester',
-            hintText: 'e.g. 5th',
-            controller: _semesterController,
+            hintText: 'Select semester',
+            dropdownItems: semesterNames,
+            selectedDropdownValue: semesterNames.contains(_selectedSemesterName)
+                ? _selectedSemesterName
+                : null,
+            onDropdownChanged: (val) {
+              setState(() => _selectedSemesterName = val);
+            },
           ),
         ] else ...[
           AuthTextField(
             label: 'Department',
-            hintText: 'e.g. Computer Science',
-            controller: _departmentController,
+            hintText: 'Select department',
+            dropdownItems: departmentNames,
+            selectedDropdownValue:
+                departmentNames.contains(_selectedDepartmentName)
+                    ? _selectedDepartmentName
+                    : null,
+            onDropdownChanged: _onDepartmentChanged,
           ),
           const SizedBox(height: 16),
           AuthTextField(
@@ -477,12 +646,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ),
         ],
         const SizedBox(height: 28),
-        
         SizedBox(
           width: double.infinity,
           height: 52,
           child: ElevatedButton(
             onPressed: () {
+              if (_selectedDepartmentName == null ||
+                  _selectedDepartmentName!.isEmpty) {
+                _showMessage('Please select a department', isError: true);
+                return;
+              }
+              if (_role == UserRole.teacher &&
+                  _designationController.text.trim().isEmpty) {
+                _showMessage('Please enter your designation', isError: true);
+                return;
+              }
               _nextStep();
             },
             style: ElevatedButton.styleFrom(
@@ -524,15 +702,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ),
         ),
         const SizedBox(height: 32),
-        
         AuthTextField(
           label: 'New Password',
-          hintText: 'New password',
+          hintText: 'New password (min 6 characters)',
           controller: _passwordController,
           isPassword: true,
         ),
         const SizedBox(height: 16),
-        
         AuthTextField(
           label: 'Confirm Password',
           hintText: 'Confirm password',
@@ -540,12 +716,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
           isPassword: true,
         ),
         const SizedBox(height: 28),
-        
         SizedBox(
           width: double.infinity,
           height: 52,
           child: ElevatedButton(
-            onPressed: _handleRegister,
+            onPressed: _isSubmitting ? null : _handleRegister,
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF605BFF),
               foregroundColor: Colors.white,
@@ -554,13 +729,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 borderRadius: BorderRadius.circular(16),
               ),
             ),
-            child: const Text(
-              'Create Account',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            child: _isSubmitting
+                ? const SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    ),
+                  )
+                : const Text(
+                    'Create Account',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
           ),
         ),
         const SizedBox(height: 28),
@@ -570,6 +754,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Widget _buildFooter() {
+    final colors = context.appColors;
     return Column(
       children: [
         Center(
@@ -578,10 +763,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
               Navigator.of(context).popUntil((route) => route.isFirst);
             },
             child: RichText(
-              text: const TextSpan(
-                text: "Already have an account? ",
+              text: TextSpan(
+                text: 'Already have an account? ',
                 style: TextStyle(
-                  color: Color(0xFF94A3B8),
+                  color: colors.fgMuted,
                   fontSize: 13,
                   fontWeight: FontWeight.w500,
                 ),
@@ -589,7 +774,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   TextSpan(
                     text: 'Sign In',
                     style: TextStyle(
-                      color: Color(0xFF334155),
+                      color: colors.fg,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -598,52 +783,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 24),
-        
-        Row(
-          children: [
-            Expanded(child: Container(height: 1, color: const Color(0xFFF1F5F9))),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 14),
-              child: Text(
-                'Or',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: Color(0xFF94A3B8),
-                ),
-              ),
-            ),
-            Expanded(child: Container(height: 1, color: const Color(0xFFF1F5F9))),
-          ],
-        ),
-        const SizedBox(height: 24),
-        
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _buildCircularSocialIcon(),
-          ],
-        ),
       ],
-    );
-  }
-
-  Widget _buildCircularSocialIcon() {
-    return Container(
-      width: 52,
-      height: 52,
-      decoration: const BoxDecoration(
-        color: Color(0xFFF8FAFC),
-        shape: BoxShape.circle,
-      ),
-      child: Center(
-        child: Image.asset(
-          'assets/images/google_logo.png',
-          width: 28,
-          height: 28,
-        ),
-      ),
     );
   }
 }

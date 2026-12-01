@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import '../../../core/theme.dart';
 import '../../../widgets/brand_logo.dart';
 
 class AuthHeader extends StatelessWidget {
@@ -17,60 +18,74 @@ class AuthHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Row(
-            children: [
-              if (showBack) ...[
-                IconButton(
-                  onPressed: onBackPressed ?? () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                  color: const Color(0xFF0F172A),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+          Expanded(
+            child: Row(
+              children: [
+                if (showBack) ...[
+                  IconButton(
+                    onPressed:
+                        onBackPressed ?? () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+                    color: colors.fg,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                  ),
+                  const SizedBox(width: 12),
+                ],
+                const BrandLogo(size: 38),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    'UniCampus',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w900,
+                      color: colors.fg,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 12),
               ],
-              const BrandLogo(size: 38),
-              const SizedBox(width: 10),
-              const Text(
-                'UniCampus',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
-                  color: Color(0xFF0F172A),
-                  letterSpacing: -0.3,
-                ),
-              ),
-            ],
+            ),
           ),
-          if (showHelp)
+          if (showHelp) ...[
+            const SizedBox(width: 8),
             GestureDetector(
               onTap: onHelpPressed ??
                   () {
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
-                        content: const Text('Contact IT desk: support@unicampus.edu'),
+                        content: const Text(
+                            'Contact IT desk: support@unicampus.edu'),
                         behavior: SnackBarBehavior.floating,
-                        backgroundColor: const Color(0xFF605BFF),
+                        backgroundColor: colors.brand,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14),
                         ),
                       ),
                     );
                   },
-              child: const Text(
+              child: Text(
                 'Need Help?',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Color(0xFF605BFF),
+                  color: colors.brand,
                   fontWeight: FontWeight.bold,
                   fontSize: 13,
                 ),
               ),
             ),
+          ],
         ],
       ),
     );

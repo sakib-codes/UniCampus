@@ -1,19 +1,468 @@
-import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
 import '../../../core/models/user_role.dart';
+import '../../../core/services/supabase_service.dart';
 
 class AuthController extends ChangeNotifier {
   static final AuthController instance = AuthController._internal();
   AuthController._internal();
 
+  static const FlutterSecureStorage _demoStorage = FlutterSecureStorage();
+  static const String _demoRoleKey = 'uc_demo_role';
+  static const String _demoEmailKey = 'uc_demo_email';
+
   UserRole _currentRole = UserRole.student;
   UserProfile _user = UserProfile.studentDefault;
   bool _isAuthenticated = true;
+  bool _isLoading = false;
+  String? _errorMessage;
 
   UserRole get currentRole => _currentRole;
   UserProfile get user => _user;
   bool get isAuthenticated => _isAuthenticated;
+  bool get isLoading => _isLoading;
+  String? get errorMessage => _errorMessage;
+  bool get isLiveMode => SupabaseService.instance.isLiveMode;
 
+  void clearError() {
+    if (_errorMessage != null) {
+      _errorMessage = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _persistDemoSession(UserRole role, String email) async {
+    try {
+      await _demoStorage.write(key: _demoRoleKey, value: role.dbValue);
+      await _demoStorage.write(key: _demoEmailKey, value: email);
+    } catch (_) {
+      // Ignore storage errors in headless/widget-test environments.
+    }
+  }
+
+  Future<void> _clearDemoSession() async {
+    try {
+      await _demoStorage.delete(key: _demoRoleKey);
+      await _demoStorage.delete(key: _demoEmailKey);
+    } catch (_) {}
+  }
+
+  /// Restores an existing Supabase session in Live Mode, or restores the last
+  /// selected Demo Mode role/user across app restarts.
+  Future<void> restoreSession() async {
+    if (!isLiveMode) {
+      try {
+        final savedRole = await _demoStorage.read(key: _demoRoleKey);
+        final savedEmail = await _demoStorage.read(key: _demoEmailKey);
+        if (savedRole != null && savedRole.isNotEmpty) {
+          final role = UserRole.fromString(savedRole);
+          _currentRole = role;
+          final base = switch (role) {
+            UserRole.student => UserProfile.studentDefault,
+            UserRole.teacher => UserProfile.teacherDefault,
+            UserRole.admin => UserProfile.adminDefault,
+          };
+          _user = (savedEmail != null && savedEmail.isNotEmpty)
+              ? base.copyWith(email: savedEmail)
+              : base;
+        }
+      } catch (_) {}
+      _isAuthenticated = true;
+      notifyListeners();
+      return;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      var session = SupabaseService.instance.currentSession;
+      var authUser = SupabaseService.instance.currentUser;
+      if (session == null || authUser == null) {
+        _isAuthenticated = false;
+        _isLoading = false;
+        notifyListeners();
+        return;
+      }
+
+      // If the persisted access token has expired while the app was closed,
+      // refresh it before querying the profile table.
+      if (session.isExpired) {
+        final refreshed =
+            await SupabaseService.instance.client?.auth.refreshSession();
+        session = refreshed?.session ?? SupabaseService.instance.currentSession;
+        authUser = refreshed?.user ?? SupabaseService.instance.currentUser;
+        if (session == null || authUser == null) {
+          _isAuthenticated = false;
+          _isLoading = false;
+          notifyListeners();
+          return;
+        }
+      }
+
+      var profile = await SupabaseService.instance.fetchProfile(authUser.id);
+      profile ??= await _provisionMissingProfileFromMetadata(authUser);
+
+      if (profile == null ||
+          !profile.isApproved ||
+          profile.accountStatus != 'active') {
+        await SupabaseService.instance.signOut();
+        _isAuthenticated = false;
+        _errorMessage = profile == null
+            ? 'Profile record not found.'
+            : 'Your account is pending administrator approval.';
+      } else {
+        _user = profile;
+        _currentRole = profile.role;
+        _isAuthenticated = true;
+      }
+    } catch (e) {
+      _isAuthenticated = false;
+      _errorMessage = e.toString();
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> signInWithEmail(String email, String password) async {
+    final trimmedEmail = email.trim();
+    if (trimmedEmail.isEmpty || !trimmedEmail.contains('@')) {
+      _errorMessage = 'Please enter a valid email address.';
+      notifyListeners();
+      return false;
+    }
+    if (password.isEmpty) {
+      _errorMessage = 'Please enter your password.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      if (!isLiveMode) {
+        final lower = trimmedEmail.toLowerCase();
+        UserRole demoRole = UserRole.student;
+        UserProfile demoProfile = UserProfile.studentDefault;
+        if (lower.contains('admin')) {
+          demoRole = UserRole.admin;
+          demoProfile = UserProfile.adminDefault;
+        } else if (lower.contains('teacher') ||
+            lower.contains('faculty') ||
+            lower.contains('rafiqul')) {
+          demoRole = UserRole.teacher;
+          demoProfile = UserProfile.teacherDefault;
+        }
+        _currentRole = demoRole;
+        _user = demoProfile.copyWith(email: trimmedEmail);
+        _isAuthenticated = true;
+        _isLoading = false;
+        await _persistDemoSession(_currentRole, _user.email);
+        notifyListeners();
+        return true;
+      }
+
+      final res = await SupabaseService.instance.signInWithPassword(
+        email: trimmedEmail,
+        password: password,
+      );
+      final authUser = res.user;
+      if (authUser == null) {
+        _errorMessage = 'Sign-in failed. Please verify your credentials.';
+        _isAuthenticated = false;
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      var profile = await SupabaseService.instance.fetchProfile(authUser.id);
+      profile ??= await _provisionMissingProfileFromMetadata(authUser);
+
+      if (profile == null) {
+        await SupabaseService.instance.signOut();
+        _errorMessage = 'Account profile could not be loaded.';
+        _isAuthenticated = false;
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      if (!profile.isApproved || profile.accountStatus != 'active') {
+        await SupabaseService.instance.signOut();
+        _errorMessage = profile.accountStatus == 'rejected'
+            ? 'Your account registration was declined by the Registrar.'
+            : 'Your account is pending administrator approval.';
+        _isAuthenticated = false;
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      _user = profile;
+      _currentRole = profile.role;
+      _isAuthenticated = true;
+      _isLoading = false;
+      notifyListeners();
+      return true;
+    } on AuthException catch (e) {
+      _errorMessage = e.message;
+      _isAuthenticated = false;
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _isAuthenticated = false;
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<({bool success, bool requiresEmailVerification, String? message})>
+      register({
+    required String fullName,
+    required String email,
+    required String password,
+    required UserRole role,
+    String? departmentId,
+    String? departmentName,
+    String? departmentCode,
+    String? semesterId,
+    String? semesterName,
+    String? rollNumber,
+    String? designation,
+  }) async {
+    final trimmedName = fullName.trim();
+    final trimmedEmail = email.trim();
+    if (trimmedName.isEmpty ||
+        trimmedEmail.isEmpty ||
+        !trimmedEmail.contains('@')) {
+      const msg = 'Please enter a valid full name and email address.';
+      _errorMessage = msg;
+      notifyListeners();
+      return (success: false, requiresEmailVerification: false, message: msg);
+    }
+    if (password.length < 6) {
+      const msg = 'Password must be at least 6 characters.';
+      _errorMessage = msg;
+      notifyListeners();
+      return (success: false, requiresEmailVerification: false, message: msg);
+    }
+
+    final safeRole =
+        role == UserRole.teacher ? UserRole.teacher : UserRole.student;
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      if (!isLiveMode) {
+        final demoBase = safeRole == UserRole.teacher
+            ? UserProfile.teacherDefault
+            : UserProfile.studentDefault;
+        _currentRole = safeRole;
+        _user = demoBase.copyWith(
+          name: trimmedName,
+          email: trimmedEmail,
+          department: (departmentName != null && departmentName.isNotEmpty)
+              ? departmentName
+              : demoBase.department,
+          campusId: (rollNumber != null && rollNumber.isNotEmpty)
+              ? rollNumber
+              : demoBase.campusId,
+          semesterName: semesterName ?? demoBase.semesterName,
+          designation: (designation != null && designation.isNotEmpty)
+              ? designation
+              : demoBase.designation,
+        );
+        _isAuthenticated = true;
+        _isLoading = false;
+        notifyListeners();
+        return (
+          success: true,
+          requiresEmailVerification: false,
+          message: 'Account created successfully!',
+        );
+      }
+
+      final metadata = <String, dynamic>{
+        'full_name': trimmedName,
+        'role': safeRole.dbValue,
+        if (SupabaseService.isValidUuid(departmentId))
+          'department_id': departmentId!.trim(),
+        if (departmentCode != null && departmentCode.isNotEmpty)
+          'department_code': departmentCode,
+        if (SupabaseService.isValidUuid(semesterId))
+          'semester_id': semesterId!.trim(),
+        if (rollNumber != null && rollNumber.isNotEmpty)
+          'roll_number': rollNumber,
+        if (designation != null && designation.isNotEmpty)
+          'designation': designation,
+      };
+
+      final res = await SupabaseService.instance.signUp(
+        email: trimmedEmail,
+        password: password,
+        data: metadata,
+      );
+
+      if (res.session == null || res.user == null) {
+        _isLoading = false;
+        notifyListeners();
+        return (
+          success: true,
+          requiresEmailVerification: true,
+          message:
+              'Verification link sent! Please confirm your email, then sign in once approved by an administrator.',
+        );
+      }
+
+      final deptCode = (departmentCode != null && departmentCode.isNotEmpty)
+          ? departmentCode
+          : 'CSE';
+      String generatedId;
+      try {
+        generatedId = await SupabaseService.instance.generateAcademicId(
+          role: safeRole.dbValue,
+          deptCode: deptCode,
+        );
+      } catch (_) {
+        generatedId = (rollNumber != null && rollNumber.isNotEmpty)
+            ? rollNumber
+            : 'PENDING-${DateTime.now().millisecondsSinceEpoch}';
+      }
+
+      await SupabaseService.instance.insertPendingProfile(
+        uid: res.user!.id,
+        fullName: trimmedName,
+        email: trimmedEmail,
+        role: safeRole,
+        departmentId: departmentId,
+        semesterId: semesterId,
+        studentId: safeRole == UserRole.student ? generatedId : null,
+        teacherCode: safeRole == UserRole.teacher ? generatedId : null,
+        designation: designation,
+      );
+
+      await SupabaseService.instance.signOut();
+      _isAuthenticated = false;
+      _isLoading = false;
+      notifyListeners();
+      return (
+        success: true,
+        requiresEmailVerification: false,
+        message: 'Account registered! Awaiting administrator approval.',
+      );
+    } on AuthException catch (e) {
+      _errorMessage = e.message;
+      _isLoading = false;
+      notifyListeners();
+      return (
+        success: false,
+        requiresEmailVerification: false,
+        message: e.message,
+      );
+    } catch (e) {
+      final msg = e.toString();
+      _errorMessage = msg;
+      _isLoading = false;
+      notifyListeners();
+      return (success: false, requiresEmailVerification: false, message: msg);
+    }
+  }
+
+  Future<bool> sendPasswordResetEmail(String email) async {
+    final trimmed = email.trim();
+    if (trimmed.isEmpty || !trimmed.contains('@')) {
+      _errorMessage = 'Please enter a valid university email address.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      if (isLiveMode) {
+        await SupabaseService.instance.sendPasswordResetEmail(trimmed);
+      }
+      _isLoading = false;
+      notifyListeners();
+      return true;
+    } on AuthException catch (e) {
+      _errorMessage = e.message;
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> updatePassword(String newPassword) async {
+    if (newPassword.length < 6) {
+      _errorMessage = 'Password must be at least 6 characters.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      if (isLiveMode) {
+        await SupabaseService.instance.updatePassword(newPassword);
+      }
+      _isLoading = false;
+      notifyListeners();
+      return true;
+    } on AuthException catch (e) {
+      _errorMessage = e.message;
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Refreshes the active Live Mode user profile (no-op in Demo Mode).
+  Future<void> refreshProfile() async {
+    if (!isLiveMode) return;
+    final profile = await SupabaseService.instance.fetchCurrentProfile();
+    if (profile != null) {
+      _user = profile;
+      _currentRole = profile.role;
+      notifyListeners();
+    }
+  }
+
+  /// Updates local active [UserProfile] immediately (used after Demo/Live profile & payout edits).
+  void applyLocalProfileUpdate(UserProfile updated) {
+    _user = updated;
+    _currentRole = updated.role;
+    notifyListeners();
+  }
+
+  /// Switches Demo Mode perspective (strictly a no-op in Live Mode).
   void switchRole(UserRole role) {
+    if (isLiveMode) return;
     if (_currentRole == role) return;
     _currentRole = role;
     switch (role) {
@@ -27,16 +476,69 @@ class AuthController extends ChangeNotifier {
         _user = UserProfile.adminDefault;
         break;
     }
+    _persistDemoSession(_currentRole, _user.email);
     notifyListeners();
   }
 
+  /// Demo Mode quick login helper.
   void login(UserRole role) {
+    if (isLiveMode) return;
     _isAuthenticated = true;
     switchRole(role);
+    _persistDemoSession(_currentRole, _user.email);
+    notifyListeners();
   }
 
-  void logout() {
-    _isAuthenticated = false;
-    notifyListeners();
+  Future<void> logout() async {
+    try {
+      if (isLiveMode) {
+        await SupabaseService.instance.signOut();
+      } else {
+        await _clearDemoSession();
+      }
+    } catch (_) {
+      // Complete local sign-out even if network signOut fails.
+    } finally {
+      _isAuthenticated = false;
+      _errorMessage = null;
+      _currentRole = UserRole.student;
+      _user = UserProfile.studentDefault;
+      notifyListeners();
+    }
+  }
+
+  Future<UserProfile?> _provisionMissingProfileFromMetadata(
+    User authUser,
+  ) async {
+    final meta = authUser.userMetadata ?? const <String, dynamic>{};
+    final role = UserRole.fromString(meta['role']?.toString());
+    final safeRole =
+        role == UserRole.teacher ? UserRole.teacher : UserRole.student;
+    final fullName = (meta['full_name']?.toString().trim().isNotEmpty ?? false)
+        ? meta['full_name'].toString().trim()
+        : (authUser.email?.split('@').first ?? 'UniCampus Member');
+    final deptCode = meta['department_code']?.toString() ?? 'CSE';
+
+    String academicId;
+    try {
+      academicId = await SupabaseService.instance.generateAcademicId(
+        role: safeRole.dbValue,
+        deptCode: deptCode,
+      );
+    } catch (_) {
+      academicId = 'PENDING-${authUser.id.substring(0, 6).toUpperCase()}';
+    }
+
+    return SupabaseService.instance.insertPendingProfile(
+      uid: authUser.id,
+      fullName: fullName,
+      email: authUser.email ?? '',
+      role: safeRole,
+      departmentId: meta['department_id']?.toString(),
+      semesterId: meta['semester_id']?.toString(),
+      studentId: safeRole == UserRole.student ? academicId : null,
+      teacherCode: safeRole == UserRole.teacher ? academicId : null,
+      designation: meta['designation']?.toString(),
+    );
   }
 }

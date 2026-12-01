@@ -80,6 +80,7 @@ export default function AdminUsersPage() {
   const [editDeptKey, setEditDeptKey] = useState<DeptKey>("cse");
   const [editSemester, setEditSemester] = useState<string>("1st Semester");
   const [editAcademicId, setEditAcademicId] = useState<string>("");
+  const [editBaseSalary, setEditBaseSalary] = useState<string>("");
   const [editIdError, setEditIdError] = useState<string>("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -89,6 +90,7 @@ export default function AdminUsersPage() {
   const [inviteDept, setInviteDept] = useState<DeptKey>("cse");
   const [inviteSemester, setInviteSemester] = useState<string>("1st Semester");
   const [inviteId, setInviteId] = useState("");
+  const [inviteBaseSalary, setInviteBaseSalary] = useState("");
   const [isInviting, setIsInviting] = useState(false);
 
   const [csvFileName, setCsvFileName] = useState<string | null>(null);
@@ -270,6 +272,9 @@ export default function AdminUsersPage() {
         ? user.studentId || (user.id !== "Pending" ? user.id : "")
         : user.teacherCode || (user.id !== "Pending" ? user.id : "")
     );
+    setEditBaseSalary(
+      user.profile.base_salary != null ? String(user.profile.base_salary) : ""
+    );
     setEditIdError("");
     setOpenPopoverId(null);
   }, []);
@@ -305,6 +310,21 @@ export default function AdminUsersPage() {
       }
     }
 
+    let parsedBaseSalary: number | null | undefined = undefined;
+    if (!isDeptAdmin && editRole === "teacher") {
+      const trimmedSalary = editBaseSalary.trim();
+      if (trimmedSalary === "") {
+        parsedBaseSalary = null;
+      } else {
+        const val = Number(trimmedSalary);
+        if (!Number.isFinite(val) || val < 0) {
+          setEditIdError("Base monthly salary must be a valid non-negative number.");
+          return;
+        }
+        parsedBaseSalary = Math.round(val * 100) / 100;
+      }
+    }
+
     const deptRecord = resolveDepartmentRecord(editDeptKey, liveDepartments);
     const nextRoleLabel =
       editRole === "admin" ? "Admin" : editRole === "teacher" ? "Teacher" : "Student";
@@ -323,6 +343,10 @@ export default function AdminUsersPage() {
               semesterName: editRole === "student" ? editSemester : null,
               studentId: editRole === "student" ? trimmedId || null : null,
               teacherCode: editRole !== "student" ? trimmedId || null : null,
+              profile: {
+                ...u.profile,
+                ...(parsedBaseSalary !== undefined ? { base_salary: parsedBaseSalary } : {}),
+              },
             }
           : u
       )
@@ -337,6 +361,7 @@ export default function AdminUsersPage() {
         ...(editRole === "student"
           ? { semester_name: editSemester, student_id: trimmedId || null, teacher_code: null }
           : { teacher_code: trimmedId || null, student_id: null }),
+        ...(parsedBaseSalary !== undefined ? { base_salary: parsedBaseSalary } : {}),
       },
       currentUser?.full_name || "Admin"
     );
@@ -352,10 +377,12 @@ export default function AdminUsersPage() {
   }, [
     currentUser?.full_name,
     editAcademicId,
+    editBaseSalary,
     editDeptKey,
     editRole,
     editSemester,
     editingUser,
+    isDeptAdmin,
     liveDepartments,
     triggerToast,
     users,
@@ -587,6 +614,16 @@ export default function AdminUsersPage() {
       const deptRecord = resolveDepartmentRecord(finalDeptKey, liveDepartments);
       const customId = inviteId.trim() || null;
 
+      let parsedBaseSalary: number | null | undefined = undefined;
+      if (!isDeptAdmin && finalRole === "teacher" && inviteBaseSalary.trim() !== "") {
+        const val = Number(inviteBaseSalary.trim());
+        if (!Number.isFinite(val) || val < 0) {
+          triggerToast("Base monthly salary must be a valid non-negative number.");
+          return;
+        }
+        parsedBaseSalary = Math.round(val * 100) / 100;
+      }
+
       const initialTempPassword = generateTempPassword();
       const { profile: created, tempPassword, warning } = await adminService.inviteUserAsync(
         {
@@ -602,6 +639,7 @@ export default function AdminUsersPage() {
           student_id: finalRole === "student" ? customId : null,
           avatar_url: "",
           is_approved: true,
+          ...(parsedBaseSalary !== undefined ? { base_salary: parsedBaseSalary } : {}),
         },
         initialTempPassword,
         currentUser?.full_name || "Admin"
@@ -621,6 +659,7 @@ export default function AdminUsersPage() {
       setInviteName("");
       setInviteEmail("");
       setInviteId("");
+      setInviteBaseSalary("");
       notifySystem({
         title: "User Account Provisioned",
         message: warning
@@ -1241,6 +1280,8 @@ export default function AdminUsersPage() {
         onInviteSemesterChange={setInviteSemester}
         inviteId={inviteId}
         onInviteIdChange={setInviteId}
+        inviteBaseSalary={inviteBaseSalary}
+        onInviteBaseSalaryChange={setInviteBaseSalary}
         onCreateUser={handleCreateUser}
         isInviting={isInviting}
         departments={liveDepartments}
@@ -1266,6 +1307,11 @@ export default function AdminUsersPage() {
         editAcademicId={editAcademicId}
         onEditAcademicIdChange={(val) => {
           setEditAcademicId(val);
+          if (editIdError) setEditIdError("");
+        }}
+        editBaseSalary={editBaseSalary}
+        onEditBaseSalaryChange={(val) => {
+          setEditBaseSalary(val);
           if (editIdError) setEditIdError("");
         }}
         onAutoGenerateEditId={handleAutoGenerateEditId}

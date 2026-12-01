@@ -5,10 +5,12 @@ import { motion, useReducedMotion } from "framer-motion";
 import { Calendar, Clock, MapPin, Printer } from "lucide-react";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { ADMIN_SETTINGS_UPDATED_EVENT, readAdminSettings } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { teacherService, TeacherTimetableSlot } from "@/lib/services/teacherService";
-import { Tabs, Badge, EmptyState, type BadgeVariant } from "@/components/ui";
+import { Tabs, Badge, EmptyState, Toast, type BadgeVariant, type ToastTone } from "@/components/ui";
+import { SectionSwapRequestsPanel } from "@/components/routine/SectionSwapRequestsPanel";
 
 const WEEKDAYS = [
   "Saturday",
@@ -99,20 +101,38 @@ export default function TeacherRoutinePage() {
   const { currentUser, isDemoMode } = useAdminAuth();
   const [activeDay, setActiveDay] = useState<string>("All Days");
   const [routineTick, setRoutineTick] = useState(0);
+  const [maintenanceLocked, setMaintenanceLocked] = useState(
+    () => readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
+  );
+  const [toast, setToast] = useState<{ open: boolean; message: string; tone: ToastTone }>({
+    open: false,
+    message: "",
+    tone: "success",
+  });
   const shouldReduceMotion = useReducedMotion();
 
   useEffect(() => {
     void adminService.hydrateFromSupabase();
     const bump = () => setRoutineTick((v) => v + 1);
+    const syncMaintenance = () => {
+      setMaintenanceLocked(
+        readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
+      );
+    };
+    syncMaintenance();
     window.addEventListener("unicampus:routines-updated", bump);
     window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", bump);
+    window.addEventListener("storage", syncMaintenance);
     return () => {
       window.removeEventListener("unicampus:routines-updated", bump);
       window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", bump);
+      window.removeEventListener("storage", syncMaintenance);
     };
-  }, []);
+  }, [currentUser?.role]);
 
   const faculty = useMemo(() => {
     void routineTick;
@@ -284,6 +304,25 @@ export default function TeacherRoutinePage() {
           </div>
         )}
       </motion.div>
+
+      <SectionSwapRequestsPanel
+        mode="teacher"
+        currentUser={currentUser}
+        isDemoMode={isDemoMode}
+        teacherCourseCodes={faculty.courses}
+        departmentId={faculty.departmentId ?? null}
+        maintenanceLocked={maintenanceLocked}
+        onNotify={(message, tone = "success") =>
+          setToast({ open: true, message, tone })
+        }
+      />
+
+      <Toast
+        open={toast.open}
+        message={toast.message}
+        tone={toast.tone}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

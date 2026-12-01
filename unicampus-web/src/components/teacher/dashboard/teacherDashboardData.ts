@@ -3,6 +3,7 @@ import {
   CANONICAL_ROSTER,
 } from "@/lib/canonicalCampus";
 import { teacherService } from "@/lib/services/teacherService";
+import type { SyncStudentInquiry } from "@/lib/supabase/syncBridge";
 
 export interface TeachingSession {
   id: string;
@@ -22,12 +23,60 @@ export interface StudentInquiry {
   courseCode: string;
   timeAgo: string;
   message: string;
+  subject?: string;
+  inquiryType?: "general" | "medical" | "advising";
   attachment?: {
     name: string;
     type: "pdf" | "medical";
+    url?: string | null;
   };
   hasApproveAction?: boolean;
-  status?: "pending" | "approved";
+  status?: "pending" | "open" | "replied" | "approved" | "closed";
+  replyText?: string | null;
+  repliedAt?: string | null;
+  teacherProfileId?: string | null;
+  teacherName?: string | null;
+}
+
+export function formatInquiryTimeAgo(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "Recently";
+  const diffMins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (diffMins < 1) return "Just now";
+  if (diffMins < 60) return `${diffMins}m ago`;
+  const diffHours = Math.floor(diffMins / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays}d ago`;
+}
+
+export function mapSyncInquiryToUi(row: SyncStudentInquiry): StudentInquiry {
+  const hasAttachment = Boolean(row.attachmentName || row.attachmentUrl);
+  return {
+    id: row.id,
+    name: row.studentName,
+    studentId: row.studentId || "ID Pending",
+    courseCode: row.courseCode,
+    timeAgo: formatInquiryTimeAgo(row.createdAt),
+    message: row.message,
+    subject: row.subject,
+    inquiryType: row.inquiryType,
+    attachment: hasAttachment
+      ? {
+          name:
+            row.attachmentName ||
+            (row.inquiryType === "medical" ? "Medical slip" : "Attachment"),
+          type: row.inquiryType === "medical" ? "medical" : "pdf",
+          url: row.attachmentUrl,
+        }
+      : undefined,
+    hasApproveAction: row.inquiryType === "medical",
+    status: row.status,
+    replyText: row.replyText,
+    repliedAt: row.repliedAt,
+    teacherProfileId: row.teacherProfileId,
+    teacherName: row.teacherName,
+  };
 }
 
 function formatCompactRange(startTime: string, endTime: string): string {

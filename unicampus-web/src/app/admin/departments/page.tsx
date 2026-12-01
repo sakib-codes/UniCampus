@@ -248,6 +248,9 @@ export default function AdminDepartmentsPage() {
           semesterId: s.semester_id,
           creditMode: (s.credit_mode || "closed") as SubjectCreditMode,
           isOptionalSubject: Boolean(s.is_optional_subject ?? false),
+          prerequisites: Array.isArray(s.prerequisites)
+            ? s.prerequisites.map((code) => String(code).trim().toUpperCase()).filter(Boolean)
+            : [],
           assignedTeacherId: s.assigned_teacher_id || null,
           assignedTeacherName: s.assigned_teacher_name || null,
         }))
@@ -493,6 +496,7 @@ export default function AdminDepartmentsPage() {
       semester_name: string;
       credit_mode: SubjectCreditMode;
       is_optional_subject: boolean;
+      prerequisites?: string[];
     }
   ) => {
     const dept = departments.find((d) => d.id === deptId);
@@ -524,12 +528,27 @@ export default function AdminDepartmentsPage() {
       type: subject.type,
       credit_mode: subject.credit_mode,
       is_optional_subject: subject.is_optional_subject,
+      prerequisites: subject.prerequisites ?? [],
     });
     loadDepartmentsData();
     showToast(
       `Added ${normalizedCode} (${
         subject.credit_mode === "open" ? "Open Credit" : "Closed"
       }) to ${subject.semester_name}.`
+    );
+  };
+
+  const handleUpdateSubjectPrerequisites = (
+    subjectId: string,
+    courseCode: string,
+    prerequisites: string[]
+  ) => {
+    adminService.updateSubject(subjectId, { prerequisites });
+    loadDepartmentsData();
+    showToast(
+      prerequisites.length > 0
+        ? `Updated prerequisites for ${courseCode}: ${prerequisites.join(", ")}.`
+        : `Cleared prerequisites for ${courseCode}.`
     );
   };
 
@@ -1018,6 +1037,7 @@ export default function AdminDepartmentsPage() {
         onDeleteTerm={handleDeleteTerm}
         onToggleSubjectCreditMode={handleToggleSubjectCreditMode}
         onAssignSubjectTeacher={handleAssignSubjectTeacher}
+        onUpdateSubjectPrerequisites={handleUpdateSubjectPrerequisites}
         onUpdateSemesterCount={handleUpdateSemesterCount}
         selectedSettingsDept={selectedSettingsDept}
         onCloseSettingsDept={() => setSelectedSettingsDeptId(null)}

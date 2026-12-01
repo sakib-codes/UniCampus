@@ -1,12 +1,19 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_form_screen.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
+import '../../auth/controllers/auth_controller.dart';
 import '../../messages/screens/chat_thread_screen.dart';
 
 class TeachersScreen extends StatefulWidget {
@@ -18,7 +25,7 @@ class TeachersScreen extends StatefulWidget {
 
 class _TeachersScreenState extends State<TeachersScreen> {
   int _selectedDeptIndex = 0;
-  final List<String> _departments = [
+  List<String> _departments = [
     'All Faculty',
     'CSE',
     'EEE',
@@ -28,9 +35,70 @@ class _TeachersScreenState extends State<TeachersScreen> {
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  List<FacultyMember> _faculty = List.from(MockData.faculty);
+  List<Map<String, dynamic>> _inquiries = [];
+  StreamSubscription<List<Map<String, dynamic>>>? _inquiriesSub;
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SupabaseService.instance.isLiveMode) {
+      _faculty = const [];
+      _loadLiveDirectoryAndInquiries();
+    }
+  }
+
+  Future<void> _loadLiveDirectoryAndInquiries() async {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode || supabase.client == null) return;
+    final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
+    setState(() => _isLoading = true);
+    try {
+      final dir = await supabase.getCampusDirectory();
+      final inq = await supabase.fetchStudentInquiries(studentProfileId: uid);
+      if (!mounted) return;
+      final teachers = dir
+          .where((p) => p.role == UserRole.teacher)
+          .map(
+            (p) => FacultyMember(
+              id: p.id,
+              name: p.name,
+              designation: p.designation ?? 'Faculty Member',
+              department: p.departmentCode ?? p.department,
+              email: p.email,
+              phone: p.phone ?? 'Department Office',
+              room: p.officeRoom ?? 'Faculty Wing',
+              status: p.availabilityStatus ?? 'In Office',
+              avatar: p.avatarUrl,
+              courses: const ['Academic Advising'],
+              officeHours: p.officeHours ?? 'By Appointment',
+            ),
+          )
+          .toList();
+      final deptCodes = teachers.map((t) => t.department).toSet().toList()..sort();
+      setState(() {
+        _faculty = teachers;
+        _departments = ['All Faculty', ...deptCodes.take(4), 'In Office'];
+        _inquiries = List<Map<String, dynamic>>.from(inq);
+      });
+
+      _inquiriesSub?.cancel();
+      _inquiriesSub = supabase
+          .streamStudentInquiries(studentProfileId: uid)
+          .listen((rows) {
+        if (!mounted) return;
+        setState(() => _inquiries = rows);
+      }, onError: (_) {});
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   @override
   void dispose() {
+    _inquiriesSub?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -40,13 +108,16 @@ class _TeachersScreenState extends State<TeachersScreen> {
     final colors = context.appColors;
 
     final query = _searchQuery.toLowerCase().trim();
-    final filteredFaculty = MockData.faculty.where((teacher) {
+    final filteredFaculty = _faculty.where((teacher) {
+      final activeChip = _selectedDeptIndex < _departments.length
+          ? _departments[_selectedDeptIndex]
+          : 'All Faculty';
       final matchesDept = _selectedDeptIndex == 0 ||
-          (_selectedDeptIndex == 4
+          (activeChip == 'In Office'
               ? teacher.status.toLowerCase() == 'in office'
               : teacher.department
                   .toLowerCase()
-                  .contains(_departments[_selectedDeptIndex].toLowerCase()));
+                  .contains(activeChip.toLowerCase()));
       final matchesQuery = query.isEmpty ||
           teacher.name.toLowerCase().contains(query) ||
           teacher.designation.toLowerCase().contains(query) ||
@@ -59,6 +130,13 @@ class _TeachersScreenState extends State<TeachersScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('Faculty & Teachers Directory'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.assignment_ind_outlined),
+            tooltip: 'My Inquiries',
+            onPressed: () => _showMyInquiriesSheet(context, colors),
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -111,36 +189,42 @@ class _TeachersScreenState extends State<TeachersScreen> {
 
           // Faculty List
           Expanded(
-            child: filteredFaculty.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.school_outlined,
-                            size: 48, color: colors.fgMuted),
-                        const SizedBox(height: AppSpacing.md),
-                        Text(
-                          'No faculty members found',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: colors.fgMuted,
+            child: _isLoading && _faculty.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : filteredFaculty.isEmpty
+                    ? Center(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(AppSpacing.lg),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.school_outlined,
+                                  size: 48, color: colors.fgMuted),
+                              const SizedBox(height: AppSpacing.md),
+                              Text(
+                                'No faculty members found',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.fgMuted,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                  )
-                : ListView.separated(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                    itemCount: filteredFaculty.length,
-                    separatorBuilder: (context, index) =>
-                        const SizedBox(height: AppSpacing.md),
-                    itemBuilder: (context, index) {
-                      final teacher = filteredFaculty[index];
-                      return _buildFacultyCard(context, teacher, colors);
-                    },
-                  ),
+                      )
+                    : ListView.separated(
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                        itemCount: filteredFaculty.length,
+                        separatorBuilder: (context, index) =>
+                            const SizedBox(height: AppSpacing.md),
+                        itemBuilder: (context, index) {
+                          final teacher = filteredFaculty[index];
+                          return _buildFacultyCard(context, teacher, colors);
+                        },
+                      ),
           ),
         ],
       ),
@@ -312,12 +396,22 @@ class _TeachersScreenState extends State<TeachersScreen> {
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: () {
+                    final myUid = SupabaseService.instance.currentUser?.id ??
+                        AuthController.instance.user.id;
+                    final threadId = SupabaseService.instance.isLiveMode &&
+                            SupabaseService.isValidUuid(myUid) &&
+                            SupabaseService.isValidUuid(teacher.id)
+                        ? SupabaseService.buildCanonicalThreadId(
+                            myUid, teacher.id)
+                        : null;
                     Navigator.push(
                       context,
                       MaterialPageRoute(
                         builder: (_) => ChatThreadScreen(
                           conversation: Conversation(
                             id: teacher.id,
+                            peerId: teacher.id,
+                            threadId: threadId,
                             peerName: teacher.name,
                             peerRole: teacher.designation,
                             avatar: teacher.avatar,
@@ -567,12 +661,20 @@ class _TeachersScreenState extends State<TeachersScreen> {
                   ),
                   const SizedBox(height: AppSpacing.xl),
 
-                  // Consultation CTA
+                  // Consultation & Inquiry CTAs
                   UcButton(
                     label: 'Send Consultation Message',
                     icon: const Icon(Icons.chat_bubble_outline, size: 18),
                     width: double.infinity,
                     onPressed: () {
+                      final myUid = SupabaseService.instance.currentUser?.id ??
+                          AuthController.instance.user.id;
+                      final threadId = SupabaseService.instance.isLiveMode &&
+                              SupabaseService.isValidUuid(myUid) &&
+                              SupabaseService.isValidUuid(teacher.id)
+                          ? SupabaseService.buildCanonicalThreadId(
+                              myUid, teacher.id)
+                          : null;
                       Navigator.pop(ctx);
                       Navigator.push(
                         context,
@@ -580,6 +682,8 @@ class _TeachersScreenState extends State<TeachersScreen> {
                           builder: (_) => ChatThreadScreen(
                             conversation: Conversation(
                               id: teacher.id,
+                              peerId: teacher.id,
+                              threadId: threadId,
                               peerName: teacher.name,
                               peerRole: teacher.designation,
                               avatar: teacher.avatar,
@@ -592,10 +696,221 @@ class _TeachersScreenState extends State<TeachersScreen> {
                       );
                     },
                   ),
+                  const SizedBox(height: AppSpacing.sm),
+                  UcButton(
+                    label: 'Submit Academic Inquiry',
+                    icon: const Icon(Icons.help_outline, size: 18),
+                    variant: UcButtonVariant.secondary,
+                    width: double.infinity,
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showInquiryComposerSheet(context, colors, teacher);
+                    },
+                  ),
                 ],
               ),
             ),
           ),
+        );
+      },
+    );
+  }
+
+  void _showMyInquiriesSheet(BuildContext context, AppColors colors) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: colors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(AppSpacing.xl),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: colors.line,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.lg),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'My Faculty Inquiries',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              color: colors.fg,
+                            ),
+                          ),
+                        ),
+                        UcButton(
+                          label: 'New Inquiry',
+                          height: 34,
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _showInquiryComposerSheet(
+                              context,
+                              colors,
+                              _faculty.isNotEmpty ? _faculty.first : null,
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    if (_inquiries.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: Text(
+                          'No submitted inquiries yet. Tap "New Inquiry" to ask a faculty member.',
+                          style: TextStyle(fontSize: 13, color: colors.fgMuted),
+                        ),
+                      )
+                    else
+                      ..._inquiries.map((inq) {
+                        final status = (inq['status'] ?? 'open').toString();
+                        final reply = inq['reply_text']?.toString();
+                        final inqId = (inq['id'] ?? '').toString();
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: UcCard(
+                            padding: const EdgeInsets.all(AppSpacing.md),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        (inq['subject'] ?? 'Inquiry')
+                                            .toString(),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
+                                          color: colors.fg,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    UcBadge(
+                                      label: status.toUpperCase(),
+                                      variant: status == 'closed'
+                                          ? UcBadgeVariant.neutral
+                                          : status == 'replied' ||
+                                                  status == 'approved'
+                                              ? UcBadgeVariant.success
+                                              : UcBadgeVariant.warning,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${inq['teacher_name'] ?? 'Faculty'} • ${inq['course_code'] ?? 'General'} • ${inq['inquiry_type'] ?? 'general'}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: colors.fgMuted,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  (inq['message'] ?? '').toString(),
+                                  style:
+                                      TextStyle(fontSize: 12, color: colors.fg),
+                                ),
+                                if (reply != null && reply.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: colors.successSoft,
+                                      borderRadius:
+                                          BorderRadius.circular(AppRadius.sm),
+                                    ),
+                                    child: Text(
+                                      'Reply: $reply',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: colors.success,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (status == 'open') ...[
+                                  const SizedBox(height: 8),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton(
+                                      onPressed: () async {
+                                        if (SupabaseService
+                                            .instance.isLiveMode) {
+                                          await SupabaseService.instance
+                                              .closeStudentInquiry(inqId);
+                                          await _loadLiveDirectoryAndInquiries();
+                                        } else {
+                                          setState(() {
+                                            inq['status'] = 'closed';
+                                          });
+                                        }
+                                        setSheetState(() {});
+                                      },
+                                      child: const Text('Close Inquiry'),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showInquiryComposerSheet(
+    BuildContext context,
+    AppColors colors,
+    FacultyMember? initialTeacher,
+  ) {
+    final teacherList = _faculty.isNotEmpty ? _faculty : MockData.faculty;
+    pushFormScreen<void>(
+      context,
+      title: 'Faculty Inquiry',
+      builder: (ctx) {
+        return _InquiryComposerSheet(
+          colors: colors,
+          teacherList: teacherList,
+          initialTeacher: initialTeacher,
+          onLocalInsert: (item) {
+            setState(() => _inquiries.insert(0, item));
+          },
+          onReloadLive: _loadLiveDirectoryAndInquiries,
         );
       },
     );
@@ -642,6 +957,275 @@ class _TeachersScreenState extends State<TeachersScreen> {
           },
         ),
       ],
+    );
+  }
+}
+
+class _InquiryComposerSheet extends StatefulWidget {
+  final AppColors colors;
+  final List<FacultyMember> teacherList;
+  final FacultyMember? initialTeacher;
+  final ValueChanged<Map<String, dynamic>> onLocalInsert;
+  final Future<void> Function() onReloadLive;
+
+  const _InquiryComposerSheet({
+    required this.colors,
+    required this.teacherList,
+    required this.initialTeacher,
+    required this.onLocalInsert,
+    required this.onReloadLive,
+  });
+
+  @override
+  State<_InquiryComposerSheet> createState() => _InquiryComposerSheetState();
+}
+
+class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
+  late FacultyMember _selectedTeacher;
+  String _inquiryType = 'general';
+  final TextEditingController _courseCtrl =
+      TextEditingController(text: 'CSE-3101');
+  final TextEditingController _subjectCtrl = TextEditingController();
+  final TextEditingController _messageCtrl = TextEditingController();
+  PlatformFile? _pickedAttachment;
+  bool _isSubmitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedTeacher = widget.initialTeacher ?? widget.teacherList.first;
+  }
+
+  @override
+  void dispose() {
+    _courseCtrl.dispose();
+    _subjectCtrl.dispose();
+    _messageCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = widget.colors;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.xl,
+          MediaQuery.viewInsetsOf(context).bottom + AppSpacing.xl,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: colors.line,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              Text(
+                'Submit Faculty Inquiry',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: colors.fg,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Send an advising, medical leave, or course inquiry.',
+                style: TextStyle(fontSize: 12, color: colors.fgMuted),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _selectedTeacher.id,
+                items: widget.teacherList
+                    .map((t) => DropdownMenuItem(
+                          value: t.id,
+                          child: Text(t.name, overflow: TextOverflow.ellipsis),
+                        ))
+                    .toList(),
+                onChanged: (id) {
+                  if (id == null) return;
+                  final found =
+                      widget.teacherList.where((t) => t.id == id).firstOrNull;
+                  if (found != null) {
+                    setState(() => _selectedTeacher = found);
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: 'Faculty Member',
+                  filled: true,
+                  fillColor: colors.surface2,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Wrap(
+                spacing: 8,
+                children: ['general', 'medical', 'advising'].map((t) {
+                  return ChoiceChip(
+                    label: Text(t.toUpperCase()),
+                    selected: _inquiryType == t,
+                    onSelected: (v) {
+                      if (v) setState(() => _inquiryType = t);
+                    },
+                    selectedColor: colors.brandSoft,
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: _courseCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Course Code',
+                  filled: true,
+                  fillColor: colors.surface2,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: _subjectCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Subject',
+                  hintText: 'e.g. Lab 4 makeup request',
+                  filled: true,
+                  fillColor: colors.surface2,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: _messageCtrl,
+                maxLines: 3,
+                decoration: InputDecoration(
+                  labelText: 'Message',
+                  filled: true,
+                  fillColor: colors.surface2,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final picked = await SupabaseService.instance.pickSingleFile(
+                    type: FileType.custom,
+                    allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png'],
+                  );
+                  if (picked != null && mounted) {
+                    setState(() => _pickedAttachment = picked);
+                  }
+                },
+                icon: const Icon(Icons.attach_file, size: 16),
+                label: Text(
+                  _pickedAttachment == null
+                      ? 'Attach Supporting Document (Optional)'
+                      : _pickedAttachment!.name,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              UcButton(
+                label: 'Send Inquiry',
+                width: double.infinity,
+                isLoading: _isSubmitting,
+                onPressed: () async {
+                  final subj = _subjectCtrl.text.trim();
+                  final msg = _messageCtrl.text.trim();
+                  if (subj.isEmpty || msg.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Please enter a subject and message.'),
+                      ),
+                    );
+                    return;
+                  }
+                  setState(() => _isSubmitting = true);
+                  final supabase = SupabaseService.instance;
+                  final user = AuthController.instance.user;
+                  String? attachmentUrl;
+                  if (supabase.isLiveMode &&
+                      supabase.client != null &&
+                      _pickedAttachment != null) {
+                    final bytes = await supabase
+                        .readPlatformFileBytes(_pickedAttachment!);
+                    if (bytes != null) {
+                      attachmentUrl = await supabase.uploadFile(
+                        bucket: SupabaseService.bucketAcademicDocuments,
+                        path:
+                            'inquiries/${DateTime.now().millisecondsSinceEpoch}_${_pickedAttachment!.name}',
+                        bytes: bytes,
+                      );
+                    }
+                  }
+                  if (supabase.isLiveMode && supabase.client != null) {
+                    final uid = supabase.currentUser?.id ?? user.id;
+                    try {
+                      await supabase.createStudentInquiry({
+                        'student_profile_id': uid,
+                        'student_id': user.studentId ?? user.campusId,
+                        'student_name': user.name,
+                        if (SupabaseService.isValidUuid(_selectedTeacher.id))
+                          'teacher_profile_id': _selectedTeacher.id,
+                        'teacher_name': _selectedTeacher.name,
+                        'course_code': _courseCtrl.text.trim(),
+                        'subject': subj,
+                        'message': msg,
+                        'attachment_name': ?_pickedAttachment?.name,
+                        'attachment_url': ?attachmentUrl,
+                        'inquiry_type': _inquiryType,
+                        'status': 'open',
+                      });
+                      await widget.onReloadLive();
+                    } catch (e) {
+                      if (mounted) {
+                        setState(() => _isSubmitting = false);
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          SnackBar(content: Text('Submit failed: $e')),
+                        );
+                      }
+                      return;
+                    }
+                  } else {
+                    widget.onLocalInsert({
+                      'id': 'inq_${DateTime.now().millisecondsSinceEpoch}',
+                      'teacher_name': _selectedTeacher.name,
+                      'course_code': _courseCtrl.text.trim(),
+                      'subject': subj,
+                      'message': msg,
+                      'inquiry_type': _inquiryType,
+                      'status': 'open',
+                    });
+                  }
+                  if (!mounted) return;
+                  Navigator.pop(this.context);
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    const SnackBar(content: Text('Inquiry sent to faculty!')),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -30,6 +30,8 @@ interface TeacherDashboardModalsProps {
   replyText: string;
   onReplyTextChange: (value: string) => void;
   replySentId: string | null;
+  isSendingReply?: boolean;
+  maintenanceLocked?: boolean;
   onSendReply: () => void;
 }
 
@@ -51,6 +53,8 @@ export function TeacherDashboardModals({
   replyText,
   onReplyTextChange,
   replySentId,
+  isSendingReply = false,
+  maintenanceLocked = false,
   onSendReply,
 }: TeacherDashboardModalsProps) {
   return (
@@ -221,11 +225,18 @@ export function TeacherDashboardModals({
             <div className="flex gap-2">
               <button
                 type="button"
+                disabled={maintenanceLocked || isSendingReply || !replyText.trim()}
                 onClick={onSendReply}
-                className="flex-1 min-h-[44px] py-2 px-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="flex-1 min-h-[44px] py-2 px-3 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{replySentId ? "Sent!" : "Send Response"}</span>
+                <span>
+                  {isSendingReply
+                    ? "Sending..."
+                    : replySentId
+                    ? "Sent!"
+                    : "Send Response"}
+                </span>
               </button>
               <button
                 type="button"

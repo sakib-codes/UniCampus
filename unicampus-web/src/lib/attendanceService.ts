@@ -13,6 +13,7 @@
  * - Real historical attendance aggregation & <75% alert surveillance.
  */
 
+import { normalizeCourseCode } from "@/components/advising/advisingData";
 import {
   ACTIVE_TERM,
   CANONICAL_COURSES,
@@ -26,6 +27,7 @@ import {
   buildAttendanceSessionKey,
   extractShortSectionCode,
   getTodayAttendanceDateKey,
+  matchesSectionName,
   normalizeAttendanceSection,
   supabaseSyncBridge,
   type SyncAttendanceRecordRow,
@@ -35,6 +37,7 @@ export {
   buildAttendanceSessionKey,
   extractShortSectionCode,
   getTodayAttendanceDateKey,
+  matchesSectionName,
   normalizeAttendanceSection,
 };
 
@@ -467,7 +470,8 @@ export async function saveActiveSession(
  */
 export function buildLiveRosterFromProfiles(
   departmentId?: string | null,
-  courseCode?: string | null
+  courseCode?: string | null,
+  sectionName?: string | null
 ): StudentRosterRecord[] {
   const approvedStudents = adminService
     .getProfiles()
@@ -485,14 +489,19 @@ export function buildLiveRosterFromProfiles(
 
   let targetStudents = deptScoped.length > 0 || departmentId ? deptScoped : approvedStudents;
 
+  let matchedAdvisingRoster = false;
   if (courseCode) {
-    const cleanCode = courseCode.trim().toUpperCase();
+    const cleanCode = normalizeCourseCode(courseCode) || courseCode.trim().toUpperCase();
     const approvedSubmissions = advisingService
       .getSubmissions()
       .filter(
         (sub) =>
           sub.status === "approved" &&
-          sub.items.some((item) => item.courseCode.trim().toUpperCase() === cleanCode)
+          sub.items.some(
+            (item) =>
+              (normalizeCourseCode(item.courseCode) || item.courseCode.trim().toUpperCase()) ===
+                cleanCode && matchesSectionName(item.sectionId, sectionName)
+          )
       );
     if (approvedSubmissions.length > 0) {
       const enrolledIds = new Set(
@@ -503,8 +512,18 @@ export function buildLiveRosterFromProfiles(
       );
       if (enrolledMatches.length > 0) {
         targetStudents = enrolledMatches;
+        matchedAdvisingRoster = true;
       }
     }
+  }
+
+  const cleanSection = sectionName?.trim().toLowerCase();
+  const hasExplicitSection =
+    Boolean(cleanSection) && cleanSection !== "all" && cleanSection !== "all sections";
+  if (!matchedAdvisingRoster && hasExplicitSection) {
+    targetStudents = targetStudents.filter((p) =>
+      matchesSectionName(p.section_name, sectionName)
+    );
   }
 
   return targetStudents.map((p, idx) => {
@@ -539,7 +558,8 @@ export function buildLiveRosterFromProfiles(
 export function getRoster(
   sessionKey?: string,
   departmentId?: string | null,
-  courseCode?: string | null
+  courseCode?: string | null,
+  sectionName?: string | null
 ): StudentRosterRecord[] {
   const isLive = supabaseSyncBridge.isLive();
   if (typeof window === "undefined") {
@@ -563,7 +583,13 @@ export function getRoster(
       departmentId ?? (targetKey ? map[targetKey]?.session?.departmentId : undefined);
     const sessionCourse =
       courseCode ?? (targetKey ? map[targetKey]?.session?.courseCode : undefined);
-    const liveRoster = buildLiveRosterFromProfiles(sessionDept, sessionCourse);
+    const sessionSection =
+      sectionName ?? (targetKey ? map[targetKey]?.session?.section : undefined);
+    const liveRoster = buildLiveRosterFromProfiles(
+      sessionDept,
+      sessionCourse,
+      sessionSection
+    );
     if (liveRoster.length > 0 && targetKey && map[targetKey]) {
       map[targetKey] = {
         ...map[targetKey],
@@ -690,7 +716,11 @@ export async function hydrateAttendanceFromSupabase(sessionKey?: string): Promis
   const baseRoster =
     remoteRoster.length > 0
       ? remoteRoster
-      : buildLiveRosterFromProfiles(session.departmentId, session.courseCode);
+      : buildLiveRosterFromProfiles(
+          session.departmentId,
+          session.courseCode,
+          session.section
+        );
 
   const records = await supabaseSyncBridge.fetchAttendanceRecords({
     sessionId: targetKey,

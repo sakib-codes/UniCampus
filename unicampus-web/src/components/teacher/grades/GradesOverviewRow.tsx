@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Award, BookOpen, Calendar, ChevronDown } from "lucide-react";
+import { Award, BookOpen, Calendar, ChevronDown, Users } from "lucide-react";
 import type { GradingScale } from "@/types/admin";
 import { COURSE_OPTIONS, SEMESTER_OPTIONS } from "./gradesData";
 
@@ -10,6 +10,9 @@ export interface GradesOverviewRowProps {
   onSelectCourse: (course: string) => void;
   selectedSemester: string;
   onSelectSemester: (semester: string) => void;
+  selectedSection?: string;
+  onSelectSection?: (section: string) => void;
+  sectionOptions?: readonly string[];
   enrolledCount: number;
   courseOptions?: readonly string[];
   semesterOptions?: readonly string[];
@@ -24,6 +27,9 @@ export function GradesOverviewRow({
   onSelectCourse,
   selectedSemester,
   onSelectSemester,
+  selectedSection = "Section A",
+  onSelectSection,
+  sectionOptions = ["Section A"],
   enrolledCount,
   courseOptions = COURSE_OPTIONS,
   semesterOptions = SEMESTER_OPTIONS,
@@ -34,6 +40,7 @@ export function GradesOverviewRow({
 }: GradesOverviewRowProps) {
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
   const [semesterDropdownOpen, setSemesterDropdownOpen] = useState(false);
+  const [sectionDropdownOpen, setSectionDropdownOpen] = useState(false);
   const [examTermDropdownOpen, setExamTermDropdownOpen] = useState(false);
   const activeExamTermLabel =
     examTermOptions.find((t) => t.value === selectedExamTermId)?.label ||
@@ -56,7 +63,7 @@ export function GradesOverviewRow({
             </div>
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-success-light border border-success/25 text-success font-sans text-xs font-semibold">
               <span className="w-2 h-2 rounded-full bg-success" aria-hidden="true" />
-              <span>Section A Active</span>
+              <span>{selectedSection} Active</span>
             </span>
           </div>
 
@@ -69,6 +76,7 @@ export function GradesOverviewRow({
                 onClick={() => {
                   setCourseDropdownOpen((prev) => !prev);
                   setSemesterDropdownOpen(false);
+                  setSectionDropdownOpen(false);
                   setExamTermDropdownOpen(false);
                 }}
                 aria-expanded={courseDropdownOpen}
@@ -108,6 +116,7 @@ export function GradesOverviewRow({
                 onClick={() => {
                   setSemesterDropdownOpen((prev) => !prev);
                   setCourseDropdownOpen(false);
+                  setSectionDropdownOpen(false);
                   setExamTermDropdownOpen(false);
                 }}
                 aria-expanded={semesterDropdownOpen}
@@ -140,6 +149,48 @@ export function GradesOverviewRow({
               )}
             </div>
 
+            {/* Section Selector Dropdown */}
+            {onSelectSection && sectionOptions.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSectionDropdownOpen((prev) => !prev);
+                    setCourseDropdownOpen(false);
+                    setSemesterDropdownOpen(false);
+                    setExamTermDropdownOpen(false);
+                  }}
+                  aria-expanded={sectionDropdownOpen}
+                  className="flex items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  <Users className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
+                  <span>{selectedSection}</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-fg-muted ml-1" aria-hidden="true" />
+                </button>
+                {sectionDropdownOpen && (
+                  <div className="absolute left-0 mt-1.5 w-48 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface-2 border border-line shadow-lg z-30 p-1.5">
+                    {sectionOptions.map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => {
+                          onSelectSection(sec);
+                          setSectionDropdownOpen(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                          selectedSection === sec
+                            ? "bg-brand-soft text-brand font-semibold"
+                            : "text-fg-muted hover:bg-surface hover:text-fg"
+                        }`}
+                      >
+                        {sec}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Exam Term Selector Dropdown */}
             {examTermOptions.length > 0 && onSelectExamTerm && (
               <div className="relative">
@@ -149,6 +200,7 @@ export function GradesOverviewRow({
                     setExamTermDropdownOpen((prev) => !prev);
                     setCourseDropdownOpen(false);
                     setSemesterDropdownOpen(false);
+                    setSectionDropdownOpen(false);
                   }}
                   aria-expanded={examTermDropdownOpen}
                   className="flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"

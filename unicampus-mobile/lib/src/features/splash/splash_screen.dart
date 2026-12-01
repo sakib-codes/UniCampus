@@ -1,6 +1,11 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../../widgets/brand_logo.dart';
+import '../../widgets/shell/adaptive_portal_shell.dart';
+import '../auth/controllers/auth_controller.dart';
 import '../onboarding/onboarding_screen.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -17,11 +22,13 @@ class SplashScreen extends StatefulWidget {
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
+class _SplashScreenState extends State<SplashScreen>
+    with SingleTickerProviderStateMixin {
   late bool isDark;
   late AnimationController _controller;
   late Animation<double> _scaleAnimation;
   late Animation<double> _opacityAnimation;
+  Timer? _navTimer;
 
   @override
   void initState() {
@@ -44,28 +51,48 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     _controller.forward();
 
     if (widget.autoNavigate) {
-      Future.delayed(const Duration(milliseconds: 2400), () {
-        if (mounted) {
-          Navigator.of(context).pushReplacement(
-            PageRouteBuilder(
-              pageBuilder: (context, anim1, anim2) => const OnboardingScreen(),
-              transitionsBuilder: (context, anim1, anim2, child) {
-                return FadeTransition(opacity: anim1, child: child);
-              },
-            ),
-          );
-        }
-      });
+      _navTimer = Timer(const Duration(milliseconds: 2400), _handleAutoRoute);
     }
   }
 
   @override
   void dispose() {
+    _navTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
+  void _handleAutoRoute() {
+    if (!mounted) return;
+    final isAuthenticated = AuthController.instance.isAuthenticated;
+    final targetRoute = isAuthenticated ? '/portal' : '/onboarding';
+    final app = context.findAncestorWidgetOfExactType<MaterialApp>();
+    final hasNamedRoute = app?.routes?.containsKey(targetRoute) ?? false;
+
+    if (hasNamedRoute) {
+      Navigator.of(context).pushReplacementNamed(targetRoute);
+      return;
+    }
+
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder(
+        pageBuilder: (context, anim1, anim2) => isAuthenticated
+            ? const AdaptivePortalShell()
+            : const OnboardingScreen(),
+        transitionsBuilder: (context, anim1, anim2, child) {
+          return FadeTransition(opacity: anim1, child: child);
+        },
+      ),
+    );
+  }
+
   void _navigateToOnboarding() {
+    _navTimer?.cancel();
+    final app = context.findAncestorWidgetOfExactType<MaterialApp>();
+    if (app?.routes?.containsKey('/onboarding') ?? false) {
+      Navigator.of(context).pushNamed('/onboarding');
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(builder: (context) => const OnboardingScreen()),
     );
@@ -77,7 +104,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
       isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
     );
 
-    final Color bgColor = isDark ? const Color(0xFF0A0815) : const Color(0xFFF7F8FD);
+    final Color bgColor =
+        isDark ? const Color(0xFF0A0815) : const Color(0xFFF7F8FD);
     final Color titleColor = isDark ? Colors.white : const Color(0xFF0F172A);
     final Color subtitleColor = isDark
         ? Colors.white.withValues(alpha: 0.4)
@@ -152,7 +180,6 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
               ),
             ),
           ),
-
         ],
       ),
     );

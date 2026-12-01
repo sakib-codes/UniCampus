@@ -1,180 +1,241 @@
 "use client";
 
-import React, { memo, useState, useEffect, useRef } from "react";
-import { Mic, MicOff, Monitor, PhoneOff, Video, VideoOff } from "lucide-react";
+import React, { memo, useEffect, useRef, useState } from "react";
+import {
+  Maximize2,
+  Mic,
+  MicOff,
+  Monitor,
+  MonitorOff,
+  Phone,
+  PhoneOff,
+} from "lucide-react";
 import { Modal } from "@/components/ui";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
-import { Conversation, formatTimer } from "./types";
+import type { CallSessionState } from "@/lib/services/callSignalingService";
+import { formatTimer } from "./types";
 
 interface ActiveCallModalProps {
-  activeCallType: "audio" | "video" | null;
-  activeConv: Conversation;
-  onClose: () => void;
+  callState: CallSessionState;
+  onAccept: () => void;
+  onReject: () => void;
+  onEndCall: () => void;
+  onToggleMute: () => void;
+  onToggleScreenShare: () => void;
 }
 
 export const ActiveCallModal = memo(function ActiveCallModal({
-  activeCallType,
-  activeConv,
-  onClose,
+  callState,
+  onAccept,
+  onReject,
+  onEndCall,
+  onToggleMute,
+  onToggleScreenShare,
 }: ActiveCallModalProps) {
   const [callDuration, setCallDuration] = useState(0);
-  const [isCallMuted, setIsCallMuted] = useState(false);
-  const [isCameraOff, setIsCameraOff] = useState(false);
-  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const callTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const isOpen = callState.phase !== "idle" && callState.phase !== "ended";
+  const activeScreenStream =
+    callState.remoteScreenStream || callState.localScreenStream;
+  const hasScreenStream = Boolean(activeScreenStream);
 
   useEffect(() => {
-    if (activeCallType) {
+    if (callState.phase !== "connected") {
       queueMicrotask(() => setCallDuration(0));
-      callTimerRef.current = setInterval(() => {
-        setCallDuration((prev) => prev + 1);
-      }, 1000);
-    } else {
-      if (callTimerRef.current) clearInterval(callTimerRef.current);
+      return;
     }
-    return () => {
-      if (callTimerRef.current) clearInterval(callTimerRef.current);
-    };
-  }, [activeCallType]);
+    const timer = setInterval(() => {
+      setCallDuration((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [callState.phase]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.srcObject = activeScreenStream;
+    }
+  }, [activeScreenStream]);
+
+  const statusLabel = (() => {
+    switch (callState.phase) {
+      case "ringing_in":
+        return "Incoming Audio Call";
+      case "ringing_out":
+        return "Ringing...";
+      case "connecting":
+        return "Connecting...";
+      case "connected":
+        return `${hasScreenStream ? "Screen Share" : "Audio Call"} • ${formatTimer(callDuration)}`;
+      default:
+        return "Audio Call";
+    }
+  })();
+
+  const handleFullscreen = () => {
+    if (videoRef.current?.requestFullscreen) {
+      void videoRef.current.requestFullscreen();
+    }
+  };
 
   return (
     <Modal
-      open={Boolean(activeCallType)}
-      onClose={onClose}
-      className="max-w-xl"
+      open={isOpen}
+      onClose={callState.phase === "ringing_in" ? onReject : onEndCall}
+      className={hasScreenStream ? "max-w-3xl" : "max-w-md"}
       bodyClassName="p-0 overflow-hidden text-center"
       title={
         <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-success-light text-success text-xs font-sans font-semibold tabular-nums">
           <span className="w-2 h-2 rounded-full bg-success" />
-          <span>
-            Messenger {activeCallType === "video" ? "Video Call" : "Audio Call"} •{" "}
-            {formatTimer(callDuration)}
-          </span>
+          <span>{statusLabel}</span>
         </span>
       }
     >
-      {activeCallType && (
+      {isOpen && (
         <div className="flex flex-col">
-
-        {/* Video or Audio Viewport */}
-        {activeCallType === "video" ? (
-          <div className="relative w-full h-80 bg-surface-2 flex items-center justify-center overflow-hidden">
-            {!isCameraOff ? (
-              <div className="relative w-full h-full flex flex-col items-center justify-center bg-black/40">
-                <ProfileAvatar
-                  className="w-28 h-28 border-4 border-brand/50 shadow-lg"
-                  iconClassName="w-14 h-14"
-                />
-                <div className="absolute bottom-3 left-3 bg-black/60 px-2.5 py-1 rounded-lg text-xs font-semibold backdrop-blur-xs text-on-brand">
-                  {activeConv.name}
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center">
-                <ProfileAvatar
-                  className="w-20 h-20 border-2 border-brand mb-2"
-                  iconClassName="w-10 h-10"
-                />
-                <p className="text-xs text-fg-muted">Camera is paused</p>
-              </div>
-            )}
-
-            {/* Picture in Picture Self-View */}
-            <div className="absolute top-3 right-3 w-28 h-20 rounded-2xl overflow-hidden border-2 border-line shadow-lg bg-surface flex items-center justify-center">
-              <ProfileAvatar className="w-12 h-12" iconClassName="w-6 h-6" />
-              <span className="absolute bottom-1 right-1 text-xs bg-black/70 px-1 rounded text-on-brand font-sans">
-                You
-              </span>
-            </div>
-          </div>
-        ) : (
-          <div className="py-12">
-            <div className="relative w-28 h-28 mx-auto mb-4">
-              <ProfileAvatar
-                className="w-full h-full border-4 border-brand relative z-10"
-                iconClassName="w-14 h-14"
-              />
-            </div>
-
-            <h3 className="text-xl font-semibold mb-1 text-fg">
-              {activeConv.name}
-            </h3>
-            <p className="text-xs text-fg-muted font-sans">
-              Connected • VoIP 256-bit Encrypted
-            </p>
-          </div>
-        )}
-
-        {/* Bottom Call Control Action Bar */}
-        <div className="p-4 bg-surface-2 border-t border-line flex items-center justify-center gap-4">
-          <button
-            type="button"
-            onClick={() => setIsCallMuted(!isCallMuted)}
-            className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-              isCallMuted
-                ? "bg-danger-light text-danger"
-                : "bg-surface hover:bg-surface-2 text-fg border border-line"
-            }`}
-            title={isCallMuted ? "Unmute mic" : "Mute mic"}
-            aria-label={isCallMuted ? "Unmute microphone" : "Mute microphone"}
-          >
-            {isCallMuted ? (
-              <MicOff className="w-5 h-5" />
-            ) : (
-              <Mic className="w-5 h-5" />
-            )}
-          </button>
-
-          {activeCallType === "video" && (
-            <>
-              <button
-                type="button"
-                onClick={() => setIsCameraOff(!isCameraOff)}
-                className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-                  isCameraOff
-                    ? "bg-danger-light text-danger"
-                    : "bg-surface hover:bg-surface-2 text-fg border border-line"
-                }`}
-                title={isCameraOff ? "Turn camera on" : "Turn camera off"}
-                aria-label={isCameraOff ? "Turn camera on" : "Turn camera off"}
-              >
-                {isCameraOff ? (
-                  <VideoOff className="w-5 h-5" />
-                ) : (
-                  <Video className="w-5 h-5" />
+          {/* Screen Share Stage OR Audio Avatar Stage */}
+          {hasScreenStream ? (
+            <div className="relative w-full aspect-video bg-black flex items-center justify-center overflow-hidden">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted={Boolean(
+                  callState.localScreenStream && !callState.remoteScreenStream
                 )}
-              </button>
-
+                className="w-full h-full object-contain"
+              />
+              <div className="absolute top-3 left-3 bg-black/65 px-3 py-1 rounded-full text-xs font-medium text-white">
+                {callState.remoteScreenStream
+                  ? `${callState.peerName}'s screen`
+                  : "Sharing your screen"}
+              </div>
               <button
                 type="button"
-                onClick={() => setIsScreenSharing(!isScreenSharing)}
-                className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
-                  isScreenSharing
-                    ? "bg-brand text-on-brand"
-                    : "bg-surface hover:bg-surface-2 text-fg border border-line"
-                }`}
-                title="Share screen"
-                aria-label="Share screen"
+                onClick={handleFullscreen}
+                className="absolute top-3 right-3 w-9 h-9 rounded-full bg-black/65 hover:bg-black/80 text-white flex items-center justify-center cursor-pointer"
+                title="Fullscreen screen share"
+                aria-label="Fullscreen screen share"
               >
-                <Monitor className="w-5 h-5" />
+                <Maximize2 className="w-4 h-4" />
               </button>
-            </>
+            </div>
+          ) : (
+            <div className="py-10 px-6">
+              <div className="relative w-24 h-24 mx-auto mb-4">
+                <ProfileAvatar
+                  className="w-full h-full border-4 border-brand relative z-10"
+                  iconClassName="w-12 h-12"
+                />
+              </div>
+
+              <h3 className="text-lg font-semibold mb-1 text-fg">
+                {callState.peerName || "Campus Member"}
+              </h3>
+              <p className="text-xs text-fg-muted font-sans">
+                {callState.phase === "ringing_in"
+                  ? callState.incomingInvite?.withScreenShare
+                    ? "Inviting you to an audio call with screen share"
+                    : "Voice call via UniCampus WebRTC"
+                  : callState.phase === "ringing_out"
+                  ? "Waiting for answer..."
+                  : callState.phase === "connecting"
+                  ? "Establishing encrypted audio channel..."
+                  : "Connected • WebRTC Audio"}
+              </p>
+
+              {callState.error && (
+                <p className="mt-3 text-xs text-danger font-medium">
+                  {callState.error}
+                </p>
+              )}
+            </div>
           )}
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="w-14 h-14 rounded-full bg-danger hover:bg-danger/90 text-on-brand flex items-center justify-center shadow-lg hover:scale-105 active:scale-95 transition-transform motion-reduce:hover:scale-100 cursor-pointer"
-            title="End call"
-            aria-label="End call"
-          >
-            <PhoneOff className="w-6 h-6" />
-          </button>
-        </div>
+          {/* Bottom Call Controls (Audio + Screen Share Only — No Video Call) */}
+          <div className="p-4 bg-surface-2 border-t border-line flex items-center justify-center gap-4">
+            {callState.phase === "ringing_in" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onReject}
+                  className="h-12 px-6 rounded-full bg-danger hover:bg-danger/90 text-on-brand font-semibold text-sm flex items-center gap-2 cursor-pointer"
+                  aria-label="Decline call"
+                >
+                  <PhoneOff className="w-4 h-4" />
+                  <span>Decline</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onAccept}
+                  className="h-12 px-6 rounded-full bg-success hover:bg-success/90 text-on-brand font-semibold text-sm flex items-center gap-2 cursor-pointer"
+                  aria-label="Accept call"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span>Accept</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                    callState.isMuted
+                      ? "bg-danger-light text-danger"
+                      : "bg-surface hover:bg-surface-2 text-fg border border-line"
+                  }`}
+                  title={callState.isMuted ? "Unmute microphone" : "Mute microphone"}
+                  aria-label={callState.isMuted ? "Unmute microphone" : "Mute microphone"}
+                >
+                  {callState.isMuted ? (
+                    <MicOff className="w-5 h-5" />
+                  ) : (
+                    <Mic className="w-5 h-5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={callState.phase !== "connected"}
+                  onClick={onToggleScreenShare}
+                  className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    callState.isLocalScreenSharing
+                      ? "bg-brand text-on-brand"
+                      : "bg-surface hover:bg-surface-2 text-fg border border-line"
+                  }`}
+                  title={
+                    callState.isLocalScreenSharing
+                      ? "Stop screen share"
+                      : "Share screen"
+                  }
+                  aria-label={
+                    callState.isLocalScreenSharing
+                      ? "Stop screen share"
+                      : "Share screen"
+                  }
+                >
+                  {callState.isLocalScreenSharing ? (
+                    <MonitorOff className="w-5 h-5" />
+                  ) : (
+                    <Monitor className="w-5 h-5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onEndCall}
+                  className="w-14 h-12 rounded-full bg-danger hover:bg-danger/90 text-on-brand flex items-center justify-center shadow-lg transition-transform hover:scale-105 cursor-pointer"
+                  title="End call"
+                  aria-label="End call"
+                >
+                  <PhoneOff className="w-5 h-5" />
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
     </Modal>
   );
 });
-

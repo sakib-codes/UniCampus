@@ -1,5 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
@@ -7,7 +9,14 @@ import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
 
 class MaterialsScreen extends StatefulWidget {
-  const MaterialsScreen({super.key});
+  final String? initialCourseCode;
+  final String? initialTypeFilter;
+
+  const MaterialsScreen({
+    super.key,
+    this.initialCourseCode,
+    this.initialTypeFilter,
+  });
 
   @override
   State<MaterialsScreen> createState() => _MaterialsScreenState();
@@ -15,7 +24,7 @@ class MaterialsScreen extends StatefulWidget {
 
 class _MaterialsScreenState extends State<MaterialsScreen> {
   int _selectedCourseFilter = 0;
-  final List<String> _courseFilters = [
+  List<String> _courseFilters = [
     'All Courses',
     'CSE-3101',
     'CSE-3103',
@@ -23,7 +32,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
   ];
 
   int _selectedTypeFilter = 0;
-  final List<String> _typeFilters = [
+  List<String> _typeFilters = [
     'All Types',
     'PDF',
     'SLIDES',
@@ -33,6 +42,134 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  List<CourseMaterial> _materials = [];
+  bool _isLoading = false;
+
+  static const List<CourseMaterial> _demoMaterials = [
+    ...MockData.materials,
+    CourseMaterial(
+      id: 'mat_04',
+      title: 'B-Tree Indexing Implementation in C++ with Buffer Pool',
+      courseCode: 'CSE-3101',
+      courseTitle: 'Distributed Systems',
+      fileType: 'CODE',
+      fileSize: '320 KB',
+      uploadedBy: 'Dr. Rafiqul Islam',
+      uploadDate: 'Nov 12, 2026',
+    ),
+    CourseMaterial(
+      id: 'mat_05',
+      title: 'Network Socket Programming Lab Manual & Wireshark Pcap',
+      courseCode: 'CSE-3105',
+      courseTitle: 'Computer Networks',
+      fileType: 'ZIP',
+      fileSize: '8.4 MB',
+      uploadedBy: 'Asst. Prof. Kamrul Hasan',
+      uploadDate: 'Nov 10, 2026',
+      type: 'Lab Manual',
+    ),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    if (SupabaseService.instance.isLiveMode) {
+      _loadLiveMaterials();
+    } else {
+      _materials = List.from(_demoMaterials);
+      _applyInitialFilters();
+    }
+  }
+
+  void _applyInitialFilters() {
+    if (widget.initialCourseCode != null &&
+        widget.initialCourseCode!.isNotEmpty) {
+      final code = widget.initialCourseCode!;
+      if (!_courseFilters.contains(code)) {
+        _courseFilters = [..._courseFilters, code];
+      }
+      _selectedCourseFilter = _courseFilters.indexOf(code);
+    }
+    if (widget.initialTypeFilter != null &&
+        widget.initialTypeFilter!.isNotEmpty) {
+      final target = widget.initialTypeFilter!;
+      final existingIdx = _typeFilters.indexWhere(
+        (t) => t.toLowerCase() == target.toLowerCase(),
+      );
+      if (existingIdx != -1) {
+        _selectedTypeFilter = existingIdx;
+      } else {
+        _typeFilters = [..._typeFilters, target];
+        _selectedTypeFilter = _typeFilters.length - 1;
+      }
+    }
+  }
+
+  Future<void> _loadLiveMaterials() async {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode || supabase.client == null) return;
+    setState(() => _isLoading = true);
+    try {
+      final rows = await supabase.fetchCourseMaterials();
+      if (!mounted) return;
+      final loaded = rows.map(CourseMaterial.fromSupabase).toList();
+      final codes = loaded.map((m) => m.courseCode).toSet().toList()..sort();
+      final types = loaded
+          .expand((m) => [m.fileType.toUpperCase(), m.type])
+          .where((t) => t.trim().isNotEmpty)
+          .toSet()
+          .toList();
+      setState(() {
+        _materials = loaded;
+        _courseFilters = ['All Courses', ...codes];
+        _typeFilters = ['All Types', ...(types.isEmpty ? ['PDF', 'Slides', 'Lab Manual'] : types)];
+        _applyInitialFilters();
+      });
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handleDownload(CourseMaterial mat, {bool fromSheet = false}) async {
+    AppHaptics.success();
+    if (SupabaseService.instance.isLiveMode &&
+        SupabaseService.isValidUuid(mat.id)) {
+      final nextCount =
+          await SupabaseService.instance.incrementMaterialDownload(mat.id);
+      if (mounted) {
+        setState(() {
+          final idx = _materials.indexWhere((m) => m.id == mat.id);
+          if (idx != -1) {
+            _materials[idx] = _materials[idx].copyWith(
+              downloadCount: nextCount > 0 ? nextCount : mat.downloadCount + 1,
+            );
+          }
+        });
+      }
+      if (mat.fileUrl != null && mat.fileUrl!.isNotEmpty) {
+        await Clipboard.setData(ClipboardData(text: mat.fileUrl!));
+      }
+    } else {
+      setState(() {
+        final idx = _materials.indexWhere((m) => m.id == mat.id);
+        if (idx != -1) {
+          _materials[idx] =
+              _materials[idx].copyWith(downloadCount: mat.downloadCount + 1);
+        }
+      });
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          fromSheet
+              ? 'Downloading "${mat.title}" for offline view...'
+              : 'Downloading ${mat.title}...',
+        ),
+      ),
+    );
+  }
 
   @override
   void dispose() {
@@ -45,37 +182,13 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     final colors = context.appColors;
 
     final query = _searchQuery.toLowerCase().trim();
-    final allMaterials = [
-      ...MockData.materials,
-      // Supplemental realistic items for comprehensive vault
-      const CourseMaterial(
-        id: 'mat_04',
-        title: 'B-Tree Indexing Implementation in C++ with Buffer Pool',
-        courseCode: 'CSE-3101',
-        courseTitle: 'Distributed Systems',
-        fileType: 'CODE',
-        fileSize: '320 KB',
-        uploadedBy: 'Dr. Rafiqul Islam',
-        uploadDate: 'Nov 12, 2026',
-      ),
-      const CourseMaterial(
-        id: 'mat_05',
-        title: 'Network Socket Programming Lab Manual & Wireshark Pcap',
-        courseCode: 'CSE-3105',
-        courseTitle: 'Computer Networks',
-        fileType: 'ZIP',
-        fileSize: '8.4 MB',
-        uploadedBy: 'Asst. Prof. Kamrul Hasan',
-        uploadDate: 'Nov 10, 2026',
-      ),
-    ];
-
-    final filtered = allMaterials.where((mat) {
+    final filtered = _materials.where((mat) {
       final matchesCourse = _selectedCourseFilter == 0 ||
           mat.courseCode == _courseFilters[_selectedCourseFilter];
+      final selectedType = _typeFilters[_selectedTypeFilter].toUpperCase();
       final matchesType = _selectedTypeFilter == 0 ||
-          mat.fileType.toUpperCase() ==
-              _typeFilters[_selectedTypeFilter].toUpperCase();
+          mat.fileType.toUpperCase() == selectedType ||
+          mat.type.toUpperCase() == selectedType;
       final matchesQuery = query.isEmpty ||
           mat.title.toLowerCase().contains(query) ||
           mat.courseCode.toLowerCase().contains(query) ||
@@ -201,41 +314,50 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
           // Resources SliverList
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-            sliver: filtered.isEmpty
-                ? SliverToBoxAdapter(
+            sliver: _isLoading && _materials.isEmpty
+                ? const SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-                      child: Center(
-                        child: Column(
-                          children: [
-                            Icon(Icons.folder_off_outlined,
-                                size: 48, color: colors.fgMuted),
-                            const SizedBox(height: AppSpacing.md),
-                            Text(
-                              'No course materials found',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: colors.fgMuted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      padding: EdgeInsets.symmetric(vertical: AppSpacing.xxl),
+                      child: Center(child: CircularProgressIndicator()),
                     ),
                   )
-                : SliverList(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final mat = filtered[index];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: AppSpacing.md),
-                          child: _buildMaterialCard(context, mat, colors),
-                        );
-                      },
-                      childCount: filtered.length,
-                    ),
-                  ),
+                : filtered.isEmpty
+                    ? SliverToBoxAdapter(
+                        child: Padding(
+                          padding:
+                              const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
+                          child: Center(
+                            child: Column(
+                              children: [
+                                Icon(Icons.folder_off_outlined,
+                                    size: 48, color: colors.fgMuted),
+                                const SizedBox(height: AppSpacing.md),
+                                Text(
+                                  'No course materials found',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.fgMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    : SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final mat = filtered[index];
+                            return Padding(
+                              padding:
+                                  const EdgeInsets.only(bottom: AppSpacing.md),
+                              child: _buildMaterialCard(context, mat, colors),
+                            );
+                          },
+                          childCount: filtered.length,
+                        ),
+                      ),
           ),
           const SliverToBoxAdapter(
             child: SizedBox(height: AppSpacing.xxl),
@@ -324,12 +446,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
           IconButton(
             icon: Icon(Icons.cloud_download_outlined, color: colors.brand),
             tooltip: 'Download File',
-            onPressed: () {
-              AppHaptics.light();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Downloading ${mat.title}...')),
-              );
-            },
+            onPressed: () => _handleDownload(mat),
           ),
         ],
       ),
@@ -531,13 +648,8 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                         label: 'Download Offline',
                         icon: const Icon(Icons.download, size: 18),
                         onPressed: () {
-                          AppHaptics.success();
                           Navigator.pop(ctx);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Downloading "${mat.title}" for offline view...'),
-                            ),
-                          );
+                          _handleDownload(mat, fromSheet: true);
                         },
                       ),
                     ),
@@ -548,7 +660,17 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                       variant: UcButtonVariant.secondary,
                       onPressed: () {
                         AppHaptics.light();
+                        Clipboard.setData(
+                          ClipboardData(
+                            text:
+                                '${mat.courseCode}: ${mat.title} (${mat.fileUrl ?? mat.fileSize})',
+                          ),
+                        );
                         Navigator.pop(ctx);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content: Text('Material link copied to clipboard')),
+                        );
                       },
                     ),
                   ],

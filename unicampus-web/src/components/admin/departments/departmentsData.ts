@@ -58,6 +58,7 @@ export interface DepartmentData {
     semesterId?: string;
     creditMode?: SubjectCreditMode;
     isOptionalSubject?: boolean;
+    prerequisites?: string[];
     assignedTeacherId?: string | null;
     assignedTeacherName?: string | null;
   }[];

@@ -2,7 +2,9 @@ import {
   INITIAL_STUDENT_CONVERSATIONS,
   INITIAL_TEACHER_CONVERSATIONS,
   type Conversation,
+  type FileAttachment,
   type MessageItem,
+  type MessageReaction,
   type MessengerTheme,
 } from "@/components/messages/types";
 import {
@@ -11,8 +13,49 @@ import {
 } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import { getSupabaseClient } from "@/lib/supabase/client";
-import { generateClientUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import {
+  generateClientUuid,
+  isUuid,
+  normalizeReactionsMap,
+  supabaseSyncBridge,
+} from "@/lib/supabase/syncBridge";
 import type { Profile } from "@/types/admin";
+
+export function dbReactionsToUi(
+  raw: unknown,
+  currentUserId: string
+): MessageReaction[] | undefined {
+  const normalized = normalizeReactionsMap(raw);
+  const entries = Object.entries(normalized)
+    .map(([emoji, userIds]): MessageReaction => ({
+      emoji,
+      count: userIds.length,
+      reactedByMe: Boolean(currentUserId && userIds.includes(currentUserId)),
+    }))
+    .filter((r) => r.count > 0);
+  return entries.length > 0 ? entries : undefined;
+}
+
+export function toggleReactionInDbMap(
+  currentMap: Record<string, string[]> | null | undefined,
+  emoji: string,
+  userId: string
+): Record<string, string[]> {
+  const next = normalizeReactionsMap(currentMap);
+  if (!emoji || !userId) return next;
+  const existing = next[emoji] ?? [];
+  if (existing.includes(userId)) {
+    const filtered = existing.filter((id) => id !== userId);
+    if (filtered.length > 0) {
+      next[emoji] = filtered;
+    } else {
+      delete next[emoji];
+    }
+  } else {
+    next[emoji] = [...existing, userId];
+  }
+  return next;
+}
 
 export const MESSAGES_UPDATED_EVENT = "unicampus:messages-updated";
 
@@ -22,6 +65,40 @@ function storageKeyFor(userKey: string): string {
 
 export function buildCanonicalThreadId(userA: string, userB: string): string {
   return [userA, userB].sort().join("::");
+}
+
+const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif"]);
+
+export function classifyAttachmentUrl(
+  url?: string | null,
+  body?: string
+): { imageAttachment?: string; fileAttachment?: FileAttachment } {
+  if (!url) return {};
+  const cleanUrl = url.split("?")[0];
+  const rawSegment = cleanUrl.split("/").pop() || "attachment";
+  let decodedName = rawSegment;
+  try {
+    decodedName = decodeURIComponent(rawSegment);
+  } catch {
+    // keep rawSegment
+  }
+  // Strip leading timestamp prefix (`1732900000000_filename.pdf` -> `filename.pdf`)
+  const strippedName = decodedName.replace(/^\d{10,}_/, "");
+  const bodyName = body?.startsWith("📎 ") ? body.slice(2).trim() : "";
+  const displayName = bodyName || strippedName || "Attachment";
+  const extMatch = displayName.match(/\.([a-zA-Z0-9]{1,8})$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : undefined;
+
+  if (ext && IMAGE_EXTENSIONS.has(ext)) {
+    return { imageAttachment: url };
+  }
+  return {
+    fileAttachment: {
+      url,
+      name: displayName,
+      ext: ext?.toUpperCase(),
+    },
+  };
 }
 
 function formatMessageTime(iso: string): string {
@@ -51,6 +128,7 @@ function profileToRoleLabel(p: Profile): string {
 
 class MessagesService {
   private realtimeUserId: string | null = null;
+  private messageReactionMaps = new Map<string, Record<string, string[]>>();
 
   private readLocal(userKey: string): Conversation[] | null {
     if (typeof window === "undefined") return null;
@@ -122,6 +200,33 @@ class MessagesService {
       };
     });
 
+    // Preserve hydrated/cached threads even if a peer is not currently in adminService.getProfiles()
+    const seenIds = new Set(liveConvs.map((c) => c.id));
+    for (const existing of cached || []) {
+      if (!existing?.id || existing.id === currentUser.id || seenIds.has(existing.id)) {
+        continue;
+      }
+      seenIds.add(existing.id);
+      liveConvs.push({
+        ...existing,
+        name: existing.name || "Campus Member",
+        role: existing.role || "UniCampus Member",
+        category: existing.category || "peers",
+        avatar: existing.avatar ?? "",
+        isOnline: Boolean(existing.isOnline),
+        lastActive: existing.lastActive || "Campus Member",
+        unreadCount: existing.unreadCount ?? 0,
+        lastMessage: existing.lastMessage || "",
+        lastTime: existing.lastTime || "",
+        themeColor: existing.themeColor || "classic",
+        quickEmoji: existing.quickEmoji || "👍",
+        isMuted: Boolean(existing.isMuted),
+        messages: Array.isArray(existing.messages) ? existing.messages : [],
+        sharedFiles: Array.isArray(existing.sharedFiles) ? existing.sharedFiles : [],
+        sharedPhotos: Array.isArray(existing.sharedPhotos) ? existing.sharedPhotos : [],
+      });
+    }
+
     // Sort threads with messages first
     return liveConvs.sort((a, b) => {
       if (a.messages.length > 0 && b.messages.length === 0) return -1;
@@ -138,13 +243,26 @@ class MessagesService {
     this.ensureRealtime(currentUser);
     const remoteRows = await supabaseSyncBridge.fetchDirectMessages(currentUser.id);
     const base = this.getConversations(currentUser, false);
-    const byId = new Map(base.map((c) => [c.id, { ...c, messages: [...c.messages] }]));
+    const byId = new Map<string, Conversation>(
+      base.map((c) => [
+        c.id,
+        {
+          ...c,
+          unreadCount: 0,
+          pinnedMessageId: undefined,
+          messages: [...c.messages],
+        },
+      ])
+    );
 
     for (const row of remoteRows) {
       const isMe = row.senderId === currentUser.id;
       const peerId = isMe ? row.recipientId : row.senderId;
       const peerName = isMe ? row.recipientName : row.senderName;
       if (!peerId) continue;
+
+      this.messageReactionMaps.set(row.id, row.reactions);
+      const uiReactions = dbReactionsToUi(row.reactions, currentUser.id);
 
       let conv = byId.get(peerId);
       if (!conv) {
@@ -166,17 +284,48 @@ class MessagesService {
         byId.set(peerId, conv);
       }
 
-      if (!conv.messages.some((m) => m.id === row.id)) {
+      const nextStatus: MessageItem["status"] = isMe
+        ? row.isRead
+          ? "seen"
+          : "delivered"
+        : "seen";
+
+      const parsedAttachment = classifyAttachmentUrl(row.attachmentUrl, row.body);
+      const existingIdx = conv.messages.findIndex((m) => m.id === row.id);
+      if (existingIdx >= 0) {
+        conv.messages[existingIdx] = {
+          ...conv.messages[existingIdx],
+          text: row.body,
+          status: nextStatus,
+          reactions: uiReactions,
+          imageAttachment:
+            parsedAttachment.imageAttachment ||
+            conv.messages[existingIdx].imageAttachment,
+          fileAttachment:
+            parsedAttachment.fileAttachment ||
+            conv.messages[existingIdx].fileAttachment,
+        };
+      } else {
         conv.messages.push({
           id: row.id,
           sender: isMe ? "me" : "them",
           text: row.body,
           time: formatMessageTime(row.createdAt),
-          status: isMe ? (row.isRead ? "seen" : "delivered") : "seen",
-          imageAttachment: row.attachmentUrl || undefined,
+          status: nextStatus,
+          reactions: uiReactions,
+          imageAttachment: parsedAttachment.imageAttachment,
+          fileAttachment: parsedAttachment.fileAttachment,
         });
       }
-      conv.lastMessage = row.attachmentUrl ? "📷 Sent a photo" : row.body;
+
+      if (row.isPinned) {
+        conv.pinnedMessageId = row.id;
+      }
+      conv.lastMessage = parsedAttachment.imageAttachment
+        ? "📷 Sent a photo"
+        : parsedAttachment.fileAttachment
+        ? `📎 ${parsedAttachment.fileAttachment.name}`
+        : row.body;
       conv.lastTime = formatMessageTime(row.createdAt);
       if (!isMe && !row.isRead) {
         conv.unreadCount = (conv.unreadCount || 0) + 1;
@@ -208,7 +357,7 @@ class MessagesService {
       .channel(`unicampus-dm-${currentUser.id}`)
       .on(
         "postgres_changes",
-        { event: "INSERT", schema: "public", table: "direct_messages" },
+        { event: "*", schema: "public", table: "direct_messages" },
         () => {
           void this.hydrateFromSupabase(currentUser);
         }
@@ -223,6 +372,47 @@ class MessagesService {
     if (isDemoMode) return;
   }
 
+  async uploadChatAttachment(
+    file: File,
+    userId: string,
+    peerId: string
+  ): Promise<{ url: string; fileName: string; isImage: boolean; ext?: string }> {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const extMatch = safeName.match(/\.([a-zA-Z0-9]{1,8})$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : undefined;
+    const isImage = Boolean(ext && IMAGE_EXTENSIONS.has(ext));
+
+    const client = getSupabaseClient();
+    if (!client || !supabaseSyncBridge.isLive() || !isUuid(userId)) {
+      const localUrl = URL.createObjectURL(file);
+      return { url: localUrl, fileName: file.name, isImage, ext: ext?.toUpperCase() };
+    }
+
+    const threadId = buildCanonicalThreadId(userId, peerId);
+    const objectPath = `${userId}/${threadId}/${Date.now()}_${safeName}`;
+    const { error } = await client.storage
+      .from("chat-attachments")
+      .upload(objectPath, file, {
+        contentType: file.type || "application/octet-stream",
+        upsert: false,
+      });
+
+    if (error) {
+      throw new Error(error.message || "Failed to upload attachment.");
+    }
+
+    const { data } = client.storage
+      .from("chat-attachments")
+      .getPublicUrl(objectPath);
+
+    return {
+      url: data.publicUrl,
+      fileName: file.name,
+      isImage,
+      ext: ext?.toUpperCase(),
+    };
+  }
+
   sendMessage(params: {
     currentUser: Profile | null;
     isDemoMode: boolean;
@@ -230,12 +420,23 @@ class MessagesService {
     text: string;
     isThumbsUp?: boolean;
     imageAttachment?: string;
+    fileAttachment?: FileAttachment;
     isVoiceNote?: boolean;
     voiceDuration?: string;
     replyTo?: MessageItem["replyTo"];
   }): Conversation[] {
-    const { currentUser, isDemoMode, peerId, text, isThumbsUp, imageAttachment, isVoiceNote, voiceDuration, replyTo } =
-      params;
+    const {
+      currentUser,
+      isDemoMode,
+      peerId,
+      text,
+      isThumbsUp,
+      imageAttachment,
+      fileAttachment,
+      isVoiceNote,
+      voiceDuration,
+      replyTo,
+    } = params;
     if (isMaintenanceLockdownActive(currentUser?.role)) {
       const reason = getMaintenanceLockdownReason();
       if (typeof window !== "undefined") {
@@ -265,6 +466,7 @@ class MessagesService {
       thumbsUpEmoji: isThumbsUp ? text : undefined,
       replyTo,
       imageAttachment,
+      fileAttachment,
       isVoiceNote,
       voiceDuration,
     };
@@ -279,6 +481,8 @@ class MessagesService {
           ? "🎤 Sent a voice message"
           : imageAttachment
           ? "📷 Sent a photo"
+          : fileAttachment
+          ? `📎 ${fileAttachment.name}`
           : text,
         lastTime: timeStr,
         unreadCount: 0,
@@ -297,7 +501,7 @@ class MessagesService {
         recipientId: peerId,
         recipientName: target.name,
         body: text,
-        attachmentUrl: imageAttachment || null,
+        attachmentUrl: imageAttachment || fileAttachment?.url || null,
       });
     }
 
@@ -321,6 +525,138 @@ class MessagesService {
       ...c,
       themeColor: theme,
     }));
+  }
+
+  markThreadAsRead(
+    currentUser: Profile | null,
+    isDemoMode: boolean,
+    peerId: string
+  ): Conversation[] {
+    const convs = this.getConversations(currentUser, isDemoMode);
+    const updated = convs.map((c) =>
+      c.id === peerId ? { ...c, unreadCount: 0 } : c
+    );
+    this.saveConversations(currentUser, isDemoMode, updated);
+
+    if (!isDemoMode && supabaseSyncBridge.isLive() && currentUser?.id && isUuid(peerId)) {
+      void supabaseSyncBridge.markDirectMessagesRead(
+        buildCanonicalThreadId(currentUser.id, peerId),
+        currentUser.id
+      );
+    }
+    return updated;
+  }
+
+  toggleReaction(
+    currentUser: Profile | null,
+    isDemoMode: boolean,
+    peerId: string,
+    messageId: string,
+    emoji: string
+  ): Conversation[] {
+    if (isMaintenanceLockdownActive(currentUser?.role)) {
+      const reason = getMaintenanceLockdownReason();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("unicampus:messenger-toast", { detail: reason })
+        );
+      }
+      return this.getConversations(currentUser, isDemoMode);
+    }
+
+    const userId = currentUser?.id || "demo-user";
+    let nextDbMap: Record<string, string[]> | null = null;
+
+    if (!isDemoMode && supabaseSyncBridge.isLive() && currentUser?.id && isUuid(messageId)) {
+      const existingMap = this.messageReactionMaps.get(messageId) ?? {};
+      nextDbMap = toggleReactionInDbMap(existingMap, emoji, currentUser.id);
+      this.messageReactionMaps.set(messageId, nextDbMap);
+    }
+
+    const updated = this.updateConversationMeta(currentUser, isDemoMode, peerId, (c) => ({
+      ...c,
+      messages: c.messages.map((m) => {
+        if (m.id !== messageId) return m;
+        if (nextDbMap) {
+          return { ...m, reactions: dbReactionsToUi(nextDbMap, userId) };
+        }
+        const existing = m.reactions || [];
+        const found = existing.find((r) => r.emoji === emoji);
+        let nextReactions: MessageReaction[];
+        if (found) {
+          if (found.reactedByMe) {
+            nextReactions = existing
+              .map((r) =>
+                r.emoji === emoji
+                  ? { ...r, count: Math.max(0, r.count - 1), reactedByMe: false }
+                  : r
+              )
+              .filter((r) => r.count > 0);
+          } else {
+            nextReactions = existing.map((r) =>
+              r.emoji === emoji
+                ? { ...r, count: r.count + 1, reactedByMe: true }
+                : r
+            );
+          }
+        } else {
+          nextReactions = [...existing, { emoji, count: 1, reactedByMe: true }];
+        }
+        return { ...m, reactions: nextReactions };
+      }),
+    }));
+
+    if (nextDbMap) {
+      void supabaseSyncBridge.updateDirectMessageReactions(messageId, nextDbMap);
+    }
+    return updated;
+  }
+
+  togglePinMessage(
+    currentUser: Profile | null,
+    isDemoMode: boolean,
+    peerId: string,
+    messageId: string
+  ): { conversations: Conversation[]; isNowPinned: boolean } {
+    if (isMaintenanceLockdownActive(currentUser?.role)) {
+      const reason = getMaintenanceLockdownReason();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("unicampus:messenger-toast", { detail: reason })
+        );
+      }
+      return {
+        conversations: this.getConversations(currentUser, isDemoMode),
+        isNowPinned: false,
+      };
+    }
+
+    const convs = this.getConversations(currentUser, isDemoMode);
+    const target = convs.find((c) => c.id === peerId);
+    const isNowPinned = target?.pinnedMessageId !== messageId;
+
+    const updated = convs.map((c) =>
+      c.id === peerId
+        ? { ...c, pinnedMessageId: isNowPinned ? messageId : undefined }
+        : c
+    );
+    this.saveConversations(currentUser, isDemoMode, updated);
+
+    if (
+      !isDemoMode &&
+      supabaseSyncBridge.isLive() &&
+      currentUser?.id &&
+      isUuid(peerId) &&
+      isUuid(messageId)
+    ) {
+      void supabaseSyncBridge.toggleDirectMessagePin(
+        buildCanonicalThreadId(currentUser.id, peerId),
+        messageId,
+        isNowPinned
+      );
+    }
+
+    return { conversations: updated, isNowPinned };
   }
 }
 

@@ -6,13 +6,17 @@ import { resolveFacultyIdentity } from "@/lib/activeIdentity";
 import { resolveEffectiveGradingScale } from "@/lib/academicPrograms";
 import { evaluateBdSubjectPass } from "@/lib/gradingEngine";
 import { resolveProgramTerminology } from "@/lib/programTerminology";
+import { normalizeCourseCode } from "@/components/advising/advisingData";
 import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
+import { advisingService } from "@/lib/services/advisingService";
 import {
   bdEducationService,
   BD_ERP_UPDATED_EVENT,
 } from "@/lib/services/bdEducationService";
 import {
   isUuid,
+  matchesSectionName,
+  normalizeAttendanceSection,
   supabaseSyncBridge,
   type SyncStudentGradeRow,
 } from "@/lib/supabase/syncBridge";
@@ -90,6 +94,7 @@ export default function TeacherGradesPage() {
   const [selectedSemesterState, setSelectedSemesterState] = useState<string>(
     () => dynamicSemesterOptions[0] || SEMESTER_OPTIONS[0]
   );
+  const [selectedSectionState, setSelectedSectionState] = useState<string>("Section A");
   const [selectedExamTermId, setSelectedExamTermId] = useState<string>("");
   const [activeCellId, setActiveCellId] = useState<string>("stud-2-final");
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
@@ -106,6 +111,29 @@ export default function TeacherGradesPage() {
     () => selectedCourse.split(" • ")[0].trim(),
     [selectedCourse]
   );
+
+  const dynamicSectionOptions = useMemo<string[]>(() => {
+    void metaTick;
+    const set = new Set<string>();
+    const routines = adminService.getRoutines().filter(
+      (r) => r.subject_code.trim().toUpperCase() === activeCourseCode.toUpperCase()
+    );
+    for (const r of routines) {
+      if (r.section?.trim()) set.add(normalizeAttendanceSection(r.section));
+    }
+    const sections = bdEducationService.getSections(
+      faculty.departmentId || undefined
+    );
+    for (const sec of sections) {
+      if (sec.section_name?.trim()) set.add(normalizeAttendanceSection(sec.section_name));
+    }
+    if (set.size === 0) set.add("Section A");
+    return Array.from(set);
+  }, [activeCourseCode, faculty.departmentId, metaTick]);
+
+  const selectedSection = dynamicSectionOptions.includes(selectedSectionState)
+    ? selectedSectionState
+    : dynamicSectionOptions[0] || "Section A";
   const activeCourseTitle = useMemo(
     () => selectedCourse.split(" • ")[1]?.trim() || activeCourseCode,
     [activeCourseCode, selectedCourse]
@@ -244,7 +272,7 @@ export default function TeacherGradesPage() {
         return;
       }
       const termStorageSuffix = activeExamTermId || "default";
-      const localKey = `unicampus:grades:${courseCode}:${termStorageSuffix}`;
+      const localKey = `unicampus:grades:${courseCode}:${selectedSection}:${termStorageSuffix}`;
       let localMap = new Map<string, StudentMarkEntry>();
       try {
         const raw = localStorage.getItem(localKey);
@@ -263,13 +291,32 @@ export default function TeacherGradesPage() {
             ? activeExamTermId
             : undefined,
       });
-      const remoteMap = new Map(remoteGrades.map((g) => [g.studentId, g]));
+      const sectionRemoteGrades = remoteGrades.filter((g) =>
+        matchesSectionName(g.section, selectedSection)
+      );
+      const remoteMap = new Map(sectionRemoteGrades.map((g) => [g.studentId, g]));
 
       const resolvedTermName = selectedSemester.includes("•")
         ? selectedSemester.split("•").pop()!.trim()
         : selectedSemester.trim();
 
-      const deptStudents = adminService
+      const targetCourseNorm = normalizeCourseCode(courseCode) || courseCode.trim().toUpperCase();
+      const approvedSubmissions = advisingService
+        .getSubmissions()
+        .filter(
+          (sub) =>
+            sub.status === "approved" &&
+            sub.items.some(
+              (item) =>
+                (normalizeCourseCode(item.courseCode) || item.courseCode.trim().toUpperCase()) ===
+                  targetCourseNorm && matchesSectionName(item.sectionId, selectedSection)
+            )
+        );
+      const enrolledAdvisingIds = new Set(
+        approvedSubmissions.map((sub) => sub.studentId.trim().toLowerCase())
+      );
+
+      const approvedDeptStudents = adminService
         .getProfiles()
         .filter((p) => {
           if (
@@ -287,13 +334,22 @@ export default function TeacherGradesPage() {
           ) {
             return false;
           }
-          const sid = p.student_id || "";
-          if (remoteMap.has(sid)) return true;
-          if (resolvedTermName && p.semester_name) {
-            return p.semester_name.toLowerCase() === resolvedTermName.toLowerCase();
-          }
           return true;
         });
+
+      const deptStudents = approvedDeptStudents.filter((p) => {
+        const sid = p.student_id || "";
+        if (remoteMap.has(sid)) return true;
+        if (enrolledAdvisingIds.size > 0) {
+          return Boolean(sid && enrolledAdvisingIds.has(sid.trim().toLowerCase()));
+        }
+        const termMatches =
+          !resolvedTermName ||
+          !p.semester_name ||
+          p.semester_name.toLowerCase() === resolvedTermName.toLowerCase();
+        const sectionMatches = matchesSectionName(p.section_name, selectedSection);
+        return termMatches && sectionMatches;
+      });
 
       const built: StudentMarkEntry[] = deptStudents.map((st, idx) => {
         const sid = st.student_id || `STU-${String(idx + 1).padStart(4, "0")}`;
@@ -349,6 +405,7 @@ export default function TeacherGradesPage() {
       computeGradeEntry,
       faculty.departmentId,
       isDemoMode,
+      selectedSection,
       selectedSemester,
     ]
   );
@@ -357,15 +414,18 @@ export default function TeacherGradesPage() {
     void Promise.all([
       adminService.hydrateFromSupabase(),
       bdEducationService.hydrateFromSupabase(),
+      advisingService.hydrateFromSupabase(),
     ]).then(() => setMetaTick((v) => v + 1));
     const bump = () => setMetaTick((v) => v + 1);
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("unicampus:profiles-updated", bump);
+    window.addEventListener("unicampus:advising-updated", bump);
     window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
     window.addEventListener(BD_ERP_UPDATED_EVENT, bump);
     return () => {
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("unicampus:profiles-updated", bump);
+      window.removeEventListener("unicampus:advising-updated", bump);
       window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
       window.removeEventListener(BD_ERP_UPDATED_EVENT, bump);
     };
@@ -433,7 +493,7 @@ export default function TeacherGradesPage() {
         });
         try {
           localStorage.setItem(
-            `unicampus:grades:${activeCourseCode}:${activeExamTermId || "default"}`,
+            `unicampus:grades:${activeCourseCode}:${selectedSection}:${activeExamTermId || "default"}`,
             JSON.stringify(nextRows)
           );
         } catch {}
@@ -446,6 +506,7 @@ export default function TeacherGradesPage() {
       computeGradeEntry,
       effectiveIsLocked,
       isMaintenanceLocked,
+      selectedSection,
     ]
   );
 
@@ -513,7 +574,7 @@ export default function TeacherGradesPage() {
         courseCode: activeCourseCode,
         courseTitle: subjectObj?.title || activeCourseTitle,
         credits: subjectObj?.credit || 3.0,
-        section: "Section A",
+        section: selectedSection,
         instructorName: faculty.name,
         gradingScale: activeGradingScale,
         attendance: r.attendance,
@@ -539,7 +600,7 @@ export default function TeacherGradesPage() {
 
       try {
         localStorage.setItem(
-          `unicampus:grades:${activeCourseCode}:${activeExamTerm?.id || "default"}`,
+          `unicampus:grades:${activeCourseCode}:${selectedSection}:${activeExamTerm?.id || "default"}`,
           JSON.stringify(entries)
         );
         const existingAllRaw = localStorage.getItem("unicampus:all-student-grades");
@@ -550,6 +611,7 @@ export default function TeacherGradesPage() {
           (g) =>
             !(
               g.courseCode.toUpperCase() === activeCourseCode.toUpperCase() &&
+              matchesSectionName(g.section, selectedSection) &&
               (g.examTermId || null) === normalizedExamTermId
             )
         );
@@ -560,7 +622,7 @@ export default function TeacherGradesPage() {
         window.dispatchEvent(new Event("unicampus:grades-updated"));
       } catch {}
 
-      if (supabaseSyncBridge.isLive()) {
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
         void supabaseSyncBridge.upsertStudentGradesBatch(syncRows);
       }
     },
@@ -571,6 +633,8 @@ export default function TeacherGradesPage() {
       activeGradingScale,
       faculty.departmentId,
       faculty.name,
+      isDemoMode,
+      selectedSection,
       selectedSemester,
     ]
   );
@@ -757,6 +821,9 @@ export default function TeacherGradesPage() {
         onSelectCourse={setSelectedCourseState}
         selectedSemester={selectedSemester}
         onSelectSemester={setSelectedSemesterState}
+        selectedSection={selectedSection}
+        onSelectSection={setSelectedSectionState}
+        sectionOptions={dynamicSectionOptions}
         enrolledCount={rows.length}
         courseOptions={dynamicCourseOptions}
         semesterOptions={dynamicSemesterOptions}

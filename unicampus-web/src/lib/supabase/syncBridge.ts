@@ -1,3 +1,4 @@
+import QRCode from "qrcode";
 import {
   createEphemeralAuthClient,
   getSupabaseClient,
@@ -20,6 +21,7 @@ import type {
   PaymentMethod,
   PaymentTransaction,
   Profile,
+  SectionSwapRequest,
   Semester,
   Subject,
   TeacherWage,
@@ -102,6 +104,9 @@ export const DIAGNOSTIC_SCHEMA_TABLES = [
   "attendance_records",
   "direct_messages",
   "student_invoices",
+  "student_inquiries",
+  "section_swap_requests",
+  "student_affiliations",
 ] as const;
 
 export const STORAGE_BUCKET_INVENTORY: SyncDatabaseDiagnostics["buckets"] = [
@@ -343,6 +348,114 @@ export interface SyncAttendanceRecordUpsert {
   checkInMethod: SyncCheckInMethod;
   checkInTime: string;
   recordedBy?: string | null;
+}
+
+export interface SyncStudentInquiry {
+  id: string;
+  studentProfileId: string;
+  studentId: string | null;
+  studentName: string;
+  teacherProfileId: string | null;
+  teacherName: string | null;
+  courseCode: string;
+  subject: string;
+  message: string;
+  attachmentName: string | null;
+  attachmentUrl: string | null;
+  inquiryType: "general" | "medical" | "advising";
+  status: "open" | "replied" | "approved" | "closed";
+  replyText: string | null;
+  repliedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncStudentAffiliation {
+  id: string;
+  studentProfileId: string;
+  organizationName: string;
+  roleTitle: string;
+  category: "club" | "society" | "lab" | "sports" | "volunteer";
+  startDate: string | null;
+  status: "active" | "alumni";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncDirectMessage {
+  id: string;
+  threadId: string;
+  senderId: string | null;
+  senderName: string;
+  recipientId: string | null;
+  recipientName: string;
+  body: string;
+  attachmentUrl: string | null;
+  isRead: boolean;
+  reactions: Record<string, string[]>;
+  isPinned: boolean;
+  createdAt: string;
+}
+
+export interface SyncMfaStatus {
+  enabled: boolean;
+  verifiedFactorId: string | null;
+  friendlyName: string | null;
+  aal: "aal1" | "aal2" | null;
+  nextAal: "aal1" | "aal2" | null;
+}
+
+export interface SyncMfaEnrollment {
+  factorId: string;
+  qrCodeDataUrl: string;
+  secret: string;
+  uri: string;
+}
+
+function normalizeSectionToken(raw: string): string {
+  const cleaned = raw.trim().toLowerCase().replace(/\s*\([^)]*\)\s*/g, " ").trim();
+  const slugMatch =
+    cleaned.match(/-sec-([a-z0-9-]+)$/i) ||
+    cleaned.match(/^sec(?:tion)?[\s_-]+([a-z0-9\s_-]+)$/i) ||
+    cleaned.match(/^sec([a-z0-9]+)$/i);
+  const rawToken = (slugMatch ? slugMatch[1] : cleaned).trim();
+  const token = rawToken.replace(/[\s_-]+/g, "-").replace(/^-+|-+$/g, "");
+  const numToLetter: Record<string, string> = {
+    "1": "a",
+    "2": "b",
+    "3": "c",
+    "4": "d",
+    "5": "e",
+    "6": "f",
+  };
+  return numToLetter[token] ?? token;
+}
+
+export function matchesSectionName(
+  candidateSection?: string | null,
+  targetSection?: string | null
+): boolean {
+  const cleanTarget = targetSection?.trim().toLowerCase();
+  if (!cleanTarget || cleanTarget === "all" || cleanTarget === "all sections") {
+    return true;
+  }
+  if (!candidateSection || !candidateSection.trim()) return false;
+  return normalizeSectionToken(candidateSection) === normalizeSectionToken(targetSection!);
+}
+
+export function normalizeReactionsMap(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [emoji, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!emoji || !Array.isArray(val)) continue;
+    const unique = Array.from(
+      new Set(val.map((v) => (typeof v === "string" ? v.trim() : "")).filter(Boolean))
+    );
+    if (unique.length > 0) {
+      out[emoji] = unique;
+    }
+  }
+  return out;
 }
 
 export function getTodayAttendanceDateKey(date: Date = new Date()): string {
@@ -1415,7 +1528,14 @@ export const supabaseSyncBridge = {
               }
               const { data, error } = await query;
               if (error) throw error;
-              return (data as Subject[]) || [];
+              return ((data as Record<string, unknown>[]) || []).map((row) => ({
+                ...(row as unknown as Subject),
+                prerequisites: Array.isArray(row.prerequisites)
+                  ? row.prerequisites
+                      .map((p) => String(p).trim().toUpperCase())
+                      .filter(Boolean)
+                  : [],
+              }));
             }),
           fallback
         ),
@@ -1920,6 +2040,11 @@ export const supabaseSyncBridge = {
             ...corePayload,
             credit_mode: data.credit_mode || "closed",
             is_optional_subject: Boolean(data.is_optional_subject ?? false),
+            prerequisites: Array.isArray(data.prerequisites)
+              ? data.prerequisites
+                  .map((p) => String(p).trim().toUpperCase())
+                  .filter(Boolean)
+              : [],
           };
 
           let { data: inserted, error } = await client
@@ -1962,6 +2087,13 @@ export const supabaseSyncBridge = {
             ...(updates.credit_mode !== undefined ? { credit_mode: updates.credit_mode } : {}),
             ...(updates.is_optional_subject !== undefined
               ? { is_optional_subject: updates.is_optional_subject }
+              : {}),
+            ...(updates.prerequisites !== undefined
+              ? {
+                  prerequisites: updates.prerequisites
+                    .map((p) => String(p).trim().toUpperCase())
+                    .filter(Boolean),
+                }
               : {}),
             ...(updates.assigned_teacher_id !== undefined
               ? {
@@ -2116,6 +2248,14 @@ export const supabaseSyncBridge = {
         if (updates.assigned_courses !== undefined) {
           row.assigned_courses = updates.assigned_courses;
         }
+        if (updates.base_salary !== undefined) {
+          row.base_salary =
+            typeof updates.base_salary === "number" &&
+            Number.isFinite(updates.base_salary) &&
+            updates.base_salary >= 0
+              ? Math.round(updates.base_salary * 100) / 100
+              : null;
+        }
 
         let resolvedDeptId: string | null | undefined = undefined;
         if (updates.department_id !== undefined) {
@@ -2240,7 +2380,12 @@ export const supabaseSyncBridge = {
 
   async updateSelfProfile(
     id: string,
-    updates: { full_name?: string; phone?: string; emergency_phone?: string }
+    updates: {
+      full_name?: string;
+      phone?: string;
+      emergency_phone?: string;
+      notification_preferences?: Record<string, unknown>;
+    }
   ): Promise<boolean> {
     const client = getSupabaseClient();
     if (!client || !isUuid(id)) return false;
@@ -2254,6 +2399,9 @@ export const supabaseSyncBridge = {
             ...(updates.phone !== undefined ? { phone: updates.phone } : {}),
             ...(updates.emergency_phone !== undefined
               ? { emergency_phone: updates.emergency_phone }
+              : {}),
+            ...(updates.notification_preferences !== undefined
+              ? { notification_preferences: updates.notification_preferences }
               : {}),
           })
           .eq("id", id);
@@ -2444,7 +2592,7 @@ export const supabaseSyncBridge = {
         }
       }
 
-      const insertRow = {
+      const ephemeralInsertRow = {
         id: userId,
         full_name: payload.full_name,
         email: normalizedEmail,
@@ -2462,17 +2610,27 @@ export const supabaseSyncBridge = {
         account_status: "active",
       };
 
-      // Try writing via verified Admin session first; fall back to newly created user's session if present
+      const adminInsertRow = {
+        ...ephemeralInsertRow,
+        ...(payload.role === "teacher" &&
+        typeof payload.base_salary === "number" &&
+        Number.isFinite(payload.base_salary) &&
+        payload.base_salary >= 0
+          ? { base_salary: Math.round(payload.base_salary * 100) / 100 }
+          : {}),
+      };
+
+      // Try writing via verified Admin session first; fall back to newly created user's session if present (without privileged base_salary)
       let { data: inserted, error: insertErr } = await adminClient
         .from("profiles")
-        .upsert(insertRow, { onConflict: "id" })
+        .upsert(adminInsertRow, { onConflict: "id" })
         .select("*, departments:department_id(name, code), semesters:semester_id(name)")
         .maybeSingle();
 
       if (insertErr && signUpData.session) {
         const fallbackUpsert = await ephemeralAuth
           .from("profiles")
-          .upsert(insertRow, { onConflict: "id" })
+          .upsert(ephemeralInsertRow, { onConflict: "id" })
           .select("*")
           .maybeSingle();
         inserted = fallbackUpsert.data;
@@ -2676,6 +2834,7 @@ export const supabaseSyncBridge = {
             teacher_id: isUuid(row.teacher_id) ? row.teacher_id : null,
             department_name: row.department_name,
             semester_name: row.semester_name,
+            meeting_url: row.meeting_url?.trim() || null,
           });
 
           let { data, error } = await client
@@ -2725,6 +2884,9 @@ export const supabaseSyncBridge = {
               : {}),
             ...(updates.department_name !== undefined ? { department_name: updates.department_name } : {}),
             ...(updates.semester_name !== undefined ? { semester_name: updates.semester_name } : {}),
+            ...(updates.meeting_url !== undefined
+              ? { meeting_url: updates.meeting_url?.trim() || null }
+              : {}),
           })
           .eq("id", id);
         if (error) throw error;
@@ -2770,6 +2932,7 @@ export const supabaseSyncBridge = {
             teacher_id: isUuid(row.teacher_id) ? row.teacher_id : null,
             department_name: row.department_name,
             semester_name: row.semester_name,
+            meeting_url: row.meeting_url?.trim() || null,
           }));
 
         let { error } = await client
@@ -3992,6 +4155,7 @@ export const supabaseSyncBridge = {
   async fetchStudentGrades(options?: {
     courseCode?: string;
     studentId?: string;
+    studentProfileId?: string;
     examTermId?: string | null;
   }): Promise<SyncStudentGradeRow[]> {
     const client = getSupabaseClient();
@@ -3999,7 +4163,7 @@ export const supabaseSyncBridge = {
 
     const termKey =
       options?.examTermId === null ? "none" : options?.examTermId || "all";
-    const cacheKey = `grades:${options?.courseCode || "all"}:${options?.studentId || "all"}:${termKey}`;
+    const cacheKey = `grades:${options?.courseCode || "all"}:${options?.studentId || "all"}:${options?.studentProfileId || "all"}:${termKey}`;
     return queryWithSwr(
       cacheKey,
       () =>
@@ -4012,7 +4176,16 @@ export const supabaseSyncBridge = {
             if (options?.courseCode) {
               query = query.eq("course_code", options.courseCode);
             }
-            if (options?.studentId) {
+            const hasValidProfileUuid =
+              Boolean(options?.studentProfileId) && isUuid(options?.studentProfileId);
+            if (hasValidProfileUuid && options?.studentId) {
+              const safeSid = options.studentId.replace(/"/g, '\\"');
+              query = query.or(
+                `student_profile_id.eq.${options.studentProfileId},student_id.eq."${safeSid}"`
+              );
+            } else if (hasValidProfileUuid && options?.studentProfileId) {
+              query = query.eq("student_profile_id", options.studentProfileId);
+            } else if (options?.studentId) {
               query = query.eq("student_id", options.studentId);
             }
             if (options?.examTermId === null) {
@@ -4374,20 +4547,7 @@ export const supabaseSyncBridge = {
     );
   },
 
-  async fetchDirectMessages(userId: string): Promise<
-    Array<{
-      id: string;
-      threadId: string;
-      senderId: string | null;
-      senderName: string;
-      recipientId: string | null;
-      recipientName: string;
-      body: string;
-      attachmentUrl: string | null;
-      isRead: boolean;
-      createdAt: string;
-    }>
-  > {
+  async fetchDirectMessages(userId: string): Promise<SyncDirectMessage[]> {
     const client = getSupabaseClient();
     if (!client || !isUuid(userId)) return [];
 
@@ -4411,6 +4571,8 @@ export const supabaseSyncBridge = {
           body: String(row.body || ""),
           attachmentUrl: row.attachment_url ? String(row.attachment_url) : null,
           isRead: Boolean(row.is_read ?? false),
+          reactions: normalizeReactionsMap(row.reactions),
+          isPinned: Boolean(row.is_pinned ?? false),
           createdAt: String(row.created_at || new Date().toISOString()),
         }));
       },
@@ -4445,6 +4607,751 @@ export const supabaseSyncBridge = {
           body: payload.body,
           attachment_url: payload.attachmentUrl || null,
         });
+        return !error;
+      },
+      () => false
+    );
+  },
+
+  async markDirectMessagesRead(threadId: string, recipientId: string): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !threadId || !isUuid(recipientId)) return false;
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { error } = await client
+          .from("direct_messages")
+          .update({ is_read: true })
+          .eq("thread_id", threadId)
+          .eq("recipient_id", recipientId)
+          .eq("is_read", false);
+        return !error;
+      },
+      () => false
+    );
+  },
+
+  async updateDirectMessageReactions(
+    messageId: string,
+    reactions: Record<string, string[]>
+  ): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(messageId)) return false;
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { error } = await client
+          .from("direct_messages")
+          .update({ reactions: normalizeReactionsMap(reactions) })
+          .eq("id", messageId);
+        return !error;
+      },
+      () => false
+    );
+  },
+
+  async toggleDirectMessagePin(
+    threadId: string,
+    messageId: string,
+    nextPinned: boolean
+  ): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !threadId || !isUuid(messageId)) return false;
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        if (nextPinned) {
+          const { error: clearErr } = await client
+            .from("direct_messages")
+            .update({ is_pinned: false })
+            .eq("thread_id", threadId)
+            .eq("is_pinned", true)
+            .neq("id", messageId);
+          if (clearErr) return false;
+        }
+        const { error } = await client
+          .from("direct_messages")
+          .update({ is_pinned: nextPinned })
+          .eq("id", messageId);
+        return !error;
+      },
+      () => false
+    );
+  },
+
+  // ============================================================================
+  // TOTP MFA (supabase.auth.mfa)
+  // ============================================================================
+
+  async getMfaStatus(): Promise<SyncMfaStatus> {
+    const client = getSupabaseClient();
+    if (!client) {
+      return {
+        enabled: false,
+        verifiedFactorId: null,
+        friendlyName: null,
+        aal: null,
+        nextAal: null,
+      };
+    }
+    try {
+      const [factorsRes, aalRes] = await Promise.all([
+        client.auth.mfa.listFactors(),
+        client.auth.mfa.getAuthenticatorAssuranceLevel(),
+      ]);
+      const verifiedTotp =
+        factorsRes.data?.totp?.find((f) => f.status === "verified") ?? null;
+      return {
+        enabled: Boolean(verifiedTotp),
+        verifiedFactorId: verifiedTotp?.id ?? null,
+        friendlyName: verifiedTotp?.friendly_name ?? null,
+        aal: (aalRes.data?.currentLevel as "aal1" | "aal2" | null) ?? null,
+        nextAal: (aalRes.data?.nextLevel as "aal1" | "aal2" | null) ?? null,
+      };
+    } catch {
+      return {
+        enabled: false,
+        verifiedFactorId: null,
+        friendlyName: null,
+        aal: null,
+        nextAal: null,
+      };
+    }
+  },
+
+  async enrollTotpFactor(
+    friendlyName: string = "UniCampus Authenticator"
+  ): Promise<{ ok: boolean; enrollment?: SyncMfaEnrollment; error?: string }> {
+    const client = getSupabaseClient();
+    if (!client) {
+      return { ok: false, error: "Supabase is not configured." };
+    }
+    try {
+      const { data: existingFactors } = await client.auth.mfa.listFactors();
+      const unverified = (existingFactors?.all ?? []).filter(
+        (f) => f.factor_type === "totp" && f.status !== "verified"
+      );
+      for (const stale of unverified) {
+        await client.auth.mfa.unenroll({ factorId: stale.id });
+      }
+
+      const { data, error } = await client.auth.mfa.enroll({
+        factorType: "totp",
+        friendlyName,
+      });
+      if (error || !data) {
+        return {
+          ok: false,
+          error: error?.message || "Could not initialize TOTP authenticator enrollment.",
+        };
+      }
+
+      const uri = data.totp.uri;
+      const qrCodeDataUrl = await QRCode.toDataURL(uri, {
+        width: 220,
+        margin: 1,
+        color: { dark: "#111118", light: "#FFFFFF" },
+      });
+
+      return {
+        ok: true,
+        enrollment: {
+          factorId: data.id,
+          qrCodeDataUrl,
+          secret: data.totp.secret,
+          uri,
+        },
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to enroll TOTP factor.",
+      };
+    }
+  },
+
+  async verifyTotpFactor(
+    factorId: string,
+    code: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: "Supabase is not configured." };
+    const cleanCode = code.replace(/\s+/g, "").trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return { ok: false, error: "Please enter a valid 6-digit authenticator code." };
+    }
+    try {
+      const { error } = await client.auth.mfa.challengeAndVerify({
+        factorId,
+        code: cleanCode,
+      });
+      if (error) {
+        return { ok: false, error: error.message || "Invalid verification code." };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Verification failed.",
+      };
+    }
+  },
+
+  async unenrollTotpFactor(
+    factorId: string,
+    verificationCode?: string
+  ): Promise<{ ok: boolean; requiresCode?: boolean; error?: string }> {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: "Supabase is not configured." };
+    try {
+      const { data: aalData } = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aalData?.currentLevel !== "aal2") {
+        const cleanCode = (verificationCode || "").replace(/\s+/g, "").trim();
+        if (!/^\d{6}$/.test(cleanCode)) {
+          return {
+            ok: false,
+            requiresCode: true,
+            error: "Enter a 6-digit authenticator code to verify before disabling 2FA.",
+          };
+        }
+        const { error: verifyErr } = await client.auth.mfa.challengeAndVerify({
+          factorId,
+          code: cleanCode,
+        });
+        if (verifyErr) {
+          return {
+            ok: false,
+            requiresCode: true,
+            error: verifyErr.message || "Invalid verification code.",
+          };
+        }
+      }
+
+      const { error } = await client.auth.mfa.unenroll({ factorId });
+      if (error) {
+        return { ok: false, error: error.message || "Could not disable 2FA." };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not disable 2FA.",
+      };
+    }
+  },
+
+  // ============================================================================
+  // SECTION SWAP REQUESTS (public.section_swap_requests)
+  // ============================================================================
+
+  async fetchSectionSwapRequests(filters?: {
+    studentProfileId?: string;
+    departmentId?: string;
+  }): Promise<SectionSwapRequest[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        let query = client
+          .from("section_swap_requests")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(150);
+        if (filters?.studentProfileId && isUuid(filters.studentProfileId)) {
+          query = query.eq("student_profile_id", filters.studentProfileId);
+        }
+        if (filters?.departmentId && isUuid(filters.departmentId)) {
+          query = query.eq("department_id", filters.departmentId);
+        }
+        const { data, error } = await query;
+        if (error || !data) return [];
+        return (data as Record<string, unknown>[]).map((row) => ({
+          id: String(row.id),
+          student_profile_id: String(row.student_profile_id),
+          student_id: row.student_id ? String(row.student_id) : null,
+          student_name: String(row.student_name || "Student"),
+          department_id: row.department_id ? String(row.department_id) : null,
+          course_code: String(row.course_code || ""),
+          current_section: String(row.current_section || "Section A"),
+          requested_slot: String(row.requested_slot || ""),
+          reason: String(row.reason || ""),
+          status: (row.status as SectionSwapRequest["status"]) || "pending",
+          reviewed_by: row.reviewed_by ? String(row.reviewed_by) : null,
+          reviewer_note: row.reviewer_note ? String(row.reviewer_note) : null,
+          reviewed_at: row.reviewed_at ? String(row.reviewed_at) : null,
+          created_at: String(row.created_at || new Date().toISOString()),
+          updated_at: String(row.updated_at || row.created_at || new Date().toISOString()),
+        }));
+      },
+      () => []
+    );
+  },
+
+  async createSectionSwapRequest(payload: {
+    studentProfileId: string;
+    studentId?: string | null;
+    studentName: string;
+    departmentId?: string | null;
+    courseCode: string;
+    currentSection: string;
+    requestedSlot: string;
+    reason: string;
+  }): Promise<SectionSwapRequest | null> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(payload.studentProfileId)) return null;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { data, error } = await client
+          .from("section_swap_requests")
+          .insert({
+            student_profile_id: payload.studentProfileId,
+            student_id: payload.studentId || null,
+            student_name: payload.studentName,
+            department_id: isUuid(payload.departmentId) ? payload.departmentId : null,
+            course_code: payload.courseCode.trim().toUpperCase(),
+            current_section: payload.currentSection.trim() || "Section A",
+            requested_slot: payload.requestedSlot.trim(),
+            reason: payload.reason.trim(),
+            status: "pending",
+            reviewed_by: null,
+            reviewer_note: null,
+            reviewed_at: null,
+          })
+          .select("*")
+          .single();
+        if (error || !data) return null;
+        const row = data as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          student_profile_id: String(row.student_profile_id),
+          student_id: row.student_id ? String(row.student_id) : null,
+          student_name: String(row.student_name || payload.studentName),
+          department_id: row.department_id ? String(row.department_id) : null,
+          course_code: String(row.course_code || payload.courseCode),
+          current_section: String(row.current_section || payload.currentSection),
+          requested_slot: String(row.requested_slot || payload.requestedSlot),
+          reason: String(row.reason || payload.reason),
+          status: (row.status as SectionSwapRequest["status"]) || "pending",
+          reviewed_by: row.reviewed_by ? String(row.reviewed_by) : null,
+          reviewer_note: row.reviewer_note ? String(row.reviewer_note) : null,
+          reviewed_at: row.reviewed_at ? String(row.reviewed_at) : null,
+          created_at: String(row.created_at || new Date().toISOString()),
+          updated_at: String(row.updated_at || new Date().toISOString()),
+        };
+      },
+      () => null
+    );
+  },
+
+  async updateSectionSwapRequestStatus(
+    id: string,
+    payload: {
+      status: "approved" | "rejected";
+      reviewedBy: string;
+      reviewerNote?: string | null;
+    }
+  ): Promise<SectionSwapRequest | null> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(id)) return null;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { data, error } = await client
+          .from("section_swap_requests")
+          .update({
+            status: payload.status,
+            reviewed_by: isUuid(payload.reviewedBy) ? payload.reviewedBy : null,
+            reviewer_note: payload.reviewerNote?.trim() || null,
+            reviewed_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", id)
+          .select("*")
+          .single();
+        if (error || !data) return null;
+        const row = data as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          student_profile_id: String(row.student_profile_id),
+          student_id: row.student_id ? String(row.student_id) : null,
+          student_name: String(row.student_name || "Student"),
+          department_id: row.department_id ? String(row.department_id) : null,
+          course_code: String(row.course_code || ""),
+          current_section: String(row.current_section || "Section A"),
+          requested_slot: String(row.requested_slot || ""),
+          reason: String(row.reason || ""),
+          status: (row.status as SectionSwapRequest["status"]) || payload.status,
+          reviewed_by: row.reviewed_by ? String(row.reviewed_by) : null,
+          reviewer_note: row.reviewer_note ? String(row.reviewer_note) : null,
+          reviewed_at: row.reviewed_at ? String(row.reviewed_at) : null,
+          created_at: String(row.created_at || new Date().toISOString()),
+          updated_at: String(row.updated_at || new Date().toISOString()),
+        };
+      },
+      () => null
+    );
+  },
+
+  async deleteSectionSwapRequest(id: string): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(id)) return false;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { error } = await client
+          .from("section_swap_requests")
+          .delete()
+          .eq("id", id);
+        return !error;
+      },
+      () => false
+    );
+  },
+
+  // ============================================================================
+  // STUDENT INQUIRIES (public.student_inquiries)
+  // ============================================================================
+
+  async fetchStudentInquiries(filters?: {
+    studentProfileId?: string;
+    teacherProfileId?: string;
+  }): Promise<SyncStudentInquiry[]> {
+    const client = getSupabaseClient();
+    if (!client) return [];
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        let query = client
+          .from("student_inquiries")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(150);
+        if (filters?.studentProfileId && isUuid(filters.studentProfileId)) {
+          query = query.eq("student_profile_id", filters.studentProfileId);
+        }
+        if (filters?.teacherProfileId && isUuid(filters.teacherProfileId)) {
+          query = query.or(
+            `teacher_profile_id.eq.${filters.teacherProfileId},teacher_profile_id.is.null`
+          );
+        }
+        const { data, error } = await query;
+        if (error || !data) return [];
+        return (data as Record<string, unknown>[]).map((row) => ({
+          id: String(row.id),
+          studentProfileId: String(row.student_profile_id),
+          studentId: row.student_id ? String(row.student_id) : null,
+          studentName: String(row.student_name || "Student"),
+          teacherProfileId: row.teacher_profile_id ? String(row.teacher_profile_id) : null,
+          teacherName: row.teacher_name ? String(row.teacher_name) : null,
+          courseCode: String(row.course_code || ""),
+          subject: String(row.subject || "Course Inquiry"),
+          message: String(row.message || ""),
+          attachmentName: row.attachment_name ? String(row.attachment_name) : null,
+          attachmentUrl: row.attachment_url ? String(row.attachment_url) : null,
+          inquiryType: (row.inquiry_type as SyncStudentInquiry["inquiryType"]) || "general",
+          status: (row.status as SyncStudentInquiry["status"]) || "open",
+          replyText: row.reply_text ? String(row.reply_text) : null,
+          repliedAt: row.replied_at ? String(row.replied_at) : null,
+          createdAt: String(row.created_at || new Date().toISOString()),
+          updatedAt: String(row.updated_at || row.created_at || new Date().toISOString()),
+        }));
+      },
+      () => []
+    );
+  },
+
+  async createStudentInquiry(payload: {
+    studentProfileId: string;
+    studentId?: string | null;
+    studentName: string;
+    teacherProfileId?: string | null;
+    teacherName?: string | null;
+    courseCode: string;
+    subject?: string;
+    message: string;
+    attachmentName?: string | null;
+    attachmentUrl?: string | null;
+    inquiryType?: "general" | "medical" | "advising";
+  }): Promise<SyncStudentInquiry | null> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(payload.studentProfileId)) return null;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { data, error } = await client
+          .from("student_inquiries")
+          .insert({
+            student_profile_id: payload.studentProfileId,
+            student_id: payload.studentId || null,
+            student_name: payload.studentName,
+            teacher_profile_id: isUuid(payload.teacherProfileId)
+              ? payload.teacherProfileId
+              : null,
+            teacher_name: payload.teacherName || null,
+            course_code: payload.courseCode.trim().toUpperCase(),
+            subject: payload.subject?.trim() || "Course Inquiry",
+            message: payload.message.trim(),
+            attachment_name: payload.attachmentName?.trim() || null,
+            attachment_url: payload.attachmentUrl?.trim() || null,
+            inquiry_type: payload.inquiryType || "general",
+            status: "open",
+            reply_text: null,
+            replied_at: null,
+          })
+          .select("*")
+          .single();
+        if (error || !data) return null;
+        const row = data as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          studentProfileId: String(row.student_profile_id),
+          studentId: row.student_id ? String(row.student_id) : null,
+          studentName: String(row.student_name || payload.studentName),
+          teacherProfileId: row.teacher_profile_id ? String(row.teacher_profile_id) : null,
+          teacherName: row.teacher_name ? String(row.teacher_name) : null,
+          courseCode: String(row.course_code || payload.courseCode),
+          subject: String(row.subject || "Course Inquiry"),
+          message: String(row.message || payload.message),
+          attachmentName: row.attachment_name ? String(row.attachment_name) : null,
+          attachmentUrl: row.attachment_url ? String(row.attachment_url) : null,
+          inquiryType: (row.inquiry_type as SyncStudentInquiry["inquiryType"]) || "general",
+          status: (row.status as SyncStudentInquiry["status"]) || "open",
+          replyText: row.reply_text ? String(row.reply_text) : null,
+          repliedAt: row.replied_at ? String(row.replied_at) : null,
+          createdAt: String(row.created_at || new Date().toISOString()),
+          updatedAt: String(row.updated_at || new Date().toISOString()),
+        };
+      },
+      () => null
+    );
+  },
+
+  async replyToStudentInquiry(
+    inquiryId: string,
+    replyText: string
+  ): Promise<SyncStudentInquiry | null> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(inquiryId) || !replyText.trim()) return null;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const now = new Date().toISOString();
+        const { data, error } = await client
+          .from("student_inquiries")
+          .update({
+            reply_text: replyText.trim(),
+            replied_at: now,
+            status: "replied",
+            updated_at: now,
+          })
+          .eq("id", inquiryId)
+          .select("*")
+          .single();
+        if (error || !data) return null;
+        const row = data as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          studentProfileId: String(row.student_profile_id),
+          studentId: row.student_id ? String(row.student_id) : null,
+          studentName: String(row.student_name || "Student"),
+          teacherProfileId: row.teacher_profile_id ? String(row.teacher_profile_id) : null,
+          teacherName: row.teacher_name ? String(row.teacher_name) : null,
+          courseCode: String(row.course_code || ""),
+          subject: String(row.subject || "Course Inquiry"),
+          message: String(row.message || ""),
+          attachmentName: row.attachment_name ? String(row.attachment_name) : null,
+          attachmentUrl: row.attachment_url ? String(row.attachment_url) : null,
+          inquiryType: (row.inquiry_type as SyncStudentInquiry["inquiryType"]) || "general",
+          status: (row.status as SyncStudentInquiry["status"]) || "replied",
+          replyText: row.reply_text ? String(row.reply_text) : null,
+          repliedAt: row.replied_at ? String(row.replied_at) : null,
+          createdAt: String(row.created_at || now),
+          updatedAt: String(row.updated_at || now),
+        };
+      },
+      () => null
+    );
+  },
+
+  async approveMedicalInquiry(inquiryId: string): Promise<SyncStudentInquiry | null> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(inquiryId)) return null;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const now = new Date().toISOString();
+        const { data, error } = await client
+          .from("student_inquiries")
+          .update({
+            status: "approved",
+            updated_at: now,
+          })
+          .eq("id", inquiryId)
+          .select("*")
+          .single();
+        if (error || !data) return null;
+        const row = data as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          studentProfileId: String(row.student_profile_id),
+          studentId: row.student_id ? String(row.student_id) : null,
+          studentName: String(row.student_name || "Student"),
+          teacherProfileId: row.teacher_profile_id ? String(row.teacher_profile_id) : null,
+          teacherName: row.teacher_name ? String(row.teacher_name) : null,
+          courseCode: String(row.course_code || ""),
+          subject: String(row.subject || "Course Inquiry"),
+          message: String(row.message || ""),
+          attachmentName: row.attachment_name ? String(row.attachment_name) : null,
+          attachmentUrl: row.attachment_url ? String(row.attachment_url) : null,
+          inquiryType: (row.inquiry_type as SyncStudentInquiry["inquiryType"]) || "medical",
+          status: (row.status as SyncStudentInquiry["status"]) || "approved",
+          replyText: row.reply_text ? String(row.reply_text) : null,
+          repliedAt: row.replied_at ? String(row.replied_at) : null,
+          createdAt: String(row.created_at || now),
+          updatedAt: String(row.updated_at || now),
+        };
+      },
+      () => null
+    );
+  },
+
+  async closeStudentInquiry(inquiryId: string): Promise<SyncStudentInquiry | null> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(inquiryId)) return null;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const now = new Date().toISOString();
+        const { data, error } = await client
+          .from("student_inquiries")
+          .update({
+            status: "closed",
+            updated_at: now,
+          })
+          .eq("id", inquiryId)
+          .select("*")
+          .single();
+        if (error || !data) return null;
+        const row = data as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          studentProfileId: String(row.student_profile_id),
+          studentId: row.student_id ? String(row.student_id) : null,
+          studentName: String(row.student_name || "Student"),
+          teacherProfileId: row.teacher_profile_id ? String(row.teacher_profile_id) : null,
+          teacherName: row.teacher_name ? String(row.teacher_name) : null,
+          courseCode: String(row.course_code || ""),
+          subject: String(row.subject || "Course Inquiry"),
+          message: String(row.message || ""),
+          attachmentName: row.attachment_name ? String(row.attachment_name) : null,
+          attachmentUrl: row.attachment_url ? String(row.attachment_url) : null,
+          inquiryType: (row.inquiry_type as SyncStudentInquiry["inquiryType"]) || "general",
+          status: (row.status as SyncStudentInquiry["status"]) || "closed",
+          replyText: row.reply_text ? String(row.reply_text) : null,
+          repliedAt: row.replied_at ? String(row.replied_at) : null,
+          createdAt: String(row.created_at || now),
+          updatedAt: String(row.updated_at || now),
+        };
+      },
+      () => null
+    );
+  },
+
+  // ============================================================================
+  // STUDENT AFFILIATIONS (public.student_affiliations)
+  // ============================================================================
+
+  async fetchStudentAffiliations(
+    studentProfileId: string
+  ): Promise<SyncStudentAffiliation[]> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(studentProfileId)) return [];
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { data, error } = await client
+          .from("student_affiliations")
+          .select("*")
+          .eq("student_profile_id", studentProfileId)
+          .order("created_at", { ascending: false });
+        if (error || !data) return [];
+        return (data as Record<string, unknown>[]).map((row) => ({
+          id: String(row.id),
+          studentProfileId: String(row.student_profile_id),
+          organizationName: String(row.organization_name || ""),
+          roleTitle: String(row.role_title || ""),
+          category: (row.category as SyncStudentAffiliation["category"]) || "club",
+          startDate: row.start_date ? String(row.start_date) : null,
+          status: (row.status as SyncStudentAffiliation["status"]) || "active",
+          createdAt: String(row.created_at || new Date().toISOString()),
+          updatedAt: String(row.updated_at || row.created_at || new Date().toISOString()),
+        }));
+      },
+      () => []
+    );
+  },
+
+  async upsertStudentAffiliation(payload: {
+    id?: string;
+    studentProfileId: string;
+    organizationName: string;
+    roleTitle: string;
+    category: "club" | "society" | "lab" | "sports" | "volunteer";
+    startDate?: string | null;
+    status?: "active" | "alumni";
+  }): Promise<SyncStudentAffiliation | null> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(payload.studentProfileId)) return null;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const now = new Date().toISOString();
+        const rowPayload = {
+          ...(isUuid(payload.id) ? { id: payload.id } : {}),
+          student_profile_id: payload.studentProfileId,
+          organization_name: payload.organizationName.trim(),
+          role_title: payload.roleTitle.trim(),
+          category: payload.category,
+          start_date: payload.startDate?.trim() || null,
+          status: payload.status || "active",
+          updated_at: now,
+        };
+        const { data, error } = await client
+          .from("student_affiliations")
+          .upsert(rowPayload, { onConflict: "id" })
+          .select("*")
+          .single();
+        if (error || !data) return null;
+        const row = data as Record<string, unknown>;
+        return {
+          id: String(row.id),
+          studentProfileId: String(row.student_profile_id),
+          organizationName: String(row.organization_name || payload.organizationName),
+          roleTitle: String(row.role_title || payload.roleTitle),
+          category: (row.category as SyncStudentAffiliation["category"]) || payload.category,
+          startDate: row.start_date ? String(row.start_date) : null,
+          status: (row.status as SyncStudentAffiliation["status"]) || "active",
+          createdAt: String(row.created_at || now),
+          updatedAt: String(row.updated_at || now),
+        };
+      },
+      () => null
+    );
+  },
+
+  async deleteStudentAffiliation(
+    id: string,
+    studentProfileId?: string
+  ): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(id)) return false;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        let query = client.from("student_affiliations").delete().eq("id", id);
+        if (studentProfileId && isUuid(studentProfileId)) {
+          query = query.eq("student_profile_id", studentProfileId);
+        }
+        const { error } = await query;
         return !error;
       },
       () => false

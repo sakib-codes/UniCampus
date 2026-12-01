@@ -42,6 +42,13 @@ const MessagingDrawer = dynamic(
     ),
   { ssr: false }
 );
+const GlobalCallOverlay = dynamic(
+  () =>
+    import("@/components/messages/GlobalCallOverlay").then(
+      (mod) => mod.GlobalCallOverlay
+    ),
+  { ssr: false }
+);
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -349,6 +356,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           }}
         />
       ) : null}
+      <GlobalCallOverlay />
     </>
   );
 }

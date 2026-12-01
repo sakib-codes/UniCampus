@@ -1,17 +1,24 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
 import '../../core/models/user_role.dart';
+import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
 import '../../features/auth/controllers/auth_controller.dart';
-import '../common/uc_card.dart';
+import '../../features/auth/login_screen.dart';
+import '../common/uc_avatar.dart';
+import 'adaptive_portal_shell.dart';
 
-/// Draggable 2-column Bento modal bottom sheet for overflow navigation tools,
-/// role environment switcher, and instant theme toggle.
+/// Dedicated full-screen grouped-list Menu / Hub screen (Facebook / iOS Settings
+/// pattern) embedded as the 5th tab of [AdaptivePortalShell], replacing the
+/// cramped Bento bottom sheet.
 class MoreSheet extends StatefulWidget {
   final ValueChanged<String>? onNavigate;
+  final bool embedded;
 
   const MoreSheet({
     super.key,
     this.onNavigate,
+    this.embedded = false,
   });
 
   @override
@@ -19,155 +26,47 @@ class MoreSheet extends StatefulWidget {
 }
 
 class _MoreSheetState extends State<MoreSheet> {
+  void _handleItemTap(String route) {
+    AppHaptics.light();
+    if (!widget.embedded && Navigator.canPop(context)) {
+      Navigator.pop(context);
+    }
+    widget.onNavigate?.call(route);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final role = AuthController.instance.currentRole;
+    final user = AuthController.instance.user;
     final currentThemeMode = AppTheme.currentThemeMode;
+    final isLive = SupabaseService.instance.isLiveMode;
 
-    final List<_MoreItem> items;
+    return ValueListenableBuilder<Map<String, int>>(
+      valueListenable: AdaptivePortalShell.notificationBadges,
+      builder: (context, badges, _) {
+        final msgCount = badges['messages'] ?? 0;
+        final pendingUsers = badges['pending_users'] ?? 0;
+        final msgBadge = msgCount > 0 ? '$msgCount' : null;
+        final pendingBadge = pendingUsers > 0 ? '$pendingUsers' : null;
 
-    if (role == UserRole.student) {
-      items = [
-        const _MoreItem(
-          icon: Icons.chat_bubble_outline,
-          title: 'Campus Chat',
-          subtitle: 'Peer & study groups',
-          route: '/messages',
-          badge: 'Messages: 3',
-        ),
-        const _MoreItem(
-          icon: Icons.menu_book_outlined,
-          title: 'Course Materials',
-          subtitle: 'Lecture notes & PDFs',
-          route: '/materials',
-        ),
-        const _MoreItem(
-          icon: Icons.people_outline,
-          title: 'Classmates',
-          subtitle: 'Student directory',
-          route: '/students',
-        ),
-        const _MoreItem(
-          icon: Icons.co_present_outlined,
-          title: 'Faculty Directory',
-          subtitle: 'Teacher office hours',
-          route: '/teachers',
-        ),
-        const _MoreItem(
-          icon: Icons.badge_outlined,
-          title: 'Digital ID Badge',
-          subtitle: 'RFID & QR identity',
-          route: '/profile',
-        ),
-        const _MoreItem(
-          icon: Icons.settings_outlined,
-          title: 'Portal Settings',
-          subtitle: 'Dark mode & alerts',
-          route: '/settings',
-        ),
-      ];
-    } else if (role == UserRole.teacher) {
-      items = [
-        const _MoreItem(
-          icon: Icons.campaign_outlined,
-          title: 'Faculty Notices',
-          subtitle: 'Publish circulars',
-          route: '/teacher/notices',
-        ),
-        const _MoreItem(
-          icon: Icons.upload_file_outlined,
-          title: 'Upload Materials',
-          subtitle: 'Manage slides & labs',
-          route: '/teacher/materials',
-        ),
-        const _MoreItem(
-          icon: Icons.chat_bubble_outline,
-          title: 'Faculty Messaging',
-          subtitle: 'Student consultations',
-          route: '/messages',
-          badge: 'Messages: 3',
-        ),
-        const _MoreItem(
-          icon: Icons.people_outline,
-          title: 'Department Roster',
-          subtitle: 'CSE faculty & staff',
-          route: '/teachers',
-        ),
-        const _MoreItem(
-          icon: Icons.badge_outlined,
-          title: 'Faculty Profile',
-          subtitle: 'Designation & room',
-          route: '/profile',
-        ),
-        const _MoreItem(
-          icon: Icons.settings_outlined,
-          title: 'Portal Settings',
-          subtitle: 'Preferences & theme',
-          route: '/settings',
-        ),
-      ];
-    } else {
-      items = [
-        const _MoreItem(
-          icon: Icons.manage_accounts_outlined,
-          title: 'Role Approvals',
-          subtitle: 'User provisioning',
-          route: '/admin/users',
-          badge: 'Pending: 7',
-        ),
-        const _MoreItem(
-          icon: Icons.domain_outlined,
-          title: 'Departments',
-          subtitle: 'Academic governance',
-          route: '/admin/departments',
-        ),
-        const _MoreItem(
-          icon: Icons.account_balance_wallet_outlined,
-          title: 'Treasury & Finance',
-          subtitle: 'Fees & payroll audits',
-          route: '/admin/finance',
-        ),
-        const _MoreItem(
-          icon: Icons.analytics_outlined,
-          title: 'Campus Analytics',
-          subtitle: 'KPIs & performance',
-          route: '/admin/analytics',
-        ),
-        const _MoreItem(
-          icon: Icons.security_outlined,
-          title: 'System Settings',
-          subtitle: 'SuperAdmin controls',
-          route: '/settings',
-        ),
-        const _MoreItem(
-          icon: Icons.chat_bubble_outline,
-          title: 'Direct Messages',
-          subtitle: 'Administrative communications',
-          route: '/messages',
-          badge: 'Messages: 2',
-        ),
-      ];
-    }
+        final List<_MenuSection> sections = _buildSections(
+          role: role,
+          msgBadge: msgBadge,
+          pendingBadge: pendingBadge,
+        );
 
-    return Container(
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius:
-            const BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
-      ),
-      child: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(
+        final listBody = ListView(
+          padding: EdgeInsets.fromLTRB(
             AppSpacing.lg,
-            AppSpacing.md,
+            widget.embedded ? AppSpacing.md : AppSpacing.lg,
             AppSpacing.lg,
-            AppSpacing.lg,
+            widget.embedded
+                ? MediaQuery.paddingOf(context).bottom + 112
+                : AppSpacing.xxl,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // 36×4dp Drag Handle
+          children: [
+            if (!widget.embedded) ...[
               Center(
                 child: Container(
                   width: 36,
@@ -179,55 +78,93 @@ class _MoreSheetState extends State<MoreSheet> {
                   ),
                 ),
               ),
+            ],
 
-              // Title and Active Role Pill
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Campus Hub & Tools',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: colors.fg,
-                        letterSpacing: -0.3,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: colors.brandSoft,
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      border: Border.all(
-                        color: colors.brand.withValues(alpha: 0.2),
-                        width: 1.0,
-                      ),
-                    ),
-                    child: Text(
-                      role.badgeLabel,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: colors.brand,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
-                  ),
-                ],
+            // Compact Profile Summary Row (Facebook / WhatsApp Settings pattern)
+            Material(
+              color: colors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadius.lg),
+                side: BorderSide(color: colors.line, width: 1.0),
               ),
-              const SizedBox(height: AppSpacing.md),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => _handleItemTap(
+                  role == UserRole.teacher ? '/teacher/profile' : '/profile',
+                ),
+                splashColor: colors.brandSoft,
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Row(
+                    children: [
+                      UcAvatar(
+                        name: user.name,
+                        imageUrl: user.avatarUrl,
+                        size: 46,
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              user.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: colors.fg,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text.rich(
+                              TextSpan(
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: colors.fgMuted,
+                                ),
+                                children: [
+                                  TextSpan(text: '${role.label} • '),
+                                  TextSpan(
+                                    text: user.campusId,
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: colors.fgSubtle,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
 
-              // Role Switcher Control
+            const SizedBox(height: AppSpacing.lg),
+
+            // Demo Role Switcher (Demo Mode only)
+            if (!isLive) ...[
+              _SectionLabel(label: 'Workspace Role'),
               Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
-                  color: colors.surface2,
+                  color: colors.surface,
                   borderRadius: BorderRadius.circular(AppRadius.md),
                   border: Border.all(color: colors.line, width: 1.0),
                 ),
@@ -241,32 +178,21 @@ class _MoreSheetState extends State<MoreSheet> {
                           AuthController.instance.switchRole(r);
                           setState(() {});
                         },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: const EdgeInsets.symmetric(vertical: 9),
                           decoration: BoxDecoration(
-                            color: isSelected ? colors.surface : Colors.transparent,
+                            color: isSelected
+                                ? colors.brandSoft
+                                : Colors.transparent,
                             borderRadius:
                                 BorderRadius.circular(AppRadius.sm + 2),
-                            border: isSelected
-                                ? Border.all(color: colors.brand, width: 1.0)
-                                : null,
-                            boxShadow: isSelected
-                                ? [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.05),
-                                      blurRadius: 4,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ]
-                                : null,
                           ),
+                          alignment: Alignment.center,
                           child: Text(
                             r.label,
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13,
                               fontWeight: isSelected
                                   ? FontWeight.w700
                                   : FontWeight.w500,
@@ -279,148 +205,533 @@ class _MoreSheetState extends State<MoreSheet> {
                   }).toList(),
                 ),
               ),
-              const SizedBox(height: AppSpacing.md),
+              const SizedBox(height: AppSpacing.lg),
+            ],
 
-              // Theme Quick-Toggle Segmented Control
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: colors.surface2,
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(color: colors.line, width: 1.0),
+            // Grouped Inset List Sections (Human-made iOS / WhatsApp pattern)
+            for (final section in sections) ...[
+              _SectionLabel(label: section.title),
+              Material(
+                color: colors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.lg),
+                  side: BorderSide(color: colors.line, width: 1.0),
                 ),
-                child: Row(
+                clipBehavior: Clip.antiAlias,
+                child: Column(
                   children: [
-                    _ThemeToggleOption(
-                      label: 'System',
-                      icon: Icons.brightness_auto,
-                      isSelected: currentThemeMode == ThemeMode.system,
-                      onTap: () {
-                        AppHaptics.selection();
-                        AppTheme.currentThemeMode = ThemeMode.system;
-                        setState(() {});
-                      },
-                    ),
-                    _ThemeToggleOption(
-                      label: 'Light',
-                      icon: Icons.light_mode,
-                      isSelected: currentThemeMode == ThemeMode.light,
-                      onTap: () {
-                        AppHaptics.selection();
-                        AppTheme.currentThemeMode = ThemeMode.light;
-                        setState(() {});
-                      },
-                    ),
-                    _ThemeToggleOption(
-                      label: 'Dark',
-                      icon: Icons.dark_mode,
-                      isSelected: currentThemeMode == ThemeMode.dark,
-                      onTap: () {
-                        AppHaptics.selection();
-                        AppTheme.currentThemeMode = ThemeMode.dark;
-                        setState(() {});
-                      },
-                    ),
+                    for (var i = 0; i < section.items.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 1,
+                          indent: 56,
+                          color: colors.line,
+                        ),
+                      _MenuListRow(
+                        item: section.items[i],
+                        accent: section.accent,
+                        onTap: () => _handleItemTap(section.items[i].route),
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(height: AppSpacing.md),
+              const SizedBox(height: AppSpacing.lg),
+            ],
 
-              // Bento 2-column Grid
-              GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: items.length,
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 2,
-                  crossAxisSpacing: AppSpacing.md,
-                  mainAxisSpacing: AppSpacing.md,
-                  childAspectRatio: 1.35,
-                ),
-                itemBuilder: (context, index) {
-                  final item = items[index];
-                  return UcCard(
-                    padding: const EdgeInsets.all(AppSpacing.md),
+            // Appearance Segmented Control
+            const _SectionLabel(label: 'Appearance'),
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: colors.line, width: 1.0),
+              ),
+              child: Row(
+                children: [
+                  _ThemeToggleOption(
+                    label: 'System',
+                    icon: Icons.brightness_auto_rounded,
+                    isSelected: currentThemeMode == ThemeMode.system,
                     onTap: () {
-                      AppHaptics.light();
-                      Navigator.pop(context);
-                      if (widget.onNavigate != null) {
-                        widget.onNavigate!(item.route);
-                      }
+                      AppHaptics.selection();
+                      AppTheme.currentThemeMode = ThemeMode.system;
+                      setState(() {});
                     },
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(7),
-                              decoration: BoxDecoration(
-                                color: colors.brandSoft,
-                                borderRadius:
-                                    BorderRadius.circular(AppRadius.sm),
-                              ),
-                              child: Icon(item.icon,
-                                  size: 20, color: colors.brand),
-                            ),
-                            if (item.badge != null)
-                              Flexible(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: colors.brand,
-                                    borderRadius:
-                                        BorderRadius.circular(AppRadius.pill),
-                                  ),
-                                  child: Text(
-                                    item.badge!,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              item.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: colors.fg,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              item.subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: colors.fgMuted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                  ),
+                  _ThemeToggleOption(
+                    label: 'Light',
+                    icon: Icons.light_mode_rounded,
+                    isSelected: currentThemeMode == ThemeMode.light,
+                    onTap: () {
+                      AppHaptics.selection();
+                      AppTheme.currentThemeMode = ThemeMode.light;
+                      setState(() {});
+                    },
+                  ),
+                  _ThemeToggleOption(
+                    label: 'Dark',
+                    icon: Icons.dark_mode_rounded,
+                    isSelected: currentThemeMode == ThemeMode.dark,
+                    onTap: () {
+                      AppHaptics.selection();
+                      AppTheme.currentThemeMode = ThemeMode.dark;
+                      setState(() {});
+                    },
+                  ),
+                ],
+              ),
+            ),
+
+            if (isLive) ...[
+              const SizedBox(height: AppSpacing.lg),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    AppHaptics.light();
+                    await AuthController.instance.logout();
+                    if (!context.mounted) return;
+                    if (!widget.embedded && Navigator.canPop(context)) {
+                      Navigator.pop(context);
+                    }
+                    Navigator.of(context).pushAndRemoveUntil(
+                      MaterialPageRoute(
+                        builder: (_) => const LoginScreen(),
+                      ),
+                      (_) => false,
+                    );
+                  },
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: colors.danger,
+                    side: BorderSide(
+                      color: colors.danger.withValues(alpha: 0.4),
                     ),
-                  );
-                },
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                    ),
+                  ),
+                  icon: const Icon(Icons.logout_rounded, size: 18),
+                  label: const Text(
+                    'Sign Out',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
               ),
             ],
+          ],
+        );
+
+        if (widget.embedded) {
+          return Scaffold(
+            backgroundColor: colors.canvas,
+            body: listBody,
+          );
+        }
+
+        final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.86;
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxSheetHeight),
+          child: Container(
+            decoration: BoxDecoration(
+              color: colors.canvas,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(AppRadius.sheet),
+              ),
+            ),
+            child: SafeArea(top: false, child: listBody),
           ),
+        );
+      },
+    );
+  }
+
+  List<_MenuSection> _buildSections({
+    required UserRole role,
+    required String? msgBadge,
+    required String? pendingBadge,
+  }) {
+    if (role == UserRole.student) {
+      return [
+        const _MenuSection(
+          title: 'Academics',
+          items: [
+            _MoreItem(
+              icon: Icons.menu_book_outlined,
+              title: 'Course Materials',
+              subtitle: 'Lecture notes & PDFs',
+              route: '/materials',
+            ),
+            _MoreItem(
+              icon: Icons.assignment_outlined,
+              title: 'Assignments',
+              subtitle: 'Labs & submissions',
+              route: '/student/assignments',
+            ),
+            _MoreItem(
+              icon: Icons.playlist_add_check_outlined,
+              title: 'Course Advising',
+              subtitle: 'Registration & credit limits',
+              route: '/student/advising',
+            ),
+            _MoreItem(
+              icon: Icons.qr_code_2_outlined,
+              title: 'Exam Admit Card',
+              subtitle: 'Clearance & QR pass',
+              route: '/student/admit-card',
+            ),
+          ],
+        ),
+        _MenuSection(
+          title: 'People & Messaging',
+          accent: _MenuAccent.info,
+          items: [
+            _MoreItem(
+              icon: Icons.chat_bubble_outline_rounded,
+              title: 'Campus Chat',
+              subtitle: 'Peer & study groups',
+              route: '/messages',
+              badge: msgBadge,
+            ),
+            const _MoreItem(
+              icon: Icons.people_outline_rounded,
+              title: 'Classmates',
+              subtitle: 'Student directory',
+              route: '/students',
+            ),
+            const _MoreItem(
+              icon: Icons.co_present_outlined,
+              title: 'Faculty Directory',
+              subtitle: 'Teacher office hours',
+              route: '/teachers',
+            ),
+          ],
+        ),
+        const _MenuSection(
+          title: 'Finance & ID',
+          accent: _MenuAccent.success,
+          items: [
+            _MoreItem(
+              icon: Icons.payments_outlined,
+              title: 'Tuition & Payments',
+              subtitle: 'Invoices & receipts',
+              route: '/student/payments',
+            ),
+            _MoreItem(
+              icon: Icons.badge_outlined,
+              title: 'Digital ID Badge',
+              subtitle: 'RFID & QR identity',
+              route: '/profile',
+            ),
+            _MoreItem(
+              icon: Icons.credit_card_outlined,
+              title: 'Print / Reissue ID',
+              subtitle: 'Physical RFID tracker',
+              route: '/student/id-card',
+            ),
+          ],
+        ),
+        const _MenuSection(
+          title: 'Preferences',
+          accent: _MenuAccent.neutral,
+          items: [
+            _MoreItem(
+              icon: Icons.settings_outlined,
+              title: 'Portal Settings',
+              subtitle: 'Notifications & security',
+              route: '/settings',
+            ),
+          ],
+        ),
+      ];
+    }
+
+    if (role == UserRole.teacher) {
+      return [
+        const _MenuSection(
+          title: 'Teaching',
+          items: [
+            _MoreItem(
+              icon: Icons.assignment_outlined,
+              title: 'Assignments',
+              subtitle: 'Create & grade',
+              route: '/teacher/assignments',
+            ),
+            _MoreItem(
+              icon: Icons.playlist_add_check_outlined,
+              title: 'Advising Queue',
+              subtitle: 'Review course plans',
+              route: '/teacher/advising',
+            ),
+            _MoreItem(
+              icon: Icons.upload_file_outlined,
+              title: 'Upload Materials',
+              subtitle: 'Manage slides & labs',
+              route: '/teacher/materials',
+            ),
+            _MoreItem(
+              icon: Icons.campaign_outlined,
+              title: 'Faculty Notices',
+              subtitle: 'Publish circulars',
+              route: '/teacher/notices',
+            ),
+          ],
+        ),
+        _MenuSection(
+          title: 'Communication & Roster',
+          items: [
+            _MoreItem(
+              icon: Icons.chat_bubble_outline_rounded,
+              title: 'Faculty Messaging',
+              subtitle: 'Student consultations',
+              route: '/messages',
+              badge: msgBadge,
+            ),
+            const _MoreItem(
+              icon: Icons.people_outline_rounded,
+              title: 'Department Roster',
+              subtitle: 'CSE faculty & staff',
+              route: '/teachers',
+            ),
+          ],
+        ),
+        const _MenuSection(
+          title: 'Payroll & Account',
+          items: [
+            _MoreItem(
+              icon: Icons.account_balance_wallet_outlined,
+              title: 'Payroll & Payslips',
+              subtitle: 'Salary & payout account',
+              route: '/teacher/payroll',
+            ),
+            _MoreItem(
+              icon: Icons.badge_outlined,
+              title: 'Faculty Profile',
+              subtitle: 'Designation & room',
+              route: '/teacher/profile',
+            ),
+            _MoreItem(
+              icon: Icons.settings_outlined,
+              title: 'Portal Settings',
+              subtitle: 'Preferences & theme',
+              route: '/settings',
+            ),
+          ],
+        ),
+      ];
+    }
+
+    return [
+      _MenuSection(
+        title: 'Users & Academics',
+        items: [
+          _MoreItem(
+            icon: Icons.manage_accounts_outlined,
+            title: 'Role Approvals',
+            subtitle: 'User provisioning',
+            route: '/admin/users',
+            badge: pendingBadge,
+          ),
+          const _MoreItem(
+            icon: Icons.domain_outlined,
+            title: 'Departments',
+            subtitle: 'Faculties & curriculum',
+            route: '/admin/departments',
+          ),
+          const _MoreItem(
+            icon: Icons.layers_outlined,
+            title: 'Academic Programs',
+            subtitle: 'Tiers & grading scales',
+            route: '/admin/programs',
+          ),
+          const _MoreItem(
+            icon: Icons.grading_outlined,
+            title: 'BD Results & Terms',
+            subtitle: 'Tabulation & GPA-5/4',
+            route: '/admin/results',
+          ),
+          const _MoreItem(
+            icon: Icons.trending_up_outlined,
+            title: 'Class Promotion',
+            subtitle: 'Merit roll & advancement',
+            route: '/admin/promotion',
+          ),
+        ],
+      ),
+      const _MenuSection(
+        title: 'Operations & Documents',
+        items: [
+          _MoreItem(
+            icon: Icons.account_balance_wallet_outlined,
+            title: 'Treasury & Finance',
+            subtitle: 'Fees & payroll audits',
+            route: '/admin/finance',
+          ),
+          _MoreItem(
+            icon: Icons.analytics_outlined,
+            title: 'Campus Analytics',
+            subtitle: 'Attendance & metrics',
+            route: '/admin/analytics',
+          ),
+          _MoreItem(
+            icon: Icons.workspace_premium_outlined,
+            title: 'Certificates & Board',
+            subtitle: 'TC, Testimonial & SSC/HSC',
+            route: '/admin/certificates',
+          ),
+          _MoreItem(
+            icon: Icons.badge_outlined,
+            title: 'ID Card Print Queue',
+            subtitle: 'Physical RFID fulfillment',
+            route: '/admin/id-cards',
+          ),
+        ],
+      ),
+      _MenuSection(
+        title: 'Communication & System',
+        items: [
+          _MoreItem(
+            icon: Icons.chat_bubble_outline_rounded,
+            title: 'Direct Messages',
+            subtitle: 'Administrative inbox',
+            route: '/messages',
+            badge: msgBadge,
+          ),
+          const _MoreItem(
+            icon: Icons.security_outlined,
+            title: 'System Settings',
+            subtitle: 'Branding & campus config',
+            route: '/admin/settings',
+          ),
+        ],
+      ),
+    ];
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  final String label;
+
+  const _SectionLabel({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Padding(
+      padding: const EdgeInsets.only(left: 8, bottom: 6),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.3,
+          color: colors.fgMuted,
+        ),
+      ),
+    );
+  }
+}
+
+enum _MenuAccent { brand, info, success, neutral }
+
+class _MenuListRow extends StatelessWidget {
+  final _MoreItem item;
+  final _MenuAccent accent;
+  final VoidCallback onTap;
+
+  const _MenuListRow({
+    required this.item,
+    this.accent = _MenuAccent.brand,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    final (Color iconBg, Color iconFg) = switch (accent) {
+      _MenuAccent.brand => (colors.brandSoft, colors.brand),
+      _MenuAccent.info => (
+        const Color(0xFF0EA5E9).withValues(alpha: 0.12),
+        const Color(0xFF0284C7),
+      ),
+      _MenuAccent.success => (colors.successSoft, colors.success),
+      _MenuAccent.neutral => (colors.surface2, colors.fgMuted),
+    };
+
+    return InkWell(
+      onTap: onTap,
+      splashColor: iconBg,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: 11,
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: iconBg,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(item.icon, size: 19, color: iconFg),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: colors.fg,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    item.subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.fgMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (item.badge != null) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colors.brand,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Text(
+                  item.badge!,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 4),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: colors.fgSubtle,
+            ),
+          ],
         ),
       ),
     );
@@ -447,42 +758,30 @@ class _ThemeToggleOption extends StatelessWidget {
     return Expanded(
       child: GestureDetector(
         onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 6),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
-            color: isSelected ? colors.surface : Colors.transparent,
+            color: isSelected ? colors.brandSoft : Colors.transparent,
             borderRadius: BorderRadius.circular(AppRadius.sm + 2),
-            border: isSelected
-                ? Border.all(color: colors.brand, width: 1.0)
-                : null,
-            boxShadow: isSelected
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.05),
-                      blurRadius: 4,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
                 icon,
-                size: 14,
+                size: 16,
                 color: isSelected ? colors.brand : colors.fgMuted,
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               Flexible(
                 child: Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11,
-                    fontWeight:
-                        isSelected ? FontWeight.w700 : FontWeight.w500,
+                    fontSize: 12,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                     color: isSelected ? colors.brand : colors.fgMuted,
                   ),
                 ),
@@ -493,6 +792,18 @@ class _ThemeToggleOption extends StatelessWidget {
       ),
     );
   }
+}
+
+class _MenuSection {
+  final String title;
+  final _MenuAccent accent;
+  final List<_MoreItem> items;
+
+  const _MenuSection({
+    required this.title,
+    this.accent = _MenuAccent.brand,
+    required this.items,
+  });
 }
 
 class _MoreItem {

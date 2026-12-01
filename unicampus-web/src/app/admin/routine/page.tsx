@@ -33,6 +33,8 @@ import {
   type RoutineCourseOption,
 } from "@/components/admin/routine/SlotInspectorPanel";
 import { PublishTimetableModal } from "@/components/admin/routine/PublishTimetableModal";
+import { sanitizeHttpUrl } from "@/components/routine/routineData";
+import { SectionSwapRequestsPanel } from "@/components/routine/SectionSwapRequestsPanel";
 
 const DAY_MAP: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -239,6 +241,7 @@ export default function AdminRoutinePage() {
             ),
             deptType,
             conflictFree: true,
+            meetingUrl: r.meeting_url ?? "",
           };
         });
         setSlots(convertedSlots);
@@ -491,6 +494,7 @@ export default function AdminRoutinePage() {
             liveDepartments[0]?.name ||
             "Computer Science & Engineering",
           semester_name: slot.semesterName || targetSemester,
+          meeting_url: sanitizeHttpUrl(slot.meetingUrl),
         },
       ]);
     },
@@ -499,6 +503,10 @@ export default function AdminRoutinePage() {
 
   const handleUpdateSlot = useCallback(() => {
     if (!activeSlot) return;
+    if (activeSlot.meetingUrl?.trim() && !sanitizeHttpUrl(activeSlot.meetingUrl)) {
+      triggerToast("Enter a valid http:// or https:// Classroom Meeting URL before saving.");
+      return;
+    }
     persistSingleSlot(activeSlot);
     triggerToast(
       `Saved schedule allocation for ${activeSlot.courseCode} in ${activeSlot.room}.`
@@ -604,6 +612,18 @@ export default function AdminRoutinePage() {
     [activeSlot]
   );
 
+  const handleMeetingUrlChange = useCallback(
+    (newUrl: string) => {
+      if (!activeSlot) return;
+      setSlots((prev) =>
+        prev.map((s) =>
+          s.id === activeSlot.id ? { ...s, meetingUrl: newUrl } : s
+        )
+      );
+    },
+    [activeSlot]
+  );
+
   const handleAssignFreeSlot = useCallback(
     (room: RoomItem, slotIdx: number) => {
       if (dynamicCourseOptions.length === 0) {
@@ -703,6 +723,18 @@ export default function AdminRoutinePage() {
   }, [slots, targetSemester, triggerToast]);
 
   const handlePublishConfirm = useCallback(() => {
+    const invalidSlot = slots.find(
+      (s) => Boolean(s.meetingUrl?.trim()) && !sanitizeHttpUrl(s.meetingUrl)
+    );
+    if (invalidSlot) {
+      setIsPublishModalOpen(false);
+      setActiveSlotId(invalidSlot.id);
+      triggerToast(
+        `Invalid Classroom Meeting URL on ${invalidSlot.courseCode} (${invalidSlot.room}). Use http:// or https://.`
+      );
+      return;
+    }
+
     const mappedRoutines = slots.map((s) => {
       const [startTime, endTime] = splitTimeRange(s.timeRange);
       const resolvedTeacher =
@@ -724,6 +756,7 @@ export default function AdminRoutinePage() {
           liveDepartments[0]?.name ||
           "Computer Science & Engineering",
         semester_name: (s.semesterName || targetSemester) as OrdinalSemesterName,
+        meeting_url: sanitizeHttpUrl(s.meetingUrl),
       };
     });
 
@@ -893,12 +926,22 @@ export default function AdminRoutinePage() {
           onCourseChange={handleCourseChange}
           onInstructorChange={handleInstructorChange}
           onSectionChange={handleSectionChange}
+          onMeetingUrlChange={handleMeetingUrlChange}
           onUpdateSlot={handleUpdateSlot}
           onUnassignSlot={handleUnassignSlot}
           onSyncSlot={handleUpdateSlot}
           onReassignClick={handleCycleInstructor}
         />
       </div>
+
+      <SectionSwapRequestsPanel
+        mode="admin"
+        currentUser={currentUser}
+        isDemoMode={isDemoMode}
+        departmentId={currentUser?.department_id ?? null}
+        isDeptAdmin={isDeptAdmin}
+        onNotify={(msg) => triggerToast(msg)}
+      />
 
       <PublishTimetableModal
         open={isPublishModalOpen}

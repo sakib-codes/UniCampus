@@ -1611,6 +1611,9 @@ class AdminService {
       type: data.type || 'Theory',
       credit_mode: data.credit_mode || 'closed',
       is_optional_subject: Boolean(data.is_optional_subject ?? false),
+      prerequisites: Array.isArray(data.prerequisites)
+        ? data.prerequisites.map((p) => String(p).trim().toUpperCase()).filter(Boolean)
+        : [],
       assigned_teacher_id: data.assigned_teacher_id ?? null,
       assigned_teacher_name: data.assigned_teacher_name ?? null,
       id: isLive ? generateClientUuid() : `sub-${Date.now()}`,
@@ -2113,13 +2116,21 @@ class AdminService {
 
       const dept = depts.find((d) => d.id === teacher.department_id);
       const designation = (teacher.teacher_qualifications?.designation || '').toLowerCase();
-      const baseAmount = designation.includes('professor') && !designation.includes('associate') && !designation.includes('assistant')
-        ? 95000
-        : designation.includes('associate')
-        ? 78000
-        : designation.includes('assistant')
-        ? 62000
-        : 48000;
+      const designationDefault =
+        designation.includes('professor') && !designation.includes('associate') && !designation.includes('assistant')
+          ? 95000
+          : designation.includes('associate')
+          ? 78000
+          : designation.includes('assistant')
+          ? 62000
+          : 48000;
+      const configuredBase =
+        typeof teacher.base_salary === 'number' &&
+        Number.isFinite(teacher.base_salary) &&
+        teacher.base_salary > 0
+          ? Math.round(teacher.base_salary * 100) / 100
+          : null;
+      const baseAmount = configuredBase ?? designationDefault;
       const allowances = Math.round(baseAmount * 0.18);
       const deductions = Math.round(baseAmount * 0.05);
       const netAmount = baseAmount + allowances - deductions;

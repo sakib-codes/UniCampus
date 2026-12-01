@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Clock } from "lucide-react";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
   INITIAL_INQUIRIES,
   SCHEDULE_SESSIONS,
   TOTAL_ASSIGNED_STUDENTS,
+  mapSyncInquiryToUi,
   type StudentInquiry,
   type TeachingSession,
 } from "@/components/teacher/dashboard/teacherDashboardData";
@@ -18,10 +22,14 @@ import { TeacherMetricBento } from "@/components/teacher/dashboard/TeacherMetric
 import { TeacherDashboardModals } from "@/components/teacher/dashboard/TeacherDashboardModals";
 import { IdCardStatusWidget } from "@/components/common/IdCardStatusWidget";
 import { MotionSection } from "@/components/ui/MotionSection";
+import { Toast, type ToastTone } from "@/components/ui/Toast";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 
 export default function TeacherCommandCenterPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const isLive = !isDemoMode && supabaseSyncBridge.isLive();
+  const { isLocked: maintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const [metaTick, setMetaTick] = useState(0);
 
   useEffect(() => {
@@ -98,30 +106,137 @@ export default function TeacherCommandCenterPage() {
   const [replyInquiry, setReplyInquiry] = useState<StudentInquiry | null>(null);
   const [replyText, setReplyText] = useState("");
   const [replySentId, setReplySentId] = useState<string | null>(null);
+  const [isSendingReply, setIsSendingReply] = useState(false);
+  const [toast, setToast] = useState<{ open: boolean; message: string; tone: ToastTone }>({
+    open: false,
+    message: "",
+    tone: "success",
+  });
 
-  const handleApproveMedical = (id: string) => {
+  const loadLiveInquiries = useCallback(async () => {
+    if (!isLive) return;
+    const rows = await supabaseSyncBridge.fetchStudentInquiries({
+      teacherProfileId: currentUser?.id,
+    });
+    setInquiries(rows.map(mapSyncInquiryToUi));
+  }, [currentUser?.id, isLive]);
+
+  useEffect(() => {
+    if (!isLive) return;
+    queueMicrotask(() => {
+      void loadLiveInquiries();
+    });
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const channel = client
+      .channel(`unicampus-teacher-inquiries-${currentUser?.id || "faculty"}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "student_inquiries" },
+        () => {
+          void loadLiveInquiries();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [currentUser?.id, isLive, loadLiveInquiries]);
+
+  const handleApproveMedical = async (id: string) => {
+    if (maintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
+    if (isLive) {
+      const updated = await supabaseSyncBridge.approveMedicalInquiry(id);
+      if (!updated) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message: "Could not approve medical inquiry.",
+        });
+        return;
+      }
+      setInquiries((prev) =>
+        prev.map((inq) => (inq.id === id ? mapSyncInquiryToUi(updated) : inq))
+      );
+      setToast({ open: true, tone: "success", message: "Medical leave inquiry approved." });
+      return;
+    }
     setInquiries((prev) =>
       prev.map((inq) => (inq.id === id ? { ...inq, status: "approved" } : inq))
     );
+    setToast({ open: true, tone: "success", message: "Medical leave inquiry approved." });
   };
 
-  const handleSendReply = () => {
+  const handleSendReply = async () => {
     if (!replyInquiry) return;
-    setReplySentId(replyInquiry.id);
-    setInquiries((prev) =>
-      prev.map((inq) =>
-        inq.id === replyInquiry.id ? { ...inq, status: "approved" } : inq
-      )
-    );
-    setTimeout(() => {
-      setReplyInquiry(null);
-      setReplyText("");
-      setReplySentId(null);
-    }, 1000);
+    if (maintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
+    const cleanReply = replyText.trim();
+    if (!cleanReply) return;
+
+    setIsSendingReply(true);
+    try {
+      if (isLive) {
+        const updated = await supabaseSyncBridge.replyToStudentInquiry(
+          replyInquiry.id,
+          cleanReply
+        );
+        if (!updated) {
+          setToast({
+            open: true,
+            tone: "danger",
+            message: "Unable to send reply to student inquiry.",
+          });
+          return;
+        }
+        setInquiries((prev) =>
+          prev.map((inq) =>
+            inq.id === replyInquiry.id ? mapSyncInquiryToUi(updated) : inq
+          )
+        );
+      } else {
+        setInquiries((prev) =>
+          prev.map((inq) =>
+            inq.id === replyInquiry.id
+              ? {
+                  ...inq,
+                  status: inq.status === "approved" ? "approved" : "replied",
+                  replyText: cleanReply,
+                  repliedAt: new Date().toISOString(),
+                }
+              : inq
+          )
+        );
+      }
+      setReplySentId(replyInquiry.id);
+      setToast({
+        open: true,
+        tone: "success",
+        message: `Response sent to ${replyInquiry.name}.`,
+      });
+      setTimeout(() => {
+        setReplyInquiry(null);
+        setReplyText("");
+        setReplySentId(null);
+      }, 900);
+    } finally {
+      setIsSendingReply(false);
+    }
   };
 
   const handlePostAnnouncement = (e: React.FormEvent) => {
     e.preventDefault();
+    if (maintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
     if (!announcementTitle.trim()) return;
     adminService.createNotice({
       title: announcementTitle.trim(),
@@ -149,62 +264,63 @@ export default function TeacherCommandCenterPage() {
     <div className="w-full space-y-7 pb-20">
       {/* 1. FACULTY HERO HEADER CARD */}
       <MotionSection delay={0}>
-      <div className="relative rounded-2xl bg-surface border border-line p-5 sm:p-7 overflow-hidden">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
-          <div className="min-w-0">
-            <h1 className="text-2xl sm:text-3xl font-semibold text-fg tracking-tight leading-tight">
-              Welcome, {faculty.name}
-            </h1>
-            <p className="text-xs sm:text-sm text-fg-muted mt-1 font-normal">
-              {faculty.designation}, {faculty.departmentName} • {ACTIVE_TERM}
-            </p>
-          </div>
+        <div className="relative rounded-2xl bg-surface border border-line p-5 sm:p-7 overflow-hidden">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
+            <div className="min-w-0">
+              <h1 className="text-2xl sm:text-3xl font-semibold text-fg tracking-tight leading-tight">
+                Welcome, {faculty.name}
+              </h1>
+              <p className="text-xs sm:text-sm text-fg-muted mt-1 font-normal">
+                {faculty.designation}, {faculty.departmentName} • {ACTIVE_TERM}
+              </p>
+            </div>
 
-          <div className="shrink-0 flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-xs">
-            <Clock className="w-3.5 h-3.5 text-warning shrink-0" />
-            <span className="text-fg-muted">Next class:</span>
-            <span className="font-semibold text-fg">
-              {faculty.courses[0] || "Check Routine"}
-            </span>
-            <span className="font-sans tabular-nums text-warning font-semibold">
-              {ACTIVE_TERM}
-            </span>
+            <div className="shrink-0 flex flex-wrap items-center gap-2 px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-xs">
+              <Clock className="w-3.5 h-3.5 text-warning shrink-0" />
+              <span className="text-fg-muted">Next class:</span>
+              <span className="font-semibold text-fg">
+                {faculty.courses[0] || "Check Routine"}
+              </span>
+              <span className="font-sans tabular-nums text-warning font-semibold">
+                {ACTIVE_TERM}
+              </span>
+            </div>
           </div>
         </div>
-      </div>
       </MotionSection>
 
       {/* ID Card Issuance & Print Status Tracker */}
-      <IdCardStatusWidget
-        academicId={faculty.facultyCode}
-        profileHref="/teacher/profile"
-      />
+      <IdCardStatusWidget academicId={faculty.facultyCode} profileHref="/teacher/profile" />
 
       {/* 2. TODAY'S TEACHING SCHEDULE & INQUIRIES WORKSPACE SPLIT GRID */}
       <MotionSection delay={0.06}>
-      <section className="grid grid-cols-1 lg:grid-cols-12 gap-7">
-        <TeachingSchedulePanel
-          sessions={liveTeachingSessions}
-          onOpenAnnouncement={() => setIsAnnouncementOpen(true)}
-          onStartQr={setActiveSessionModal}
-        />
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-7">
+          <TeachingSchedulePanel
+            sessions={liveTeachingSessions}
+            onOpenAnnouncement={() => setIsAnnouncementOpen(true)}
+            onStartQr={setActiveSessionModal}
+          />
 
-        <StudentInquiriesPanel
-          inquiries={inquiries}
-          onApproveMedical={handleApproveMedical}
-          onReply={setReplyInquiry}
-        />
-      </section>
+          <StudentInquiriesPanel
+            inquiries={inquiries}
+            maintenanceLocked={maintenanceLocked}
+            onApproveMedical={(id) => void handleApproveMedical(id)}
+            onReply={(inq) => {
+              setReplyText(inq.replyText || "");
+              setReplyInquiry(inq);
+            }}
+          />
+        </section>
       </MotionSection>
 
       {/* 3. 4-COLUMN FACULTY METRIC BENTO GRID */}
       <MotionSection delay={0.12}>
-      <TeacherMetricBento
-        totalAssignedStudents={liveDeptStudentCount}
-        sessionCount={liveTeachingSessions.length || faculty.courses.length}
-        office={faculty.office}
-        officeHours={faculty.officeHours}
-      />
+        <TeacherMetricBento
+          totalAssignedStudents={liveDeptStudentCount}
+          sessionCount={liveTeachingSessions.length || faculty.courses.length}
+          office={faculty.office}
+          officeHours={faculty.officeHours}
+        />
       </MotionSection>
 
       {/* 4. MODALS */}
@@ -226,7 +342,16 @@ export default function TeacherCommandCenterPage() {
         replyText={replyText}
         onReplyTextChange={setReplyText}
         replySentId={replySentId}
-        onSendReply={handleSendReply}
+        isSendingReply={isSendingReply}
+        maintenanceLocked={maintenanceLocked}
+        onSendReply={() => void handleSendReply()}
+      />
+
+      <Toast
+        open={toast.open}
+        message={toast.message}
+        tone={toast.tone}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />
     </div>
   );

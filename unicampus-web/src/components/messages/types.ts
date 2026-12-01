@@ -14,6 +14,12 @@ export interface SharedFile {
   type: "pdf" | "image" | "doc";
 }
 
+export interface FileAttachment {
+  url: string;
+  name: string;
+  ext?: string;
+}
+
 export interface MessageItem {
   id: string;
   sender: "me" | "them";
@@ -27,6 +33,7 @@ export interface MessageItem {
   isVoiceNote?: boolean;
   voiceDuration?: string;
   imageAttachment?: string;
+  fileAttachment?: FileAttachment;
 }
 
 export interface Conversation {

@@ -25,6 +25,8 @@ interface UsersModalsProps {
   onInviteSemesterChange?: (v: string) => void;
   inviteId: string;
   onInviteIdChange: (v: string) => void;
+  inviteBaseSalary?: string;
+  onInviteBaseSalaryChange?: (v: string) => void;
   onCreateUser: (e: React.FormEvent) => void;
   isInviting?: boolean;
   departments?: Department[];
@@ -47,6 +49,8 @@ interface UsersModalsProps {
   onEditSemesterChange?: (v: string) => void;
   editAcademicId?: string;
   onEditAcademicIdChange?: (v: string) => void;
+  editBaseSalary?: string;
+  onEditBaseSalaryChange?: (v: string) => void;
   onAutoGenerateEditId?: () => void;
   editIdError?: string;
   onSaveRoleChanges: () => void;
@@ -68,6 +72,8 @@ export function UsersModals({
   onInviteSemesterChange,
   inviteId,
   onInviteIdChange,
+  inviteBaseSalary = "",
+  onInviteBaseSalaryChange,
   onCreateUser,
   isInviting = false,
   departments = [],
@@ -88,6 +94,8 @@ export function UsersModals({
   onEditSemesterChange,
   editAcademicId = "",
   onEditAcademicIdChange,
+  editBaseSalary = "",
+  onEditBaseSalaryChange,
   onAutoGenerateEditId,
   editIdError = "",
   onSaveRoleChanges,
@@ -260,6 +268,27 @@ export function UsersModals({
                   className="w-full min-h-[44px] bg-surface-2 border border-line focus:border-brand rounded-xl px-3.5 py-2 text-xs font-sans text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 />
               </div>
+
+              {inviteRole === "teacher" && !isDeptAdmin && onInviteBaseSalaryChange && (
+                <div>
+                  <label
+                    htmlFor="invite-user-base-salary"
+                    className="block text-xs font-semibold text-fg-muted mb-1.5"
+                  >
+                    Base Monthly Salary (BDT, Optional)
+                  </label>
+                  <input
+                    id="invite-user-base-salary"
+                    type="number"
+                    min="0"
+                    step="100"
+                    placeholder="Leave blank for designation default"
+                    value={inviteBaseSalary}
+                    onChange={(e) => onInviteBaseSalaryChange(e.target.value)}
+                    className="w-full min-h-[44px] bg-surface-2 border border-line focus:border-brand rounded-xl px-3.5 py-2 text-xs font-sans tabular-nums text-fg focus:outline-none focus:ring-2 focus:ring-brand/15"
+                  />
+                </div>
+              )}
 
             </form>
       </Modal>
@@ -497,6 +526,30 @@ export function UsersModals({
                   </p>
                 </Collapse>
               </div>
+
+              {editRole === "teacher" && !isDeptAdmin && onEditBaseSalaryChange && (
+                <div>
+                  <label
+                    htmlFor="edit-user-base-salary"
+                    className="block text-xs font-semibold text-fg-muted mb-1.5"
+                  >
+                    Base Monthly Salary (BDT, Optional)
+                  </label>
+                  <input
+                    id="edit-user-base-salary"
+                    type="number"
+                    min="0"
+                    step="100"
+                    placeholder="Leave blank to use designation default"
+                    value={editBaseSalary}
+                    onChange={(e) => onEditBaseSalaryChange(e.target.value)}
+                    className="w-full min-h-[44px] bg-surface-2 border border-line focus:border-brand rounded-xl px-3.5 py-2 text-xs font-sans tabular-nums text-fg focus:outline-none focus:ring-2 focus:ring-brand/15"
+                  />
+                  <p className="mt-1 text-xs text-fg-muted">
+                    Used by monthly payroll generation when greater than 0.
+                  </p>
+                </div>
+              )}
             </div>
             )}
       </Modal>

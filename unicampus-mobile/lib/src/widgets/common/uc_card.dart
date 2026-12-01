@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/theme.dart';
 
 class UcCard extends StatelessWidget {
@@ -10,6 +10,7 @@ class UcCard extends StatelessWidget {
   final Color? borderColor;
   final double borderRadius;
   final bool border;
+  final bool elevated;
 
   const UcCard({
     super.key,
@@ -21,14 +22,18 @@ class UcCard extends StatelessWidget {
     this.borderColor,
     this.borderRadius = AppRadius.lg,
     this.border = true,
+    this.elevated = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = backgroundColor ?? colors.surface;
+    final defaultBorderColor =
+        Color.lerp(colors.line, colors.fg, isDark ? 0.08 : 0.07) ?? colors.line;
     final borderSide = border
-        ? BorderSide(color: borderColor ?? colors.line, width: 1.0)
+        ? BorderSide(color: borderColor ?? defaultBorderColor, width: 1.0)
         : BorderSide.none;
 
     final shape = RoundedRectangleBorder(
@@ -43,6 +48,12 @@ class UcCard extends StatelessWidget {
 
     return Container(
       margin: margin,
+      decoration: elevated
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(borderRadius),
+              boxShadow: AppShadows.subtle(context),
+            )
+          : null,
       child: Material(
         color: bg,
         shape: shape,

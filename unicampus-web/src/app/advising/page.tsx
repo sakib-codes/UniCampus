@@ -22,6 +22,7 @@ import {
   adminService,
   PROGRAMS_UPDATED_EVENT,
 } from "@/lib/services/adminService";
+import { supabaseSyncBridge, type SyncStudentGradeRow } from "@/lib/supabase/syncBridge";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import {
@@ -48,6 +49,7 @@ export default function AdvisingPage() {
   const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
     useMaintenanceLockdown(currentUser?.role);
   const [catalogTick, setCatalogTick] = useState(0);
+  const [studentGrades, setStudentGrades] = useState<SyncStudentGradeRow[]>([]);
 
   const hasAcademicHold = Boolean(currentUser?.academic_hold);
   const hasFinancialHold = Boolean(currentUser?.financial_hold);
@@ -62,14 +64,33 @@ export default function AdvisingPage() {
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("unicampus:routines-updated", bump);
     window.addEventListener("unicampus:advising-updated", bump);
+    window.addEventListener("unicampus:grades-updated", bump);
     window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
     return () => {
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("unicampus:routines-updated", bump);
       window.removeEventListener("unicampus:advising-updated", bump);
+      window.removeEventListener("unicampus:grades-updated", bump);
       window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
     };
   }, []);
+
+  useEffect(() => {
+    if (isDemoMode || !supabaseSyncBridge.isLive()) return;
+    if (!currentUser?.id && !currentUser?.student_id) return;
+    let cancelled = false;
+    void supabaseSyncBridge
+      .fetchStudentGrades({
+        studentProfileId: currentUser?.id,
+        studentId: currentUser?.student_id || undefined,
+      })
+      .then((rows) => {
+        if (!cancelled) setStudentGrades(rows);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogTick, currentUser?.id, currentUser?.student_id, isDemoMode]);
 
   const catalogData = useMemo(() => {
     void catalogTick;
@@ -153,6 +174,7 @@ export default function AdvisingPage() {
         effectiveMode: effectiveAdvisingState.effectiveMode,
         lockedCourseCodes: effectiveAdvisingState.lockedCourseCodes,
         approvedSubmissions: advisingService.getSubmissions(),
+        studentGrades,
       });
     }
 
@@ -167,7 +189,7 @@ export default function AdvisingPage() {
       isSchoolOrCollege,
       activeOfferings: offerings,
     };
-  }, [catalogTick, currentUser, isDemoMode]);
+  }, [catalogTick, currentUser, isDemoMode, studentGrades]);
 
   const {
     student,
@@ -340,6 +362,19 @@ export default function AdvisingPage() {
       return;
     }
 
+    const targetCourse = activeOfferings.find((c) => c.code === courseCode);
+    const alreadyInBasket = effectiveSelectedItems.some(
+      (item) => item.courseCode === courseCode
+    );
+    if (!alreadyInBasket && targetCourse && !targetCourse.prereqMet) {
+      setToast({
+        open: true,
+        tone: "warning",
+        message: `Cannot add ${courseCode}: prerequisite (${targetCourse.prerequisites.join(", ") || "required course"}) has not been cleared.`,
+      });
+      return;
+    }
+
     setSelectedItems(() => {
       const base = effectiveSelectedItems;
       const exists = base.some((item) => item.courseCode === courseCode);
@@ -377,6 +412,16 @@ export default function AdvisingPage() {
       return;
     }
     if (status !== "draft") return;
+
+    const targetCourse = activeOfferings.find((c) => c.code === courseCode);
+    if (targetCourse && !targetCourse.prereqMet) {
+      setToast({
+        open: true,
+        tone: "warning",
+        message: `Cannot select ${courseCode}: prerequisite (${targetCourse.prerequisites.join(", ") || "required course"}) has not been cleared.`,
+      });
+      return;
+    }
 
     setSelectedItems(() => {
       const base = effectiveSelectedItems;

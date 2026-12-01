@@ -17,7 +17,7 @@ import { Toast } from "@/components/ui/Toast";
 import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { supabaseSyncBridge, type SyncMfaStatus } from "@/lib/supabase/syncBridge";
 import {
   GeneralTab,
   TeachingTab,
@@ -26,6 +26,49 @@ import {
   type SettingsTab,
   type SettingsFormState,
 } from "@/components/settings";
+
+function extractNotificationPrefs(
+  raw: Record<string, unknown> | null | undefined
+): Partial<SettingsFormState> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Partial<SettingsFormState> = {};
+  if (typeof raw.studentDirectMessages === "boolean") {
+    out.studentDirectMessages = raw.studentDirectMessages;
+  }
+  if (typeof raw.examControllerCirculars === "boolean") {
+    out.examControllerCirculars = raw.examControllerCirculars;
+  }
+  if (typeof raw.upcomingClassReminders === "boolean") {
+    out.upcomingClassReminders = raw.upcomingClassReminders;
+  }
+  if (typeof raw.gradeSubmissionDeadlines === "boolean") {
+    out.gradeSubmissionDeadlines = raw.gradeSubmissionDeadlines;
+  }
+  if (
+    raw.emailDigest === "Instant" ||
+    raw.emailDigest === "Daily" ||
+    raw.emailDigest === "Off"
+  ) {
+    out.emailDigest = raw.emailDigest;
+  }
+  if (typeof raw.emailAlerts === "boolean") out.emailAlerts = raw.emailAlerts;
+  if (typeof raw.smsAlerts === "boolean") out.smsAlerts = raw.smsAlerts;
+  if (typeof raw.routineUpdates === "boolean") out.routineUpdates = raw.routineUpdates;
+  return out;
+}
+
+function buildNotificationPrefsPayload(form: SettingsFormState): Record<string, unknown> {
+  return {
+    studentDirectMessages: form.studentDirectMessages,
+    examControllerCirculars: form.examControllerCirculars,
+    upcomingClassReminders: form.upcomingClassReminders,
+    gradeSubmissionDeadlines: form.gradeSubmissionDeadlines,
+    emailDigest: form.emailDigest,
+    emailAlerts: form.emailAlerts,
+    smsAlerts: form.smsAlerts,
+    routineUpdates: form.routineUpdates,
+  };
+}
 
 export default function SettingsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
@@ -63,6 +106,7 @@ export default function SettingsPage() {
     ? currentUser?.emergency_phone || "Next of Kin: Not provided"
     : student.emergencyPhone;
 
+  const isLiveMfa = !isDemoMode && supabaseSyncBridge.isLive();
   const initialForm = useMemo<SettingsFormState>(
     () => ({
       displayName: resolvedName,
@@ -85,21 +129,48 @@ export default function SettingsPage() {
       emailAlerts: true,
       smsAlerts: false,
       routineUpdates: true,
-      twoFactor: true,
+      twoFactor: isDemoMode,
+      ...extractNotificationPrefs(currentUser?.notification_preferences),
     }),
-    [resolvedName, resolvedPhone, resolvedEmergency, faculty.office]
+    [
+      currentUser?.notification_preferences,
+      faculty.office,
+      isDemoMode,
+      resolvedEmergency,
+      resolvedName,
+      resolvedPhone,
+    ]
   );
 
   const [savedSnapshot, setSavedSnapshot] = useState<SettingsFormState>(initialForm);
   const [form, setForm] = useState<SettingsFormState>(initialForm);
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [mfaStatus, setMfaStatus] = useState<SyncMfaStatus | null>(null);
+  const [mfaLoading, setMfaLoading] = useState<boolean>(isLiveMfa);
 
   const settingsStorageKey = useMemo(
     () => `unicampus:user-settings:${currentUser?.id || "default"}`,
     [currentUser?.id]
   );
 
+  const refreshMfaStatus = useCallback(async () => {
+    if (!isLiveMfa) {
+      setMfaLoading(false);
+      return;
+    }
+    setMfaLoading(true);
+    try {
+      const status = await supabaseSyncBridge.getMfaStatus();
+      setMfaStatus(status);
+      setForm((prev) => ({ ...prev, twoFactor: status.enabled }));
+      setSavedSnapshot((prev) => ({ ...prev, twoFactor: status.enabled }));
+    } finally {
+      setMfaLoading(false);
+    }
+  }, [isLiveMfa]);
+
   useEffect(() => {
+    const dbPrefs = extractNotificationPrefs(currentUser?.notification_preferences);
     try {
       const raw = localStorage.getItem(settingsStorageKey);
       if (raw) {
@@ -107,13 +178,21 @@ export default function SettingsPage() {
         const merged: SettingsFormState = {
           ...initialForm,
           ...parsed,
+          ...dbPrefs,
           displayName: parsed.displayName || initialForm.displayName,
           phone: parsed.phone || initialForm.phone,
           emergencyContact: parsed.emergencyContact || initialForm.emergencyContact,
+          twoFactor: isLiveMfa ? initialForm.twoFactor : Boolean(parsed.twoFactor ?? initialForm.twoFactor),
         };
         queueMicrotask(() => {
-          setForm(merged);
-          setSavedSnapshot(merged);
+          setForm((prev) => ({
+            ...merged,
+            twoFactor: isLiveMfa ? prev.twoFactor : merged.twoFactor,
+          }));
+          setSavedSnapshot((prev) => ({
+            ...merged,
+            twoFactor: isLiveMfa ? prev.twoFactor : merged.twoFactor,
+          }));
         });
         return;
       }
@@ -121,10 +200,22 @@ export default function SettingsPage() {
       // ignore storage errors
     }
     queueMicrotask(() => {
-      setForm(initialForm);
-      setSavedSnapshot(initialForm);
+      setForm((prev) => ({
+        ...initialForm,
+        twoFactor: isLiveMfa ? prev.twoFactor : initialForm.twoFactor,
+      }));
+      setSavedSnapshot((prev) => ({
+        ...initialForm,
+        twoFactor: isLiveMfa ? prev.twoFactor : initialForm.twoFactor,
+      }));
     });
-  }, [initialForm, settingsStorageKey]);
+  }, [currentUser?.notification_preferences, initialForm, isLiveMfa, settingsStorageKey]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void refreshMfaStatus();
+    });
+  }, [refreshMfaStatus]);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -140,10 +231,15 @@ export default function SettingsPage() {
     tone: "success",
   });
 
-  const isDirty = useMemo(
-    () => JSON.stringify(form) !== JSON.stringify(savedSnapshot),
-    [form, savedSnapshot]
-  );
+  const isDirty = useMemo(() => {
+    if (isLiveMfa) {
+      return (
+        JSON.stringify({ ...form, twoFactor: false }) !==
+        JSON.stringify({ ...savedSnapshot, twoFactor: false })
+      );
+    }
+    return JSON.stringify(form) !== JSON.stringify(savedSnapshot);
+  }, [form, isLiveMfa, savedSnapshot]);
 
   const updateField = useCallback(
     <K extends keyof SettingsFormState>(key: K, value: SettingsFormState[K]) => {
@@ -152,7 +248,7 @@ export default function SettingsPage() {
     []
   );
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (isMaintenanceLocked) {
       setToast({
         open: true,
@@ -168,21 +264,32 @@ export default function SettingsPage() {
       // ignore storage errors
     }
     if (currentUser?.id) {
+      const notificationPrefs = buildNotificationPrefsPayload(form);
       adminService.updateProfile(
         currentUser.id,
         {
           full_name: form.displayName.trim() || currentUser.full_name,
           phone: form.phone.trim() || currentUser.phone,
           emergency_phone: form.emergencyContact.trim() || currentUser.emergency_phone,
+          notification_preferences: notificationPrefs,
         },
         form.displayName.trim() || currentUser.full_name
       );
-      if (!isDemoMode && supabaseSyncBridge.isLive()) {
-        void supabaseSyncBridge.updateSelfProfile(currentUser.id, {
+      if (isLiveMfa) {
+        const ok = await supabaseSyncBridge.updateSelfProfile(currentUser.id, {
           full_name: form.displayName.trim() || currentUser.full_name,
           phone: form.phone.trim() || currentUser.phone,
           emergency_phone: form.emergencyContact.trim() || currentUser.emergency_phone,
+          notification_preferences: notificationPrefs,
         });
+        if (!ok) {
+          setToast({
+            open: true,
+            tone: "danger",
+            message: "Saved locally, but could not sync profile preferences to Supabase.",
+          });
+          return;
+        }
       }
     }
     setToast({
@@ -384,7 +491,7 @@ export default function SettingsPage() {
             variant="primary"
             size="sm"
             disabled={!isDirty || isMaintenanceLocked}
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             className={
               isDirty && !isMaintenanceLocked
                 ? "bg-brand text-on-brand hover:bg-brand-hover"
@@ -441,14 +548,26 @@ export default function SettingsPage() {
 
         {activeTab === "security" && (
           <SecurityTab
-            twoFactor={form.twoFactor}
+            twoFactor={isLiveMfa ? Boolean(mfaStatus?.enabled) : form.twoFactor}
             currentPassword={currentPassword}
             newPassword={newPassword}
             confirmPassword={confirmPassword}
             otherSessionsActive={otherSessionsActive}
             isDemoMode={isDemoMode}
+            isLiveMfa={isLiveMfa}
+            mfaLoading={mfaLoading}
+            mfaStatus={mfaStatus}
             isMaintenanceLocked={isMaintenanceLocked}
-            onToggleTwoFactor={(val) => updateField("twoFactor", val)}
+            onToggleTwoFactor={(val) => {
+              updateField("twoFactor", val);
+              if (isLiveMfa) {
+                setSavedSnapshot((prev) => ({ ...prev, twoFactor: val }));
+              }
+            }}
+            onRefreshMfa={refreshMfaStatus}
+            onNotify={(message, tone = "success") =>
+              setToast({ open: true, message, tone })
+            }
             onCurrentPasswordChange={setCurrentPassword}
             onNewPasswordChange={setNewPassword}
             onConfirmPasswordChange={setConfirmPassword}

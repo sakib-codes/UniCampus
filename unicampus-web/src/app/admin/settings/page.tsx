@@ -70,7 +70,7 @@ type SettingsTab =
 const emptySubscribe = () => () => {};
 
 export type { AdminSettingsData };
-export const DEFAULT_SETTINGS: AdminSettingsData = DEFAULT_ADMIN_SETTINGS;
+const DEFAULT_SETTINGS: AdminSettingsData = DEFAULT_ADMIN_SETTINGS;
 
 export default function AdminSettingsPage() {
   const { theme, setTheme } = useTheme();

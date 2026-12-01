@@ -13,7 +13,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
-import { ScheduleSlot } from "./routineData";
+import { resolveClassroomLink, ScheduleSlot } from "./routineData";
 
 export interface DailySlotCardProps {
   slot: ScheduleSlot;
@@ -24,8 +24,14 @@ export interface DailySlotCardProps {
 export const DailySlotCard = memo(function DailySlotCard({
   slot,
   index,
-  onNotify,
 }: DailySlotCardProps) {
+  const classroom = resolveClassroomLink(
+    slot.courseCode,
+    slot.meetingUrl ?? slot.primaryAction?.href
+  );
+  const materialsHref = slot.courseCode
+    ? `/materials?course=${encodeURIComponent(slot.courseCode)}`
+    : slot.secondaryAction?.href || "/materials";
   if (slot.isBreak) {
     return (
       <div className="w-full bg-surface-2 border border-dashed border-line rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between text-xs text-fg-muted gap-2">
@@ -118,29 +124,37 @@ export const DailySlotCard = memo(function DailySlotCard({
           <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
             {slot.secondaryAction && (
               <Link
-                href={slot.secondaryAction.href || "/materials"}
+                href={materialsHref}
                 className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
                 <FolderOpen className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
                 <span>Materials</span>
               </Link>
             )}
-            {slot.primaryAction && (
-              <button
-                type="button"
-                title={slot.primaryAction.label}
-                aria-label={slot.primaryAction.label}
-                onClick={() =>
-                  onNotify?.(
-                    `Live lecture room ready for ${slot.courseCode} with ${slot.instructorName || "Instructor"} (${slot.room}).`
-                  )
-                }
-                className="min-h-[44px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <Video className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Join Live</span>
-              </button>
-            )}
+            {slot.primaryAction &&
+              (classroom.isExternal ? (
+                <a
+                  href={classroom.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={slot.primaryAction.label}
+                  aria-label={slot.primaryAction.label}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Join Live</span>
+                </a>
+              ) : (
+                <Link
+                  href={classroom.href}
+                  title={slot.primaryAction.label}
+                  aria-label={slot.primaryAction.label}
+                  className="min-h-[44px] px-3.5 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Classroom</span>
+                </Link>
+              ))}
           </div>
         </div>
       </div>
@@ -239,29 +253,37 @@ export const DailySlotCard = memo(function DailySlotCard({
         <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
           {slot.secondaryAction && (
             <Link
-              href={slot.secondaryAction.href || "/materials"}
+              href={materialsHref}
               className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <FolderOpen className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
               <span>Materials</span>
             </Link>
           )}
-          {slot.primaryAction && (
-            <button
-              type="button"
-              title={slot.primaryAction.label}
-              aria-label={slot.primaryAction.label}
-              onClick={() =>
-                onNotify?.(
-                  `${slot.courseCode} (${slot.courseTitle}) is scheduled in ${slot.room} with ${slot.instructorName || "Instructor"}.`
-                )
-              }
-              className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
-              <span>Classroom</span>
-            </button>
-          )}
+          {slot.primaryAction &&
+            (classroom.isExternal ? (
+              <a
+                href={classroom.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={slot.primaryAction.label}
+                aria-label={slot.primaryAction.label}
+                className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
+                <span>Classroom</span>
+              </a>
+            ) : (
+              <Link
+                href={classroom.href}
+                title={slot.primaryAction.label}
+                aria-label={slot.primaryAction.label}
+                className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-fg-muted" aria-hidden="true" />
+                <span>Classroom</span>
+              </Link>
+            ))}
         </div>
       </div>
     </div>

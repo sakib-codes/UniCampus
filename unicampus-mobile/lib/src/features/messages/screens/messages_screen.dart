@@ -1,16 +1,442 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
+import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
+import '../../auth/controllers/auth_controller.dart';
 import 'chat_thread_screen.dart';
 
-class MessagesScreen extends StatelessWidget {
+class MessagesScreen extends StatefulWidget {
   const MessagesScreen({super.key});
+
+  @override
+  State<MessagesScreen> createState() => _MessagesScreenState();
+}
+
+class _MessagesScreenState extends State<MessagesScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+
+  List<UserProfile> _directory = const [];
+  List<PeerStudent> _activePeers = List.from(MockData.peers);
+  List<Conversation> _conversations = List.from(MockData.conversations);
+  StreamSubscription<List<Map<String, dynamic>>>? _dmSub;
+  bool _isLoading = false;
+
+  String get _currentUid =>
+      SupabaseService.instance.currentUser?.id ?? AuthController.instance.user.id;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SupabaseService.instance.isLiveMode) {
+      _conversations = const [];
+      _activePeers = const [];
+      _initLiveMessaging();
+    }
+  }
+
+  Future<void> _initLiveMessaging() async {
+    final supabase = SupabaseService.instance;
+    final uid = _currentUid;
+    if (!supabase.isLiveMode || supabase.client == null || uid.isEmpty) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final dir = await supabase.getCampusDirectory();
+      final messages = await supabase.fetchDirectMessages(uid);
+      if (!mounted) return;
+      _directory = dir.where((p) => p.id != uid).toList();
+      _activePeers = _directory.take(12).map(PeerStudent.fromSupabase).toList();
+      _rebuildLiveConversations(messages);
+
+      _dmSub?.cancel();
+      _dmSub = supabase.streamDirectMessages(uid).listen((rows) {
+        if (!mounted) return;
+        _rebuildLiveConversations(rows);
+      }, onError: (_) {});
+    } catch (_) {
+      // Leave empty live state cleanly on offline error.
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  void _rebuildLiveConversations(List<Map<String, dynamic>> rows) {
+    final uid = _currentUid;
+    final byPeer = <String, List<Map<String, dynamic>>>{};
+
+    for (final row in rows) {
+      final senderId = (row['sender_id'] ?? '').toString();
+      final recipientId = (row['recipient_id'] ?? '').toString();
+      if (senderId.isEmpty || recipientId.isEmpty) continue;
+      final peerId = senderId == uid ? recipientId : senderId;
+      byPeer.putIfAbsent(peerId, () => <Map<String, dynamic>>[]).add(row);
+    }
+
+    final dirById = {for (final p in _directory) p.id: p};
+    final built = <({Conversation conv, DateTime latestAt})>[];
+
+    byPeer.forEach((peerId, msgs) {
+      msgs.sort((a, b) {
+        final da = DateTime.tryParse((a['created_at'] ?? '').toString()) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final db = DateTime.tryParse((b['created_at'] ?? '').toString()) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        return da.compareTo(db);
+      });
+      final latest = msgs.last;
+      final profile = dirById[peerId];
+      final fallbackName = (latest['sender_id'] == uid
+              ? latest['recipient_name']
+              : latest['sender_name'])
+          ?.toString();
+      final peerName = (profile?.name.isNotEmpty ?? false)
+          ? profile!.name
+          : (fallbackName?.isNotEmpty == true ? fallbackName! : 'Campus Member');
+      final peerRole = profile != null
+          ? (profile.designation ?? '${profile.role.label} • ${profile.department}')
+          : 'UniCampus Directory';
+      final body = (latest['body'] ?? '').toString().trim();
+      final hasAttachment =
+          (latest['attachment_url'] ?? '').toString().trim().isNotEmpty;
+      final lastMessage = body.isNotEmpty
+          ? body
+          : (hasAttachment ? '📎 Attachment' : 'Message');
+      final unread = msgs
+          .where((m) => m['recipient_id'] == uid && m['is_read'] != true)
+          .length;
+      final latestAt =
+          DateTime.tryParse((latest['created_at'] ?? '').toString()) ??
+              DateTime.fromMillisecondsSinceEpoch(0);
+      final threadId = (latest['thread_id'] ?? '').toString().isNotEmpty
+          ? latest['thread_id'].toString()
+          : SupabaseService.buildCanonicalThreadId(uid, peerId);
+
+      built.add((
+        latestAt: latestAt,
+        conv: Conversation(
+          id: peerId,
+          peerId: peerId,
+          threadId: threadId,
+          peerName: peerName,
+          peerRole: peerRole,
+          avatar: profile?.avatarUrl ?? '',
+          lastMessage: lastMessage,
+          timestamp: _formatConvTimestamp(latest['created_at']),
+          unreadCount: unread,
+          isOnline: (profile?.availabilityStatus ?? '').toLowerCase() ==
+                  'online' ||
+              (profile?.availabilityStatus ?? '').toLowerCase() == 'available',
+        ),
+      ));
+    });
+
+    built.sort((a, b) => b.latestAt.compareTo(a.latestAt));
+    setState(() {
+      _conversations = built.map((e) => e.conv).toList();
+    });
+  }
+
+  String _formatConvTimestamp(dynamic raw) {
+    final dt = DateTime.tryParse(raw?.toString() ?? '')?.toLocal();
+    if (dt == null) return 'Now';
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final date = DateTime(dt.year, dt.month, dt.day);
+    if (date == today) {
+      final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+      final m = dt.minute.toString().padLeft(2, '0');
+      final ap = dt.hour >= 12 ? 'PM' : 'AM';
+      return '$h:$m $ap';
+    }
+    if (date == today.subtract(const Duration(days: 1))) {
+      return 'Yesterday';
+    }
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${months[dt.month - 1]} ${dt.day}';
+  }
+
+  @override
+  void dispose() {
+    _dmSub?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _openConversation(Conversation conv) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatThreadScreen(conversation: conv),
+      ),
+    );
+  }
+
+  void _showNewMessageSheet(BuildContext context, AppColors colors) {
+    final isLive = SupabaseService.instance.isLiveMode;
+    final uid = _currentUid;
+    final contacts = isLive
+        ? _directory
+            .map(
+              (p) => (
+                id: p.id,
+                name: p.name,
+                subtitle: p.designation ?? '${p.role.label} • ${p.department}',
+                avatar: p.avatarUrl,
+                isOnline: (p.availabilityStatus ?? '').toLowerCase() ==
+                        'online' ||
+                    (p.availabilityStatus ?? '').toLowerCase() == 'available',
+              ),
+            )
+            .toList()
+        : [
+            ...MockData.faculty.map(
+              (f) => (
+                id: f.id,
+                name: f.name,
+                subtitle: '${f.designation} • ${f.department}',
+                avatar: f.avatar,
+                isOnline: f.status.toLowerCase() == 'in office' ||
+                    f.status.toLowerCase() == 'available',
+              ),
+            ),
+            ...MockData.peers.map(
+              (s) => (
+                id: s.id,
+                name: s.name,
+                subtitle: '${s.roll} • ${s.department}',
+                avatar: s.avatar,
+                isOnline: s.isOnline,
+              ),
+            ),
+          ];
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: colors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius:
+            BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
+      ),
+      builder: (ctx) {
+        var sheetQuery = '';
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final q = sheetQuery.trim().toLowerCase();
+            final filteredContacts = contacts
+                .where(
+                  (c) =>
+                      q.isEmpty ||
+                      c.name.toLowerCase().contains(q) ||
+                      c.subtitle.toLowerCase().contains(q),
+                )
+                .toList();
+
+            return DraggableScrollableSheet(
+              initialChildSize: 0.7,
+              minChildSize: 0.45,
+              maxChildSize: 0.92,
+              expand: false,
+              builder: (_, scrollCtrl) {
+                final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
+                return SafeArea(
+                  top: false,
+                  child: CustomScrollView(
+                    controller: scrollCtrl,
+                    slivers: [
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.lg,
+                          AppSpacing.lg,
+                          AppSpacing.lg,
+                          AppSpacing.md,
+                        ),
+                        sliver: SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Center(
+                                child: Container(
+                                  width: 36,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: colors.line,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.lg),
+                              Text(
+                                'New Direct Message',
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.fg,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Select a student or faculty member to start chatting',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.fgMuted,
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.md),
+                              TextField(
+                                onChanged: (v) =>
+                                    setSheetState(() => sheetQuery = v),
+                                style: TextStyle(fontSize: 14, color: colors.fg),
+                                decoration: InputDecoration(
+                                  prefixIcon: Icon(
+                                    Icons.search,
+                                    color: colors.brand,
+                                  ),
+                                  hintText: 'Search directory by name or role...',
+                                  hintStyle: TextStyle(color: colors.fgSubtle),
+                                  filled: true,
+                                  fillColor: colors.surface2,
+                                  border: OutlineInputBorder(
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadius.md),
+                                    borderSide: BorderSide(color: colors.line),
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadius.md),
+                                    borderSide: BorderSide(color: colors.line),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (filteredContacts.isEmpty)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            AppSpacing.lg,
+                            AppSpacing.xl,
+                            AppSpacing.lg,
+                            bottomInset + AppSpacing.lg,
+                          ),
+                          sliver: SliverToBoxAdapter(
+                            child: Center(
+                              child: Text(
+                                'No campus contacts found',
+                                style: TextStyle(color: colors.fgMuted),
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(
+                            AppSpacing.sm,
+                            0,
+                            AppSpacing.sm,
+                            bottomInset + AppSpacing.lg,
+                          ),
+                          sliver: SliverList(
+                            delegate: SliverChildBuilderDelegate(
+                              (_, idx) {
+                                final c = filteredContacts[idx];
+                                return ListTile(
+                                  leading: UcAvatar(
+                                    name: c.name,
+                                    imageUrl: c.avatar,
+                                    size: 42,
+                                    showOnlineDot: true,
+                                    isOnline: c.isOnline,
+                                  ),
+                                  title: Text(
+                                    c.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.fg,
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    c.subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: colors.fgMuted,
+                                    ),
+                                  ),
+                                  trailing: Icon(
+                                    Icons.chevron_right,
+                                    color: colors.fgMuted,
+                                  ),
+                                  onTap: () {
+                                    Navigator.pop(ctx);
+                                    final threadId = isLive &&
+                                            SupabaseService.isValidUuid(uid) &&
+                                            SupabaseService.isValidUuid(c.id)
+                                        ? SupabaseService.buildCanonicalThreadId(
+                                            uid,
+                                            c.id,
+                                          )
+                                        : null;
+                                    _openConversation(
+                                      Conversation(
+                                        id: c.id,
+                                        peerId: c.id,
+                                        threadId: threadId,
+                                        peerName: c.name,
+                                        peerRole: c.subtitle,
+                                        avatar: c.avatar,
+                                        lastMessage: 'Start a conversation...',
+                                        timestamp: 'Now',
+                                        isOnline: c.isOnline,
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                              childCount: filteredContacts.length,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final q = _searchQuery.trim().toLowerCase();
+    final filteredConversations = _conversations.where((conv) {
+      if (q.isEmpty) return true;
+      return conv.peerName.toLowerCase().contains(q) ||
+          conv.peerRole.toLowerCase().contains(q) ||
+          conv.lastMessage.toLowerCase().contains(q);
+    }).toList();
 
     return Scaffold(
       backgroundColor: colors.canvas,
@@ -19,111 +445,172 @@ class MessagesScreen extends StatelessWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_note_outlined),
-            onPressed: () {},
+            tooltip: 'New Direct Message',
+            onPressed: () {
+              AppHaptics.light();
+              _showNewMessageSheet(context, colors);
+            },
           ),
         ],
       ),
-      body: Column(
-        children: [
-          // Search input
-          Padding(
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            child: const UcSearchInput(
-              hintText: 'Search conversations & groups...',
-            ),
-          ),
-          // Online Active Notes Rail (Instagram Style)
-          SizedBox(
-            height: 96,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-              itemCount: MockData.peers.length,
-              separatorBuilder: (context, index) => const SizedBox(width: AppSpacing.md),
-              itemBuilder: (context, index) {
-                final peer = MockData.peers[index];
-                return Column(
-                  children: [
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        UcAvatar(
-                          name: peer.name,
-                          imageUrl: peer.avatar,
-                          size: 52,
-                          showOnlineDot: true,
-                          isOnline: peer.isOnline,
-                        ),
-                        if (peer.note.isNotEmpty)
-                          Positioned(
-                            top: -6,
-                            right: -10,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: colors.surface,
-                                borderRadius: BorderRadius.circular(AppRadius.pill),
-                                border: Border.all(color: colors.line, width: 1.0),
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Column(
+              children: [
+                // Search input
+                Padding(
+                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  child: UcSearchInput(
+                    controller: _searchController,
+                    hintText: 'Search conversations & groups...',
+                    onChanged: (val) => setState(() => _searchQuery = val),
+                    onClear: () {
+                      _searchController.clear();
+                      setState(() => _searchQuery = '');
+                    },
+                  ),
+                ),
+                // Online Active Notes Rail (Instagram Style)
+                if (_activePeers.isNotEmpty) ...[
+                  SizedBox(
+                    height: 96,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                      itemCount: _activePeers.length,
+                      separatorBuilder: (context, index) =>
+                          const SizedBox(width: AppSpacing.md),
+                      itemBuilder: (context, index) {
+                        final peer = _activePeers[index];
+                        return GestureDetector(
+                          onTap: () {
+                            final uid = _currentUid;
+                            final isLive = SupabaseService.instance.isLiveMode;
+                            final threadId = isLive &&
+                                    SupabaseService.isValidUuid(uid) &&
+                                    SupabaseService.isValidUuid(peer.id)
+                                ? SupabaseService.buildCanonicalThreadId(
+                                    uid, peer.id)
+                                : null;
+                            _openConversation(
+                              Conversation(
+                                id: peer.id,
+                                peerId: peer.id,
+                                threadId: threadId,
+                                peerName: peer.name,
+                                peerRole: '${peer.roll} • ${peer.department}',
+                                avatar: peer.avatar,
+                                lastMessage: peer.note.isNotEmpty
+                                    ? peer.note
+                                    : 'Start a conversation...',
+                                timestamp: 'Now',
+                                isOnline: peer.isOnline,
                               ),
-                              child: Text(
-                                peer.note.length > 12
-                                    ? '${peer.note.substring(0, 10)}..'
-                                    : peer.note,
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w600,
-                                  color: colors.fg,
+                            );
+                          },
+                          child: Column(
+                            children: [
+                              Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  UcAvatar(
+                                    name: peer.name,
+                                    imageUrl: peer.avatar,
+                                    size: 52,
+                                    showOnlineDot: true,
+                                    isOnline: peer.isOnline,
+                                  ),
+                                  if (peer.note.isNotEmpty)
+                                    Positioned(
+                                      top: -6,
+                                      right: -10,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: colors.surface,
+                                          borderRadius: BorderRadius.circular(
+                                              AppRadius.pill),
+                                          border: Border.all(
+                                              color: colors.line, width: 1.0),
+                                        ),
+                                        child: Text(
+                                          peer.note.length > 12
+                                              ? '${peer.note.substring(0, 10)}..'
+                                              : peer.note,
+                                          style: TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w600,
+                                            color: colors.fg,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              SizedBox(
+                                width: 60,
+                                child: Text(
+                                  peer.name.split(' ')[0],
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                    color: colors.fg,
+                                  ),
                                 ),
                               ),
-                            ),
+                            ],
                           ),
-                      ],
+                        );
+                      },
                     ),
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      width: 60,
-                      child: Text(
-                        peer.name.split(' ')[0],
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                          color: colors.fg,
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
+                  ),
+                  const Divider(),
+                ],
+              ],
             ),
           ),
-          const Divider(),
           // Conversation List (WhatsApp Style)
-          Expanded(
-            child: ListView.separated(
-              itemCount: MockData.conversations.length,
+          if (_isLoading)
+            const SliverFillRemaining(
+              hasScrollBody: false,
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (filteredConversations.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: UcEmptyState(
+                icon: Icons.chat_bubble_outline,
+                title: 'No conversations found',
+                subtitle: q.isEmpty
+                    ? 'Tap the compose icon above to start messaging peers or faculty.'
+                    : 'No matches for "$_searchQuery".',
+                actionLabel: 'New Message',
+                onAction: () => _showNewMessageSheet(context, colors),
+              ),
+            )
+          else
+            SliverList.separated(
+              itemCount: filteredConversations.length,
               separatorBuilder: (context, index) => Divider(
                 indent: 78,
                 color: colors.line,
                 height: 1,
               ),
               itemBuilder: (context, index) {
-                final conv = MockData.conversations[index];
+                final conv = filteredConversations[index];
                 return ListTile(
                   contentPadding: const EdgeInsets.symmetric(
                     horizontal: AppSpacing.lg,
                     vertical: 4,
                   ),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => ChatThreadScreen(conversation: conv),
-                      ),
-                    );
-                  },
+                  onTap: () => _openConversation(conv),
                   leading: UcAvatar(
                     name: conv.peerName,
                     imageUrl: conv.avatar,
@@ -181,7 +668,8 @@ class MessagesScreen extends StatelessWidget {
                               horizontal: 7, vertical: 2),
                           decoration: BoxDecoration(
                             color: colors.brand,
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                            borderRadius:
+                                BorderRadius.circular(AppRadius.pill),
                           ),
                           child: Text(
                             '${conv.unreadCount}',
@@ -197,7 +685,6 @@ class MessagesScreen extends StatelessWidget {
                 );
               },
             ),
-          ),
         ],
       ),
     );

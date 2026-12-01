@@ -101,6 +101,7 @@ interface DepartmentModalsProps {
       semester_name: string;
       credit_mode: SubjectCreditMode;
       is_optional_subject: boolean;
+      prerequisites?: string[];
     }
   ) => void;
   onDeleteSubject?: (subjectId?: string, code?: string) => void;
@@ -116,6 +117,11 @@ interface DepartmentModalsProps {
     courseCode: string,
     teacherId: string | null,
     teacherName: string | null
+  ) => void;
+  onUpdateSubjectPrerequisites?: (
+    subjectId: string,
+    courseCode: string,
+    prerequisites: string[]
   ) => void;
   onUpdateSemesterCount?: (deptId: string, totalSemesters: number) => void;
   selectedSettingsDept: DepartmentData | null;
@@ -188,6 +194,7 @@ export function DepartmentModals({
   onDeleteTerm,
   onToggleSubjectCreditMode,
   onAssignSubjectTeacher,
+  onUpdateSubjectPrerequisites,
   onUpdateSemesterCount,
   selectedSettingsDept,
   onCloseSettingsDept,
@@ -229,6 +236,9 @@ export function DepartmentModals({
   const [newCourseCreditMode, setNewCourseCreditMode] =
     useState<SubjectCreditMode>("closed");
   const [newCourseOptional, setNewCourseOptional] = useState(false);
+  const [newCoursePrereqs, setNewCoursePrereqs] = useState("");
+  const [editingPrereqCourseId, setEditingPrereqCourseId] = useState<string | null>(null);
+  const [editingPrereqInput, setEditingPrereqInput] = useState("");
   const [gradebookPolicies, setGradebookPolicies] = useState(() =>
     adminService.getGradebookPolicies()
   );
@@ -293,6 +303,9 @@ export function DepartmentModals({
             : "closed";
         setNewCourseCreditMode(defaultSubMode);
         setNewCourseOptional(false);
+        setNewCoursePrereqs("");
+        setEditingPrereqCourseId(null);
+        setEditingPrereqInput("");
         setNewCourseCredit(
           selectedCurriculumDept.programTier === "primary" ||
             selectedCurriculumDept.programTier === "secondary" ||
@@ -358,6 +371,15 @@ export function DepartmentModals({
       ? 0
       : 3.0;
 
+    const parsedPrereqs = Array.from(
+      new Set(
+        newCoursePrereqs
+          .split(/[,\s]+/)
+          .map((code) => code.trim().toUpperCase())
+          .filter((code) => Boolean(code) && code !== newCourseCode.trim().toUpperCase())
+      )
+    );
+
     onCreateSubject?.(selectedCurriculumDept.id, {
       code: newCourseCode.trim().toUpperCase(),
       title: newCourseTitle.trim(),
@@ -366,10 +388,12 @@ export function DepartmentModals({
       semester_name: activeSemester,
       credit_mode: newCourseCreditMode,
       is_optional_subject: newCourseOptional,
+      prerequisites: parsedPrereqs,
     });
     setNewCourseCode("");
     setNewCourseTitle("");
     setNewCourseOptional(false);
+    setNewCoursePrereqs("");
     setIsAddingCourse(false);
   };
 
@@ -1058,6 +1082,24 @@ export function DepartmentModals({
                         />
                       </div>
 
+                      {/* Prerequisites Input */}
+                      <div>
+                        <label
+                          htmlFor="new-course-prereqs"
+                          className="block text-xs font-semibold text-fg-muted mb-1"
+                        >
+                          Prerequisites (Comma-separated course codes, optional)
+                        </label>
+                        <input
+                          id="new-course-prereqs"
+                          type="text"
+                          placeholder="e.g. CSE-1101, CSE-2101"
+                          value={newCoursePrereqs}
+                          onChange={(e) => setNewCoursePrereqs(e.target.value)}
+                          className="w-full min-h-[44px] bg-surface border border-line rounded-lg px-3 py-1.5 text-xs font-mono text-fg focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+                        />
+                      </div>
+
                       <div className="flex justify-end gap-2 pt-1">
                         <button
                           type="button"
@@ -1121,6 +1163,66 @@ export function DepartmentModals({
                             <div className="font-semibold text-xs text-fg truncate">
                               {course.title}
                             </div>
+                            {course.prerequisites && course.prerequisites.length > 0 && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-fg-muted">
+                                <span>Prereqs:</span>
+                                {course.prerequisites.map((pre) => (
+                                  <span
+                                    key={pre}
+                                    className="font-mono px-1.5 py-0.5 rounded bg-surface border border-line text-fg"
+                                  >
+                                    {pre}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {course.id &&
+                              onUpdateSubjectPrerequisites &&
+                              editingPrereqCourseId === course.id && (
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    aria-label={`Prerequisites for ${course.code}`}
+                                    placeholder="e.g. CSE-1101, CSE-2101"
+                                    value={editingPrereqInput}
+                                    onChange={(e) => setEditingPrereqInput(e.target.value)}
+                                    className="flex-1 min-w-[160px] min-h-[40px] bg-surface border border-line rounded-lg px-2.5 py-1 text-xs font-mono text-fg focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const parsed = Array.from(
+                                        new Set(
+                                          editingPrereqInput
+                                            .split(/[,\s]+/)
+                                            .map((c) => c.trim().toUpperCase())
+                                            .filter(
+                                              (c) =>
+                                                Boolean(c) &&
+                                                c !== course.code.trim().toUpperCase()
+                                            )
+                                        )
+                                      );
+                                      onUpdateSubjectPrerequisites(
+                                        course.id!,
+                                        course.code,
+                                        parsed
+                                      );
+                                      setEditingPrereqCourseId(null);
+                                    }}
+                                    className="min-h-[40px] px-3 rounded-lg bg-brand text-on-brand text-xs font-semibold cursor-pointer"
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPrereqCourseId(null)}
+                                    className="min-h-[40px] px-2.5 rounded-lg bg-surface border border-line text-xs text-fg-muted cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              )}
                             {course.id && allFaculty.length > 0 && (
                               <div className="mt-1.5 flex items-center gap-1.5">
                                 <span className="text-[11px] text-fg-muted shrink-0">
@@ -1271,6 +1373,25 @@ export function DepartmentModals({
                                 </>
                               )}
                             </button>
+
+                            {course.id && onUpdateSubjectPrerequisites && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingPrereqCourseId === course.id) {
+                                    setEditingPrereqCourseId(null);
+                                  } else {
+                                    setEditingPrereqCourseId(course.id!);
+                                    setEditingPrereqInput(
+                                      (course.prerequisites ?? []).join(", ")
+                                    );
+                                  }
+                                }}
+                                className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold bg-surface text-fg-muted hover:text-fg border border-line hover:bg-surface-2 transition-colors cursor-pointer"
+                              >
+                                Prereqs
+                              </button>
+                            )}
 
                             <button
                               type="button"

@@ -150,19 +150,27 @@ export function CourseOfferingCard({
           {course.sections.map((section) => {
             const isSectionActive = isSelected && selectedSectionId === section.id;
             const isSeatsFull = section.enrolledSeats >= section.totalSeats;
+            const isSectionDisabled = disabled || isSeatsFull || !course.prereqMet;
 
             return (
               <button
                 key={section.id}
                 type="button"
-                disabled={disabled || isSeatsFull}
-                onClick={() => onSelectSection(course.code, section.id)}
-                className={`p-3 rounded-xl border text-left transition-colors cursor-pointer relative ${
-                  isSectionActive
-                    ? "bg-brand-soft border-brand text-brand ring-1 ring-brand/30"
+                disabled={isSectionDisabled}
+                title={
+                  !course.prereqMet
+                    ? `Prerequisite missing: ${course.prerequisites.join(", ")} required`
                     : isSeatsFull
+                    ? "Section is full"
+                    : undefined
+                }
+                onClick={() => onSelectSection(course.code, section.id)}
+                className={`p-3 rounded-xl border text-left transition-colors relative ${
+                  isSectionActive
+                    ? "bg-brand-soft border-brand text-brand ring-1 ring-brand/30 cursor-pointer"
+                    : isSectionDisabled
                     ? "bg-canvas border-line text-fg-subtle opacity-60 cursor-not-allowed"
-                    : "bg-surface-2 border-line text-fg hover:border-brand/40"
+                    : "bg-surface-2 border-line text-fg hover:border-brand/40 cursor-pointer"
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-semibold mb-1">

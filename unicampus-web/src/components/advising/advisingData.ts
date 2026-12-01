@@ -11,6 +11,120 @@ import type {
   SubjectCreditMode,
 } from "@/types/admin";
 
+export interface PrerequisiteGradeRecord {
+  courseCode: string;
+  gpa: number;
+  letterGrade: string;
+  isSubmitted?: boolean;
+}
+
+export interface PrerequisiteEvaluationResult {
+  prerequisites: string[];
+  prereqMet: boolean;
+  missingPrerequisites: string[];
+  prereqGrade?: string;
+}
+
+export function normalizeCourseCode(code: string): string {
+  const collapsed = String(code ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-");
+  if (!collapsed) return "";
+  const match = collapsed.match(/^([A-Z]+)[-\s]*(\d+.*)$/);
+  if (match) {
+    return `${match[1]}-${match[2]}`;
+  }
+  return collapsed;
+}
+
+function deriveSectionSlug(sectionName: string): string {
+  const stripped = sectionName
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .trim();
+  const secMatch = stripped.match(/^sec(?:tion)?[\s_-]*(.+)$/i);
+  const rawToken = (secMatch ? secMatch[1] : stripped).trim();
+  const slug = rawToken.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug || "a";
+}
+
+export function hasPassedSubject(
+  courseCode: string,
+  studentGrades: ReadonlyArray<PrerequisiteGradeRecord>
+): boolean {
+  const target = normalizeCourseCode(courseCode);
+  if (!target) return false;
+  return studentGrades.some((g) => {
+    if (normalizeCourseCode(g.courseCode) !== target) return false;
+    if (g.isSubmitted === false) return false;
+    const letter = String(g.letterGrade || "").trim().toUpperCase();
+    return Number(g.gpa) > 0 && letter !== "F";
+  });
+}
+
+export function evaluatePrerequisites(
+  prerequisites: ReadonlyArray<string> | undefined | null,
+  studentGrades: ReadonlyArray<PrerequisiteGradeRecord> = []
+): PrerequisiteEvaluationResult {
+  const seen = new Set<string>();
+  const cleanPrereqs: string[] = [];
+  for (const raw of prerequisites ?? []) {
+    if (typeof raw !== "string") continue;
+    const normalized = normalizeCourseCode(raw);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    cleanPrereqs.push(normalized);
+  }
+
+  if (cleanPrereqs.length === 0) {
+    return {
+      prerequisites: [],
+      prereqMet: true,
+      missingPrerequisites: [],
+    };
+  }
+
+  const missingPrerequisites: string[] = [];
+  let bestPassingGrade: { gpa: number; letterGrade: string } | null = null;
+
+  for (const code of cleanPrereqs) {
+    const passed = hasPassedSubject(code, studentGrades);
+    if (!passed) {
+      missingPrerequisites.push(code);
+      continue;
+    }
+    const matchingPassing = studentGrades
+      .filter(
+        (g) =>
+          normalizeCourseCode(g.courseCode) === code &&
+          g.isSubmitted !== false &&
+          Number(g.gpa) > 0 &&
+          String(g.letterGrade || "").trim().toUpperCase() !== "F"
+      )
+      .sort((a, b) => Number(b.gpa) - Number(a.gpa))[0];
+    if (
+      matchingPassing &&
+      (!bestPassingGrade || Number(matchingPassing.gpa) > bestPassingGrade.gpa)
+    ) {
+      bestPassingGrade = {
+        gpa: Number(matchingPassing.gpa),
+        letterGrade: matchingPassing.letterGrade,
+      };
+    }
+  }
+
+  return {
+    prerequisites: cleanPrereqs,
+    prereqMet: missingPrerequisites.length === 0,
+    missingPrerequisites,
+    prereqGrade:
+      missingPrerequisites.length === 0 ? bestPassingGrade?.letterGrade : undefined,
+  };
+}
+
 export interface CourseSection {
   id: string;
   sectionName: string; // "Section A", "Section B", etc.
@@ -96,6 +210,7 @@ export function buildLiveAdvisingOfferings(options: {
     items: SelectedRegistrationItem[];
     status: string;
   }>;
+  studentGrades?: ReadonlyArray<PrerequisiteGradeRecord>;
 }): AdvisingCourse[] {
   const {
     subjects,
@@ -108,6 +223,7 @@ export function buildLiveAdvisingOfferings(options: {
     effectiveMode,
     lockedCourseCodes,
     approvedSubmissions = [],
+    studentGrades = [],
   } = options;
 
   if (subjects.length === 0) return [];
@@ -116,7 +232,8 @@ export function buildLiveAdvisingOfferings(options: {
   for (const sub of approvedSubmissions) {
     if (sub.status !== "approved") continue;
     for (const item of sub.items || []) {
-      const key = `${item.courseCode.toUpperCase()}::${item.sectionId}`;
+      const codeKey = normalizeCourseCode(item.courseCode) || item.courseCode.toUpperCase();
+      const key = `${codeKey}::${item.sectionId}`;
       seatCounts.set(key, (seatCounts.get(key) ?? 0) + 1);
     }
   }
@@ -152,8 +269,12 @@ export function buildLiveAdvisingOfferings(options: {
 
   return finalSubjects.map((sub, idx) => {
     const dept = deptMap.get(sub.department_id);
+    const subCodeNorm = normalizeCourseCode(sub.code) || sub.code.trim().toUpperCase();
+    const courseSlug = subCodeNorm.toLowerCase().replace(/\s+/g, "-").replace(/-+/g, "-");
     const matchingRoutines = routines.filter(
-      (r) => r.subject_code.toUpperCase() === sub.code.toUpperCase()
+      (r) =>
+        (normalizeCourseCode(r.subject_code) || r.subject_code.trim().toUpperCase()) ===
+        subCodeNorm
     );
 
     let sections: CourseSection[] = [];
@@ -166,15 +287,28 @@ export function buildLiveAdvisingOfferings(options: {
         groupedBySec.set(secKey, arr);
       }
 
-      sections = Array.from(groupedBySec.entries()).map(([secName, rows], sIdx) => {
+      const usedSecIds = new Set<string>();
+      sections = Array.from(groupedBySec.entries()).map(([secName, rows]) => {
         const first = rows[0];
         const days = Array.from(
           new Set(rows.map((r) => DAY_FULL_NAMES[r.day_of_week] || "Monday"))
         );
-        const secId = `${sub.code.toLowerCase()}-sec-${sIdx + 1}`;
+        const slug = deriveSectionSlug(secName);
+        const baseSecId = `${courseSlug}-sec-${slug}`;
+        let secId = baseSecId;
+        let dupIndex = 2;
+        while (usedSecIds.has(secId)) {
+          secId = `${baseSecId}-${dupIndex}`;
+          dupIndex += 1;
+        }
+        usedSecIds.add(secId);
+
+        const trimmedSec = secName.trim();
         return {
           id: secId,
-          sectionName: secName.startsWith("Sec") ? secName : `Section ${secName}`,
+          sectionName: trimmedSec.toLowerCase().startsWith("sec")
+            ? trimmedSec
+            : `Section ${trimmedSec}`,
           instructor:
             first.teacher_name ||
             sub.assigned_teacher_name ||
@@ -185,8 +319,7 @@ export function buildLiveAdvisingOfferings(options: {
           endMinutes: parseTimeMinutes(first.end_time),
           room: first.room || "Room 301",
           totalSeats: 45,
-          enrolledSeats:
-            seatCounts.get(`${sub.code.toUpperCase()}::${secId}`) ?? 0,
+          enrolledSeats: seatCounts.get(`${subCodeNorm}::${secId}`) ?? 0,
         };
       });
     } else {
@@ -199,7 +332,7 @@ export function buildLiveAdvisingOfferings(options: {
         const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
         return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${mer}`;
       };
-      const secId = `${sub.code.toLowerCase()}-sec-a`;
+      const secId = `${courseSlug}-sec-a`;
       sections = [
         {
           id: secId,
@@ -214,8 +347,7 @@ export function buildLiveAdvisingOfferings(options: {
           endMinutes: defaultEnd,
           room: sub.type === "Lab" ? `Lab ${(idx % 4) + 1}` : `Room ${301 + idx}`,
           totalSeats: 45,
-          enrolledSeats:
-            seatCounts.get(`${sub.code.toUpperCase()}::${secId}`) ?? 0,
+          enrolledSeats: seatCounts.get(`${subCodeNorm}::${secId}`) ?? 0,
         },
       ];
     }
@@ -236,6 +368,8 @@ export function buildLiveAdvisingOfferings(options: {
         ? lockedSet.has(sub.code)
         : resolvedCreditMode === "closed";
 
+    const prereqEval = evaluatePrerequisites(sub.prerequisites, studentGrades);
+
     return {
       code: sub.code,
       title: sub.title,
@@ -246,8 +380,9 @@ export function buildLiveAdvisingOfferings(options: {
       creditMode: resolvedCreditMode,
       isLocked,
       isOptionalSubject: Boolean(sub.is_optional_subject),
-      prerequisites: [],
-      prereqMet: true,
+      prerequisites: prereqEval.prerequisites,
+      prereqMet: prereqEval.prereqMet,
+      prereqGrade: prereqEval.prereqGrade,
       description: `${sub.title} (${sub.credit} Credits • ${
         sub.type || "Theory"
       }) offered by the ${dept?.name || "Department"}.`,

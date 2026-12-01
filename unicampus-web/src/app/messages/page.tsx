@@ -7,9 +7,14 @@ import { Toast } from "@/components/ui/Toast";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import {
+  buildCanonicalThreadId,
   messagesService,
   MESSAGES_UPDATED_EVENT,
 } from "@/lib/services/messagesService";
+import {
+  callSignalingService,
+  type CallSessionState,
+} from "@/lib/services/callSignalingService";
 import {
   Conversation,
   MessageItem,
@@ -78,8 +83,23 @@ export default function MessagesPage() {
   // New Chat Modal
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
 
-  // Call simulation state
-  const [activeCallType, setActiveCallType] = useState<"audio" | "video" | null>(null);
+  // Real WebRTC Audio Call & Screen Share state (Supabase Realtime Broadcast)
+  const [callState, setCallState] = useState<CallSessionState>(() =>
+    callSignalingService.getState()
+  );
+
+  useEffect(() => {
+    const unsub = callSignalingService.subscribe(setCallState);
+    if (!isDemoMode && currentUser?.id) {
+      callSignalingService.listenForIncomingCalls(
+        currentUser.id,
+        currentUser.full_name || currentUser.email || "UniCampus User"
+      );
+    }
+    return () => {
+      unsub();
+    };
+  }, [currentUser, isDemoMode]);
 
   // Resizable panel widths
   const [leftPanelWidth, setLeftPanelWidth] = useState(350);
@@ -252,6 +272,55 @@ export default function MessagesPage() {
     ]
   );
 
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
+      if (!activeConv) return;
+      if (file.size > 25 * 1024 * 1024) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message: "File exceeds the 25 MB size limit.",
+        });
+        return;
+      }
+      try {
+        const uploaded = await messagesService.uploadChatAttachment(
+          file,
+          currentUser?.id || "demo-user",
+          activeConv.id
+        );
+        const updated = messagesService.sendMessage({
+          currentUser,
+          isDemoMode,
+          peerId: activeConv.id,
+          text: `📎 ${uploaded.fileName}`,
+          imageAttachment: uploaded.isImage ? uploaded.url : undefined,
+          fileAttachment: uploaded.isImage
+            ? undefined
+            : {
+                url: uploaded.url,
+                name: uploaded.fileName,
+                ext: uploaded.ext,
+              },
+        });
+        setConversations(updated);
+        playMessengerChime("pop");
+      } catch (err) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message:
+            err instanceof Error ? err.message : "Failed to upload attachment.",
+        });
+      }
+    },
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
+  );
+
   const handleToggleReaction = useCallback(
     (messageId: string, emoji: string) => {
       if (isMaintenanceLocked) {
@@ -261,47 +330,12 @@ export default function MessagesPage() {
       if (!activeConv) return;
       playMessengerChime("pop");
 
-      const updated = messagesService.updateConversationMeta(
+      const updated = messagesService.toggleReaction(
         currentUser,
         isDemoMode,
         activeConv.id,
-        (conv) => ({
-          ...conv,
-          messages: conv.messages.map((msg) => {
-            if (msg.id !== messageId) return msg;
-            const currentReactions = msg.reactions || [];
-            const existing = currentReactions.find((r) => r.emoji === emoji);
-
-            let updatedReactions: { emoji: string; count: number; reactedByMe?: boolean }[];
-            if (existing) {
-              if (existing.reactedByMe) {
-                updatedReactions = currentReactions
-                  .map((r) =>
-                    r.emoji === emoji
-                      ? { ...r, count: r.count - 1, reactedByMe: false }
-                      : r
-                  )
-                  .filter((r) => r.count > 0);
-              } else {
-                updatedReactions = currentReactions.map((r) =>
-                  r.emoji === emoji
-                    ? { ...r, count: r.count + 1, reactedByMe: true }
-                    : r
-                );
-              }
-            } else {
-              updatedReactions = [
-                ...currentReactions,
-                { emoji, count: 1, reactedByMe: true },
-              ];
-            }
-
-            return {
-              ...msg,
-              reactions: updatedReactions,
-            };
-          }),
-        })
+        messageId,
+        emoji
       );
       setConversations(updated);
       setActiveReactionMessageId(null);
@@ -316,17 +350,19 @@ export default function MessagesPage() {
         return;
       }
       if (!activeConv) return;
-      const updated = messagesService.updateConversationMeta(
+      const { conversations: updated, isNowPinned } = messagesService.togglePinMessage(
         currentUser,
         isDemoMode,
         activeConv.id,
-        (conv) => ({
-          ...conv,
-          pinnedMessageId: conv.pinnedMessageId === messageId ? undefined : messageId,
-        })
+        messageId
       );
       setConversations(updated);
       setActiveReactionMessageId(null);
+      setToast({
+        open: true,
+        tone: "success",
+        message: isNowPinned ? "Message pinned to thread." : "Message unpinned.",
+      });
     },
     [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
   );
@@ -408,14 +444,24 @@ export default function MessagesPage() {
       setActiveConvId(id);
       setIsMobileConversationOpen(true);
       setConversations(
-        messagesService.updateConversationMeta(currentUser, isDemoMode, id, (c) => ({
-          ...c,
-          unreadCount: 0,
-        }))
+        messagesService.markThreadAsRead(currentUser, isDemoMode, id)
       );
     },
     [currentUser, isDemoMode]
   );
+
+  useEffect(() => {
+    if (!activeConv || activeConv.unreadCount <= 0) return;
+    const isThreadVisible =
+      isMobileConversationOpen ||
+      (typeof window !== "undefined" && window.innerWidth >= 768);
+    if (!isThreadVisible) return;
+    queueMicrotask(() => {
+      setConversations(
+        messagesService.markThreadAsRead(currentUser, isDemoMode, activeConv.id)
+      );
+    });
+  }, [activeConv, currentUser, isDemoMode, isMobileConversationOpen]);
 
   // Resizers
   const handleLeftResizeStart = (e: React.MouseEvent) => {
@@ -569,10 +615,26 @@ export default function MessagesPage() {
           isDetailsOpen={isDetailsOpen}
           isSearchInChatOpen={isSearchInChatOpen}
           inChatSearchTerm={inChatSearchTerm}
+          callsEnabled={!isMaintenanceLocked}
           onBackMobile={() => setIsMobileConversationOpen(false)}
           onToggleSearchInChat={() => setIsSearchInChatOpen(!isSearchInChatOpen)}
           onSearchTermChange={setInChatSearchTerm}
-          onStartCall={setActiveCallType}
+          onStartCall={(type) => {
+            if (isDemoMode || !currentUser?.id) {
+              setToast({
+                open: true,
+                tone: "danger",
+                message: "Sign in to Live Mode to place real audio calls or share your screen.",
+              });
+              return;
+            }
+            void callSignalingService.startCall({
+              peerId: activeConv.id,
+              peerName: activeConv.nickname || activeConv.name,
+              threadId: buildCanonicalThreadId(currentUser.id, activeConv.id),
+              withScreenShare: type === "screen",
+            });
+          }}
           onToggleDetails={() => setIsDetailsOpen(!isDetailsOpen)}
         />
 
@@ -597,6 +659,7 @@ export default function MessagesPage() {
           disabled={isMaintenanceLocked}
           disabledReason={maintenanceReason}
           onClearReply={() => setReplyingToMessage(null)}
+          onUploadFile={handleUploadFile}
           onSendMessage={handleSendMessage}
         />
       </main>
@@ -641,12 +704,6 @@ export default function MessagesPage() {
         conversations={conversations}
         onClose={() => setIsNewChatModalOpen(false)}
         onSelect={handleSelectConversation}
-      />
-
-      <ActiveCallModal
-        activeCallType={activeCallType}
-        activeConv={activeConv}
-        onClose={() => setActiveCallType(null)}
       />
 
       <Toast

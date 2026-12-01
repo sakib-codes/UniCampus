@@ -1,5 +1,9 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -28,11 +32,61 @@ class _NoticesScreenState extends State<NoticesScreen> {
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  List<NoticeItem> _notices = List.from(MockData.notices);
+  StreamSubscription<List<Map<String, dynamic>>>? _noticesSub;
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SupabaseService.instance.isLiveMode) {
+      _notices = const [];
+      _initLiveNotices();
+    }
+  }
+
+  Future<void> _initLiveNotices() async {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode || supabase.client == null) return;
+
+    setState(() => _isLoading = true);
+    try {
+      final rows = await supabase.fetchNotices();
+      if (!mounted) return;
+      setState(() {
+        _notices = rows.map(NoticeItem.fromSupabase).toList();
+      });
+
+      _noticesSub?.cancel();
+      _noticesSub = supabase.streamNotices().listen((rows) {
+        if (!mounted) return;
+        setState(() {
+          _notices = rows.map(NoticeItem.fromSupabase).toList();
+        });
+      }, onError: (_) {});
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   @override
   void dispose() {
+    _noticesSub?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  bool _matchesCategory(NoticeItem notice, String selected) {
+    final noticeCat = notice.category.toLowerCase().trim();
+    final target = selected.toLowerCase().trim();
+    if (target == 'all') return true;
+    if (noticeCat == target) return true;
+    if (target == 'academic' && noticeCat == 'academics') return true;
+    if (target == 'exam' && (noticeCat == 'exams' || noticeCat == 'exam')) {
+      return true;
+    }
+    return noticeCat.startsWith(target);
   }
 
   @override
@@ -40,10 +94,9 @@ class _NoticesScreenState extends State<NoticesScreen> {
     final colors = context.appColors;
 
     final query = _searchQuery.toLowerCase().trim();
-    final filteredNotices = MockData.notices.where((notice) {
+    final filteredNotices = _notices.where((notice) {
       final matchesCategory = _selectedCategoryIndex == 0 ||
-          notice.category.toLowerCase() ==
-              _categories[_selectedCategoryIndex].toLowerCase();
+          _matchesCategory(notice, _categories[_selectedCategoryIndex]);
       final matchesQuery = query.isEmpty ||
           notice.title.toLowerCase().contains(query) ||
           notice.content.toLowerCase().contains(query) ||
@@ -130,43 +183,55 @@ class _NoticesScreenState extends State<NoticesScreen> {
           // Hairline Feed List
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-            sliver: filteredNotices.isEmpty
-                ? SliverToBoxAdapter(
+            sliver: _isLoading && _notices.isEmpty
+                ? const SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-                      child: Center(
-                        child: Column(
-                          children: [
-                            Icon(Icons.search_off, size: 48, color: colors.fgMuted),
-                            const SizedBox(height: AppSpacing.md),
-                            Text(
-                              'No notices found matching "$_searchQuery"',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: colors.fgMuted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      padding: EdgeInsets.symmetric(vertical: AppSpacing.xxl),
+                      child: Center(child: CircularProgressIndicator()),
                     ),
                   )
-                : SliverList(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final notice = feedNotices[index];
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: AppSpacing.md),
-                          child: _buildNoticeCard(notice, colors),
-                        );
-                      },
-                      childCount: feedNotices.length,
-                    ),
-                  ),
+                : filteredNotices.isEmpty
+                    ? SliverToBoxAdapter(
+                        child: Padding(
+                          padding:
+                              const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
+                          child: Center(
+                            child: Column(
+                              children: [
+                                Icon(Icons.search_off,
+                                    size: 48, color: colors.fgMuted),
+                                const SizedBox(height: AppSpacing.md),
+                                Text(
+                                  _searchQuery.isEmpty
+                                      ? 'No campus notices available'
+                                      : 'No notices found matching "$_searchQuery"',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.fgMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    : SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final notice = feedNotices[index];
+                            return Padding(
+                              padding:
+                                  const EdgeInsets.only(bottom: AppSpacing.md),
+                              child: _buildNoticeCard(notice, colors),
+                            );
+                          },
+                          childCount: feedNotices.length,
+                        ),
+                      ),
           ),
           const SliverToBoxAdapter(
-            child: SizedBox(height: AppSpacing.xxl),
+            child: SizedBox(height: 96),
           ),
         ],
       ),
@@ -578,11 +643,20 @@ class _NoticesScreenState extends State<NoticesScreen> {
                         icon: const Icon(Icons.download, size: 18),
                         onPressed: () {
                           AppHaptics.success();
+                          if (SupabaseService.instance.isLiveMode &&
+                              notice.attachmentUrl != null) {
+                            Clipboard.setData(
+                                ClipboardData(text: notice.attachmentUrl!));
+                          }
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                  'Downloading ${notice.attachmentName}...'),
+                                SupabaseService.instance.isLiveMode &&
+                                        notice.attachmentUrl != null
+                                    ? 'Attachment URL copied: ${notice.attachmentName}'
+                                    : 'Downloading ${notice.attachmentName}...',
+                              ),
                             ),
                           );
                         },
@@ -595,7 +669,17 @@ class _NoticesScreenState extends State<NoticesScreen> {
                       variant: UcButtonVariant.secondary,
                       onPressed: () {
                         AppHaptics.light();
+                        Clipboard.setData(
+                          ClipboardData(
+                            text:
+                                '${notice.title}\n${notice.attachmentUrl ?? notice.content}',
+                          ),
+                        );
                         Navigator.pop(ctx);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                              content: Text('Notice details copied to clipboard')),
+                        );
                       },
                     ),
                   ],

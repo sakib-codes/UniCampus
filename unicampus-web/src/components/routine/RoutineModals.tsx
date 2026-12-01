@@ -103,17 +103,30 @@ export function CalendarSyncModal({
   );
 }
 
+export interface SwapCourseOption {
+  value: string;
+  label: string;
+  courseCode?: string;
+  section?: string;
+  departmentId?: string | null;
+}
+
 interface SwapRequestModalProps {
   open: boolean;
   submitted: boolean;
   onClose: () => void;
   onSubmit: (payload: {
     courseSlot: string;
+    courseCode?: string;
+    currentSection?: string;
+    departmentId?: string | null;
     proposedTime: string;
     reason: string;
   }) => void;
-  courseOptions?: { value: string; label: string }[];
+  courseOptions?: SwapCourseOption[];
   maintenanceLocked?: boolean;
+  isDemoMode?: boolean;
+  submitting?: boolean;
 }
 
 export function SwapRequestModal({
@@ -123,6 +136,8 @@ export function SwapRequestModal({
   onSubmit,
   courseOptions = [],
   maintenanceLocked = false,
+  isDemoMode = false,
+  submitting = false,
 }: SwapRequestModalProps) {
   const [selectedSlot, setSelectedSlot] = useState(courseOptions[0]?.value || "");
   const [proposedTime, setProposedTime] = useState("");
@@ -142,9 +157,13 @@ export function SwapRequestModal({
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (maintenanceLocked || !selectedSlot) return;
+    if (maintenanceLocked || submitting || !selectedSlot) return;
+    const matched = courseOptions.find((opt) => opt.value === selectedSlot);
     onSubmit({
       courseSlot: selectedSlot,
+      courseCode: matched?.courseCode,
+      currentSection: matched?.section,
+      departmentId: matched?.departmentId ?? null,
       proposedTime: proposedTime.trim(),
       reason: reason.trim(),
     });
@@ -165,16 +184,18 @@ export function SwapRequestModal({
           <span>Request Reschedule or Swap</span>
         </div>
       }
-      description="Academic Council & Class Representative Channel"
+      description="Academic Council & Department Routine Committee"
     >
       {submitted ? (
         <div className="p-6 rounded-2xl bg-success-light border border-success/25 text-center space-y-2">
           <CheckCircle2 className="w-10 h-10 text-success mx-auto" aria-hidden="true" />
           <h3 className="font-semibold text-sm text-success">
-            Request Logged for Review!
+            {isDemoMode ? "Request Logged for Review!" : "Swap Request Submitted!"}
           </h3>
           <p className="text-xs text-fg-muted">
-            Your reschedule proposal has been recorded locally for the Department Routine Committee.
+            {isDemoMode
+              ? "Your reschedule proposal has been recorded locally for demo preview."
+              : "Your section swap / reschedule request is now pending review by your department faculty and admin."}
           </p>
         </div>
       ) : (
@@ -249,9 +270,10 @@ export function SwapRequestModal({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={maintenanceLocked || courseOptions.length === 0 || !selectedSlot}
+              className="min-h-[44px]"
+              disabled={maintenanceLocked || submitting || courseOptions.length === 0 || !selectedSlot}
             >
-              Submit Proposal
+              {submitting ? "Submitting..." : "Submit Proposal"}
             </Button>
           </div>
         </form>

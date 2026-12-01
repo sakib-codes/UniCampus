@@ -1,6 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../auth/controllers/auth_controller.dart';
+import '../../teacher/screens/teacher_profile_screen.dart';
+import 'profile_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -27,15 +32,61 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _cacheCleared = false;
 
   @override
+  void initState() {
+    super.initState();
+    _themeSelection = switch (AppTheme.currentThemeMode) {
+      ThemeMode.light => 1,
+      ThemeMode.dark => 2,
+      ThemeMode.system => 0,
+    };
+
+    final prefs = AuthController.instance.user.notificationPreferences;
+    if (prefs.isNotEmpty) {
+      _pushNotifications = prefs['pushNotifications'] as bool? ?? true;
+      _offlineCache = prefs['offlineCache'] as bool? ?? true;
+      _urgentNotices = prefs['examControllerCirculars'] as bool? ?? true;
+      _routineReminders = prefs['upcomingClassReminders'] as bool? ?? true;
+      _messageAlerts = prefs['studentDirectMessages'] as bool? ?? true;
+    }
+  }
+
+  Future<void> _syncNotificationPreferences() async {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode || supabase.client == null) return;
+    final user = AuthController.instance.user;
+    final uid = supabase.currentUser?.id ?? user.id;
+    if (uid.isEmpty) return;
+
+    final merged = Map<String, dynamic>.from(user.notificationPreferences)
+      ..addAll({
+        'pushNotifications': _pushNotifications,
+        'offlineCache': _offlineCache,
+        'examControllerCirculars': _urgentNotices,
+        'upcomingClassReminders': _routineReminders,
+        'studentDirectMessages': _messageAlerts,
+      });
+
+    try {
+      await supabase.updateProfile(uid, {'notification_preferences': merged});
+      await AuthController.instance.refreshProfile();
+    } catch (_) {}
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Portal Settings & Preferences'),
-      ),
-      body: ListView(
+    return ListenableBuilder(
+      listenable: AuthController.instance,
+      builder: (context, _) {
+        final user = AuthController.instance.user;
+
+        return Scaffold(
+          backgroundColor: colors.canvas,
+          appBar: AppBar(
+            title: const Text('Portal Settings & Preferences'),
+          ),
+          body: ListView(
         padding: const EdgeInsets.all(AppSpacing.lg),
         children: [
           // Section 1: General & Appearance
@@ -93,12 +144,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Tanvir Ahmed • ID: 2023-1-60-042',
+                    '${user.name} • ID: ${user.campusId}',
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   trailing: Icon(Icons.chevron_right, color: colors.fgMuted),
                   onTap: () {
                     AppHaptics.light();
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            AuthController.instance.currentRole ==
+                                    UserRole.teacher
+                                ? const TeacherProfileScreen()
+                                : const ProfileScreen(),
+                      ),
+                    );
                   },
                 ),
                 const Divider(),
@@ -121,6 +182,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailing: Icon(Icons.chevron_right, color: colors.fgMuted),
                   onTap: () {
                     AppHaptics.light();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                            'Region locked to English (BD) • Asia/Dhaka (UTC+6)'),
+                      ),
+                    );
                   },
                 ),
               ],
@@ -153,6 +220,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _pushNotifications = val);
+                    _syncNotificationPreferences();
                   },
                 ),
                 const Divider(),
@@ -174,6 +242,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _offlineCache = val);
+                    _syncNotificationPreferences();
                   },
                 ),
                 const Divider(),
@@ -195,6 +264,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _urgentNotices = val);
+                    _syncNotificationPreferences();
                   },
                 ),
                 const Divider(),
@@ -216,6 +286,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _routineReminders = val);
+                    _syncNotificationPreferences();
                   },
                 ),
                 const Divider(),
@@ -237,6 +308,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _messageAlerts = val);
+                    _syncNotificationPreferences();
                   },
                 ),
               ],
@@ -435,6 +507,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
     );
+      },
+    );
   }
 
   Widget _buildSectionHeader(String title, AppColors colors) {
@@ -468,6 +542,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onTap: () {
               AppHaptics.selection();
               setState(() => _themeSelection = idx);
+              AppTheme.currentThemeMode = [
+                ThemeMode.system,
+                ThemeMode.light,
+                ThemeMode.dark,
+              ][idx];
             },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10),

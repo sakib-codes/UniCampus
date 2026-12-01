@@ -148,7 +148,12 @@ export default function TeacherAttendancePage() {
     getActiveSession(activeSessionKey)
   );
   const [roster, setRoster] = useState<StudentRosterRecord[]>(() =>
-    getRoster(activeSessionKey, faculty.departmentId, selectedCourse)
+    getRoster(
+      activeSessionKey,
+      faculty.departmentId,
+      selectedCourse,
+      selectedSectionName
+    )
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [filterTab, setFilterTab] = useState<"all" | "checked_in" | "absent">("all");
@@ -301,7 +306,11 @@ export default function TeacherAttendancePage() {
               checkInTime: "--:--:--",
               checkInMethod: "--" as const,
             }))
-          : buildLiveRosterFromProfiles(faculty.departmentId, selectedCourse);
+          : buildLiveRosterFromProfiles(
+              faculty.departmentId,
+              selectedCourse,
+              selectedSectionName
+            );
 
         const freshSession = createCourseSession({
           courseCode: selectedCourse,
@@ -352,7 +361,8 @@ export default function TeacherAttendancePage() {
         const storedRoster = getRoster(
           activeSessionKey,
           faculty.departmentId,
-          selectedCourse
+          selectedCourse,
+          selectedSectionName
         );
         if (cancelled) return;
         setSession(storedSession);
@@ -424,7 +434,12 @@ export default function TeacherAttendancePage() {
           setRoster(
             event.roster && event.roster.length > 0
               ? event.roster
-              : getRoster(activeSessionKey, faculty.departmentId, selectedCourse)
+              : getRoster(
+                  activeSessionKey,
+                  faculty.departmentId,
+                  selectedCourse,
+                  selectedSectionName
+                )
           );
           if (event.session) {
             setSession(event.session);
@@ -447,7 +462,13 @@ export default function TeacherAttendancePage() {
     return () => {
       unsubscribe();
     };
-  }, [activeSessionKey, faculty.departmentId, selectedCourse, urlQueryApplied]);
+  }, [
+    activeSessionKey,
+    faculty.departmentId,
+    selectedCourse,
+    selectedSectionName,
+    urlQueryApplied,
+  ]);
 
   // Autosave ticker simulator
   useEffect(() => {

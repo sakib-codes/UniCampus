@@ -1,4 +1,5 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import '../../../core/theme.dart';
 
 class AuthTextField extends StatefulWidget {
   final String label;
@@ -9,6 +10,7 @@ class AuthTextField extends StatefulWidget {
   final List<String>? dropdownItems;
   final String? selectedDropdownValue;
   final ValueChanged<String?>? onDropdownChanged;
+  final String? Function(String?)? validator;
 
   const AuthTextField({
     super.key,
@@ -20,6 +22,7 @@ class AuthTextField extends StatefulWidget {
     this.dropdownItems,
     this.selectedDropdownValue,
     this.onDropdownChanged,
+    this.validator,
   });
 
   @override
@@ -31,17 +34,19 @@ class _AuthTextFieldState extends State<AuthTextField> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = context.appColors;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         // Label
         Text(
           widget.label.toUpperCase(),
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 11,
             fontWeight: FontWeight.w800,
             letterSpacing: 0.6,
-            color: Color(0xFF64748B),
+            color: colors.fgMuted,
           ),
         ),
         const SizedBox(height: 8),
@@ -51,10 +56,10 @@ class _AuthTextFieldState extends State<AuthTextField> {
           height: 52,
           padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
-            color: const Color(0xFFF6F7FD),
+            color: colors.surface2,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: const Color(0xFFE2E8F0).withValues(alpha: 0.8),
+              color: colors.line,
               width: 1.0,
             ),
           ),
@@ -62,28 +67,29 @@ class _AuthTextFieldState extends State<AuthTextField> {
               ? DropdownButtonHideUnderline(
                   child: DropdownButton<String>(
                     value: widget.selectedDropdownValue,
+                    dropdownColor: colors.surface,
                     hint: Text(
                       widget.hintText,
-                      style: const TextStyle(
-                        color: Color(0xFF94A3B8),
+                      style: TextStyle(
+                        color: colors.fgSubtle,
                         fontSize: 14,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
                     isExpanded: true,
-                    icon: const Icon(
+                    icon: Icon(
                       Icons.keyboard_arrow_down_rounded,
-                      color: Color(0xFF64748B),
+                      color: colors.fgMuted,
                     ),
                     items: widget.dropdownItems!.map((item) {
                       return DropdownMenuItem<String>(
                         value: item,
                         child: Text(
                           item,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
-                            color: Color(0xFF0F172A),
+                            color: colors.fg,
                           ),
                         ),
                       );
@@ -96,18 +102,22 @@ class _AuthTextFieldState extends State<AuthTextField> {
                     controller: widget.controller,
                     keyboardType: widget.keyboardType,
                     obscureText: widget.isPassword && _obscured,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: Color(0xFF0F172A),
+                      color: colors.fg,
                     ),
                     decoration: InputDecoration(
+                      filled: false,
                       border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      errorBorder: InputBorder.none,
                       isDense: true,
                       contentPadding: EdgeInsets.zero,
                       hintText: widget.hintText,
-                      hintStyle: const TextStyle(
-                        color: Color(0xFF94A3B8),
+                      hintStyle: TextStyle(
+                        color: colors.fgSubtle,
                         fontSize: 14,
                         fontWeight: FontWeight.w500,
                       ),
@@ -123,7 +133,7 @@ class _AuthTextFieldState extends State<AuthTextField> {
                                     ? Icons.visibility_off_outlined
                                     : Icons.visibility_outlined,
                                 size: 18,
-                                color: const Color(0xFF94A3B8),
+                                color: colors.fgSubtle,
                               ),
                             )
                           : null,

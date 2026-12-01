@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import Link from "next/link";
 import { 
   User, 
@@ -14,7 +14,10 @@ import {
   Globe,
   Code,
   CreditCard,
-  FileCheck2
+  FileCheck2,
+  Plus,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 
 function GithubIcon({ className = "w-3.5 h-3.5" }: { className?: string }) {
@@ -38,6 +41,7 @@ import ProfileAvatar from "@/components/common/ProfileAvatar";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { Select } from "@/components/ui/Select";
 import { Toast, type ToastTone } from "@/components/ui/Toast";
 import { AcademicIdCard } from "@/components/common/AcademicIdCard";
 import { ExamAdmitCardModal } from "@/components/common/ExamAdmitCardModal";
@@ -52,14 +56,39 @@ import {
   advisingService,
   calculateSubmissionCredits,
 } from "@/lib/services/advisingService";
-import { resolveStorageAccessUrl } from "@/lib/supabase/client";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { getSupabaseClient, resolveStorageAccessUrl } from "@/lib/supabase/client";
+import { supabaseSyncBridge, type SyncStudentAffiliation } from "@/lib/supabase/syncBridge";
 import { 
   StudentEditProfileModal, 
   type StudentProfileData 
 } from "@/components/profile/StudentEditProfileModal";
 
 const STORAGE_KEY_PREFIX = "unicampus:student-profile";
+
+const DEMO_AFFILIATIONS: SyncStudentAffiliation[] = [
+  {
+    id: "demo-aff-1",
+    studentProfileId: "demo-student",
+    organizationName: "UniCampus Robotics Club",
+    roleTitle: "General Member",
+    category: "club",
+    startDate: "2nd Semester",
+    status: "active",
+    createdAt: "2026-01-15T00:00:00Z",
+    updatedAt: "2026-01-15T00:00:00Z",
+  },
+  {
+    id: "demo-aff-2",
+    studentProfileId: "demo-student",
+    organizationName: "Competitive Programming Wing",
+    roleTitle: "Lead Coordinator • CSE Association",
+    category: "society",
+    startDate: "4th Semester",
+    status: "active",
+    createdAt: "2026-02-10T00:00:00Z",
+    updatedAt: "2026-02-10T00:00:00Z",
+  },
+];
 
 const DEFAULT_PROFILE_DATA: StudentProfileData = {
   fullName: "",
@@ -100,9 +129,25 @@ export default function ProfilePage() {
   const isTeacher = currentUser?.role === "teacher";
   const isAdmin = currentUser?.role === "admin";
   const [syncTick, setSyncTick] = useState(0);
+  const isLive = !isDemoMode && supabaseSyncBridge.isLive();
   const [maintenanceLocked, setMaintenanceLocked] = useState(
     () => readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
   );
+  const [affiliations, setAffiliations] = useState<SyncStudentAffiliation[]>(() =>
+    isDemoMode ? DEMO_AFFILIATIONS : []
+  );
+  const [affModalOpen, setAffModalOpen] = useState(false);
+  const [editingAffiliation, setEditingAffiliation] = useState<SyncStudentAffiliation | null>(null);
+  const [affOrgName, setAffOrgName] = useState("");
+  const [affRoleTitle, setAffRoleTitle] = useState("");
+  const [affCategory, setAffCategory] =
+    useState<SyncStudentAffiliation["category"]>("club");
+  const [affStartDate, setAffStartDate] = useState("");
+  const [affStatus, setAffStatus] =
+    useState<SyncStudentAffiliation["status"]>("active");
+  const [affSaving, setAffSaving] = useState(false);
+  const [deletingAff, setDeletingAff] = useState<SyncStudentAffiliation | null>(null);
+  const [affDeleting, setAffDeleting] = useState(false);
 
   useEffect(() => {
     const bump = () => setSyncTick((v) => v + 1);
@@ -128,6 +173,207 @@ export default function ProfilePage() {
       window.removeEventListener("storage", syncMaintenance);
     };
   }, [currentUser?.role]);
+
+  const demoAffKey = useMemo(
+    () => `unicampus:demo-affiliations:${currentUser?.id || "default"}`,
+    [currentUser?.id]
+  );
+
+  const currentUserProfileId = currentUser?.id;
+
+  const loadAffiliations = useCallback(async () => {
+    if (isLive && currentUserProfileId) {
+      const rows = await supabaseSyncBridge.fetchStudentAffiliations(currentUserProfileId);
+      setAffiliations(rows);
+      return;
+    }
+    if (isDemoMode) {
+      try {
+        const raw = localStorage.getItem(demoAffKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            setAffiliations(parsed as SyncStudentAffiliation[]);
+            return;
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      setAffiliations(DEMO_AFFILIATIONS);
+    }
+  }, [currentUserProfileId, demoAffKey, isDemoMode, isLive]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadAffiliations();
+    });
+    if (!isLive || !currentUserProfileId) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const channel = client
+      .channel(`unicampus-student-affiliations-${currentUserProfileId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "student_affiliations",
+          filter: `student_profile_id=eq.${currentUserProfileId}`,
+        },
+        () => {
+          void loadAffiliations();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [currentUserProfileId, isLive, loadAffiliations]);
+
+  const openAddAffiliationModal = () => {
+    if (maintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "warning",
+        message: "Maintenance mode is active. Profile updates are temporarily paused.",
+      });
+      return;
+    }
+    setEditingAffiliation(null);
+    setAffOrgName("");
+    setAffRoleTitle("");
+    setAffCategory("club");
+    setAffStartDate("");
+    setAffStatus("active");
+    setAffModalOpen(true);
+  };
+
+  const openEditAffiliationModal = (aff: SyncStudentAffiliation) => {
+    if (maintenanceLocked) {
+      setToast({
+        open: true,
+        tone: "warning",
+        message: "Maintenance mode is active. Profile updates are temporarily paused.",
+      });
+      return;
+    }
+    setEditingAffiliation(aff);
+    setAffOrgName(aff.organizationName);
+    setAffRoleTitle(aff.roleTitle);
+    setAffCategory(aff.category);
+    setAffStartDate(aff.startDate || "");
+    setAffStatus(aff.status);
+    setAffModalOpen(true);
+  };
+
+  const handleSaveAffiliation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (maintenanceLocked) return;
+    const cleanOrg = affOrgName.trim();
+    const cleanRole = affRoleTitle.trim();
+    if (!cleanOrg || !cleanRole) return;
+
+    setAffSaving(true);
+    try {
+      if (isLive && currentUser?.id) {
+        const saved = await supabaseSyncBridge.upsertStudentAffiliation({
+          id: editingAffiliation?.id,
+          studentProfileId: currentUser.id,
+          organizationName: cleanOrg,
+          roleTitle: cleanRole,
+          category: affCategory,
+          startDate: affStartDate.trim() || null,
+          status: affStatus,
+        });
+        if (!saved) {
+          setToast({
+            open: true,
+            tone: "danger",
+            message: "Unable to save campus affiliation.",
+          });
+          return;
+        }
+        setAffiliations((prev) =>
+          editingAffiliation
+            ? prev.map((item) => (item.id === saved.id ? saved : item))
+            : [saved, ...prev]
+        );
+      } else {
+        const nowIso = new Date().toISOString();
+        const saved: SyncStudentAffiliation = {
+          id: editingAffiliation?.id || `demo-aff-${Date.now()}`,
+          studentProfileId: currentUser?.id || "demo-student",
+          organizationName: cleanOrg,
+          roleTitle: cleanRole,
+          category: affCategory,
+          startDate: affStartDate.trim() || null,
+          status: affStatus,
+          createdAt: editingAffiliation?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+        setAffiliations((prev) => {
+          const next = editingAffiliation
+            ? prev.map((item) => (item.id === saved.id ? saved : item))
+            : [saved, ...prev];
+          try {
+            localStorage.setItem(demoAffKey, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+      setAffModalOpen(false);
+      setToast({
+        open: true,
+        tone: "success",
+        message: editingAffiliation
+          ? "Campus affiliation updated."
+          : "Campus affiliation added.",
+      });
+    } finally {
+      setAffSaving(false);
+    }
+  };
+
+  const handleConfirmDeleteAffiliation = async () => {
+    if (!deletingAff || maintenanceLocked) return;
+    setAffDeleting(true);
+    try {
+      if (isLive && currentUser?.id) {
+        const ok = await supabaseSyncBridge.deleteStudentAffiliation(
+          deletingAff.id,
+          currentUser.id
+        );
+        if (!ok) {
+          setToast({
+            open: true,
+            tone: "danger",
+            message: "Unable to delete campus affiliation.",
+          });
+          return;
+        }
+        setAffiliations((prev) => prev.filter((item) => item.id !== deletingAff.id));
+      } else {
+        setAffiliations((prev) => {
+          const next = prev.filter((item) => item.id !== deletingAff.id);
+          try {
+            localStorage.setItem(demoAffKey, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+      setDeletingAff(null);
+      setToast({ open: true, tone: "success", message: "Campus affiliation removed." });
+    } finally {
+      setAffDeleting(false);
+    }
+  };
 
   const departments = useMemo(() => {
     void syncTick;
@@ -875,37 +1121,82 @@ export default function ProfilePage() {
 
         {/* Campus Activities */}
         <div className="rounded-2xl bg-surface border border-line p-6 space-y-4">
-          <div className="flex items-center gap-2 pb-3 border-b border-line">
-            <Award className="w-4 h-4 text-brand" />
-            <h2 className="font-semibold text-base text-fg">Campus Affiliations</h2>
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+            <div className="flex items-center gap-2">
+              <Award className="w-4 h-4 text-brand" />
+              <h2 className="font-semibold text-base text-fg">Campus Affiliations</h2>
+            </div>
+            {!isTeacher && !isAdmin && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="min-h-[44px]"
+                disabled={maintenanceLocked}
+                onClick={openAddAffiliationModal}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                Add Affiliation
+              </Button>
+            )}
           </div>
-          {isDemoMode ? (
+          {affiliations.length > 0 ? (
             <div className="space-y-3 pt-1">
-              <div className="p-3.5 rounded-xl bg-canvas border border-line flex items-center gap-3.5">
-                <div className="w-9 h-9 rounded-lg bg-success-light text-success flex items-center justify-center font-semibold shrink-0">
-                  ★
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-semibold text-xs text-fg">UniCampus Robotics Club</h3>
-                  <p className="text-xs text-fg-muted">General Member · Joined 2nd Semester</p>
-                </div>
-              </div>
+              {affiliations.map((aff) => (
+                <div
+                  key={aff.id}
+                  className="p-3.5 rounded-xl bg-canvas border border-line flex items-start justify-between gap-3"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-brand-soft text-brand flex items-center justify-center font-semibold shrink-0 text-xs uppercase">
+                      {aff.category.slice(0, 2)}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-semibold text-xs text-fg truncate">
+                          {aff.organizationName}
+                        </h3>
+                        <Badge variant={aff.status === "active" ? "success" : "neutral"}>
+                          {aff.status === "active" ? "Active" : "Alumni"}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-fg-muted">
+                        {aff.roleTitle}
+                        {aff.startDate ? ` · ${aff.startDate}` : ""}
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="p-3.5 rounded-xl bg-canvas border border-line flex items-center gap-3.5">
-                <div className="w-9 h-9 rounded-lg bg-brand/10 text-brand flex items-center justify-center font-bold shrink-0">
-                  #
+                  {!isTeacher && !isAdmin && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={maintenanceLocked}
+                        onClick={() => openEditAffiliationModal(aff)}
+                        aria-label={`Edit ${aff.organizationName}`}
+                        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={maintenanceLocked}
+                        onClick={() => setDeletingAff(aff)}
+                        aria-label={`Delete ${aff.organizationName}`}
+                        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-semibold text-xs text-fg">Competitive Programming Wing</h3>
-                  <p className="text-xs text-fg-muted">Lead Coordinator · CSE Association</p>
-                </div>
-              </div>
+              ))}
             </div>
           ) : (
-            <div className="py-6 text-center space-y-1">
+            <div className="py-6 text-center space-y-2">
               <p className="text-xs font-medium text-fg">No campus affiliations yet</p>
               <p className="text-xs text-fg-muted">
-                Club memberships and student society roles will appear here once assigned.
+                Add your university clubs, research labs, sports teams, or student societies.
               </p>
             </div>
           )}
@@ -1026,6 +1317,172 @@ export default function ProfilePage() {
         initialData={profileData}
         onSave={handleSaveProfile}
       />
+
+      {/* Add / Edit Campus Affiliation Modal */}
+      <Modal
+        open={affModalOpen}
+        onClose={() => {
+          if (!affSaving) setAffModalOpen(false);
+        }}
+        size="sm"
+        title={editingAffiliation ? "Edit Campus Affiliation" : "Add Campus Affiliation"}
+        description="Record student club, lab, society, sports, or volunteer roles."
+      >
+        <form onSubmit={(e) => void handleSaveAffiliation(e)} className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="aff-org-name" className="block text-xs font-semibold text-fg">
+              Organization / Club Name
+            </label>
+            <input
+              id="aff-org-name"
+              type="text"
+              required
+              value={affOrgName}
+              onChange={(e) => setAffOrgName(e.target.value)}
+              placeholder="e.g. UniCampus Robotics Club"
+              className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-surface-2 border border-line text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="aff-role-title" className="block text-xs font-semibold text-fg">
+              Role / Position
+            </label>
+            <input
+              id="aff-role-title"
+              type="text"
+              required
+              value={affRoleTitle}
+              onChange={(e) => setAffRoleTitle(e.target.value)}
+              placeholder="e.g. General Member or Research Assistant"
+              className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-surface-2 border border-line text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label htmlFor="aff-category" className="block text-xs font-semibold text-fg">
+                Category
+              </label>
+              <Select
+                id="aff-category"
+                ariaLabel="Affiliation Category"
+                value={affCategory}
+                onChange={(val) =>
+                  setAffCategory(val as SyncStudentAffiliation["category"])
+                }
+                options={[
+                  { value: "club", label: "Club" },
+                  { value: "society", label: "Society" },
+                  { value: "lab", label: "Research Lab" },
+                  { value: "sports", label: "Sports" },
+                  { value: "volunteer", label: "Volunteer" },
+                ]}
+                size="md"
+                variant="surface2"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="aff-status" className="block text-xs font-semibold text-fg">
+                Status
+              </label>
+              <Select
+                id="aff-status"
+                ariaLabel="Affiliation Status"
+                value={affStatus}
+                onChange={(val) =>
+                  setAffStatus(val as SyncStudentAffiliation["status"])
+                }
+                options={[
+                  { value: "active", label: "Active" },
+                  { value: "alumni", label: "Alumni" },
+                ]}
+                size="md"
+                variant="surface2"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="aff-start-date" className="block text-xs font-semibold text-fg">
+              Joined / Term (Optional)
+            </label>
+            <input
+              id="aff-start-date"
+              type="text"
+              value={affStartDate}
+              onChange={(e) => setAffStartDate(e.target.value)}
+              placeholder="e.g. 2nd Semester or Jan 2026"
+              className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-surface-2 border border-line text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="min-h-[44px]"
+              disabled={affSaving}
+              onClick={() => setAffModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              className="min-h-[44px]"
+              disabled={affSaving || !affOrgName.trim() || !affRoleTitle.trim()}
+            >
+              {affSaving ? "Saving..." : editingAffiliation ? "Save Changes" : "Add Affiliation"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete Campus Affiliation Confirmation Modal */}
+      <Modal
+        open={Boolean(deletingAff)}
+        onClose={() => {
+          if (!affDeleting) setDeletingAff(null);
+        }}
+        size="sm"
+        title="Remove Campus Affiliation"
+        description="This will remove the selected campus organization from your profile."
+      >
+        {deletingAff && (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-surface-2 border border-line text-xs space-y-1">
+              <p className="font-semibold text-fg">{deletingAff.organizationName}</p>
+              <p className="text-fg-muted">{deletingAff.roleTitle}</p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="min-h-[44px]"
+                disabled={affDeleting}
+                onClick={() => setDeletingAff(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                className="min-h-[44px]"
+                disabled={affDeleting}
+                onClick={() => void handleConfirmDeleteAffiliation()}
+              >
+                {affDeleting ? "Removing..." : "Remove"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Toast Notification */}
       <Toast

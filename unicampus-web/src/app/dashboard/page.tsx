@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import {
   Clock,
@@ -14,6 +14,8 @@ import {
   CheckCircle2,
   AlertCircle,
   CreditCard,
+  HelpCircle,
+  Plus,
 } from "lucide-react";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
 import LectureScheduleCard from "@/components/common/LectureScheduleCard";
@@ -21,13 +23,23 @@ import NoticeSnippetCard from "@/components/common/NoticeSnippetCard";
 import AttendanceScannerModal from "@/components/attendance/AttendanceScannerModal";
 import { AcademicIdCard } from "@/components/common/AcademicIdCard";
 import { IdCardStatusWidget } from "@/components/common/IdCardStatusWidget";
+import { StudentInquiryModal, type InquiryTeacherOption } from "@/components/inquiries/StudentInquiryModal";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Collapse } from "@/components/ui/Collapse";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Modal } from "@/components/ui/Modal";
 import { MotionItem, MotionSection, MotionStagger } from "@/components/ui/MotionSection";
 import { Stat } from "@/components/ui/Stat";
+import { Toast, type ToastTone } from "@/components/ui/Toast";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import {
+  supabaseSyncBridge,
+  type SyncStudentGradeRow,
+  type SyncStudentInquiry,
+} from "@/lib/supabase/syncBridge";
 import {
   fetchStudentAttendanceSummary,
   getActiveSession,
@@ -42,7 +54,6 @@ import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { adminService } from "@/lib/services/adminService";
 import { messagesService, MESSAGES_UPDATED_EVENT } from "@/lib/services/messagesService";
-import { supabaseSyncBridge, type SyncStudentGradeRow } from "@/lib/supabase/syncBridge";
 import type { Profile } from "@/types/admin";
 
 interface DashboardScheduleSlot {
@@ -92,12 +103,23 @@ const MONDAY_SCHEDULE: DashboardScheduleSlot[] = [
 
 export default function DashboardPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const isLive = !isDemoMode && supabaseSyncBridge.isLive();
+  const { isLocked: maintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isIdCardModalOpen, setIsIdCardModalOpen] = useState(false);
+  const [isInquiryModalOpen, setIsInquiryModalOpen] = useState(false);
   const [attendanceRecord, setAttendanceRecord] = useState<StudentRosterRecord | null>(null);
   const [checkedInSession, setCheckedInSession] = useState<ActiveAttendanceSession | null>(null);
   const [attendanceSummary, setAttendanceSummary] = useState<StudentAttendanceSummary | null>(null);
   const [liveGrades, setLiveGrades] = useState<SyncStudentGradeRow[]>([]);
+  const [myInquiries, setMyInquiries] = useState<SyncStudentInquiry[]>([]);
+  const [closingInquiryId, setClosingInquiryId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ open: boolean; message: string; tone: ToastTone }>({
+    open: false,
+    message: "",
+    tone: "success",
+  });
   const [dataRevision, setDataRevision] = useState(0);
 
   useEffect(() => {
@@ -127,6 +149,122 @@ export default function DashboardPage() {
   const student = useMemo(
     () => resolveStudentIdentity(currentUser, isDemoMode, departments),
     [currentUser, isDemoMode, departments]
+  );
+
+  const inquiryTeachers = useMemo<InquiryTeacherOption[]>(() => {
+    void dataRevision;
+    const profiles = adminService.getProfiles();
+    const teachers = profiles.filter(
+      (p) => p.role === "teacher" && p.account_status !== "rejected"
+    );
+    if (teachers.length > 0) {
+      return teachers.map((t) => ({ id: t.id, name: t.full_name }));
+    }
+    return isDemoMode ? [{ id: "1", name: "Dr. Asif Rahman", courses: ["CSE-3101", "CSE-4109"] }] : [];
+  }, [dataRevision, isDemoMode]);
+
+  const inquiryCourses = useMemo<string[]>(() => {
+    void dataRevision;
+    const subs = adminService.getSubjects(student.departmentId || undefined);
+    if (subs.length > 0) return subs.map((s) => s.code);
+    return isDemoMode ? ["CSE-3101", "CSE-3205", "CSE-3102", "CSE-4109"] : [];
+  }, [dataRevision, isDemoMode, student.departmentId]);
+
+  const demoInquiryStorageKey = useMemo(
+    () => `unicampus:demo-inquiries:${currentUser?.id || student.studentId}`,
+    [currentUser?.id, student.studentId]
+  );
+
+  const currentUserProfileId = currentUser?.id;
+
+  const loadMyInquiries = useCallback(async () => {
+    if (isLive && currentUserProfileId) {
+      const rows = await supabaseSyncBridge.fetchStudentInquiries({
+        studentProfileId: currentUserProfileId,
+      });
+      setMyInquiries(rows);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(demoInquiryStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        setMyInquiries(parsed as SyncStudentInquiry[]);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [currentUserProfileId, demoInquiryStorageKey, isLive]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadMyInquiries();
+    });
+    if (!isLive || !currentUserProfileId) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    const channel = client
+      .channel(`unicampus-student-inquiries-${currentUserProfileId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "student_inquiries",
+          filter: `student_profile_id=eq.${currentUserProfileId}`,
+        },
+        () => {
+          void loadMyInquiries();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [currentUserProfileId, isLive, loadMyInquiries]);
+
+  const handleCloseInquiry = useCallback(
+    async (inquiryId: string) => {
+      if (maintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
+      setClosingInquiryId(inquiryId);
+      try {
+        if (isLive) {
+          const updated = await supabaseSyncBridge.closeStudentInquiry(inquiryId);
+          if (!updated) {
+            setToast({
+              open: true,
+              tone: "danger",
+              message: "Could not close inquiry.",
+            });
+            return;
+          }
+          setMyInquiries((prev) =>
+            prev.map((item) => (item.id === inquiryId ? updated : item))
+          );
+        } else {
+          setMyInquiries((prev) => {
+            const next = prev.map((item) =>
+              item.id === inquiryId ? { ...item, status: "closed" as const } : item
+            );
+            try {
+              localStorage.setItem(demoInquiryStorageKey, JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+        }
+        setToast({ open: true, tone: "success", message: "Inquiry closed." });
+      } finally {
+        setClosingInquiryId(null);
+      }
+    },
+    [demoInquiryStorageKey, isLive, maintenanceLocked, maintenanceReason]
   );
 
   useEffect(() => {
@@ -866,6 +1004,102 @@ export default function DashboardPage() {
               <span>Open Messaging Drawer</span>
             </Button>
           </div>
+
+          {/* My Faculty Inquiries */}
+          <div className="rounded-2xl bg-surface border border-line p-5 space-y-4 transition-colors">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+              <div className="flex items-center gap-2 min-w-0">
+                <HelpCircle className="w-4 h-4 text-brand shrink-0" aria-hidden="true" />
+                <h2 className="font-semibold text-sm text-fg truncate">
+                  My Inquiries
+                </h2>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="min-h-[44px]"
+                disabled={maintenanceLocked}
+                onClick={() => setIsInquiryModalOpen(true)}
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+              >
+                New Inquiry
+              </Button>
+            </div>
+
+            {myInquiries.length === 0 ? (
+              <p className="py-3 text-center text-xs text-fg-muted">
+                No faculty inquiries submitted yet. Send a course question, advising request, or medical leave note.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {myInquiries.slice(0, 4).map((inq) => {
+                  const canClose = inq.status === "open" && !inq.replyText;
+                  return (
+                    <div
+                      key={inq.id}
+                      className="p-3 rounded-xl bg-canvas border border-line space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono text-xs font-semibold text-brand">
+                              {inq.courseCode}
+                            </span>
+                            {inq.teacherName && (
+                              <span className="text-xs text-fg-muted truncate">
+                                • {inq.teacherName}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-fg truncate mt-0.5">
+                            {inq.subject}
+                          </p>
+                        </div>
+                        <Badge
+                          variant={
+                            inq.status === "approved"
+                              ? "success"
+                              : inq.status === "replied"
+                              ? "brand"
+                              : inq.status === "closed"
+                              ? "neutral"
+                              : "warning"
+                          }
+                        >
+                          {inq.status}
+                        </Badge>
+                      </div>
+
+                      <p className="text-xs text-fg-muted line-clamp-2">{inq.message}</p>
+
+                      {inq.replyText && (
+                        <div className="p-2 rounded-lg bg-brand-soft/40 border border-brand/20 text-xs text-fg">
+                          <span className="font-semibold text-brand">Reply: </span>
+                          {inq.replyText}
+                        </div>
+                      )}
+
+                      {canClose && (
+                        <div className="flex justify-end pt-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="min-h-[44px] text-fg-muted"
+                            disabled={maintenanceLocked || closingInquiryId === inq.id}
+                            onClick={() => void handleCloseInquiry(inq.id)}
+                          >
+                            {closingInquiryId === inq.id ? "Closing..." : "Close"}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </section>
       </MotionSection>
@@ -905,6 +1139,40 @@ export default function DashboardPage() {
           />
         </div>
       </Modal>
+      <StudentInquiryModal
+        open={isInquiryModalOpen}
+        onClose={() => setIsInquiryModalOpen(false)}
+        currentUser={currentUser}
+        studentId={student.studentId}
+        studentName={student.name}
+        isDemoMode={isDemoMode}
+        maintenanceLocked={maintenanceLocked}
+        teacherOptions={inquiryTeachers}
+        availableCourses={inquiryCourses}
+        onSubmitted={(created) => {
+          setMyInquiries((prev) => {
+            const next = [created, ...prev];
+            if (!isLive) {
+              try {
+                localStorage.setItem(demoInquiryStorageKey, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+            }
+            return next;
+          });
+        }}
+        onNotify={(message, tone = "success") =>
+          setToast({ open: true, message, tone })
+        }
+      />
+
+      <Toast
+        open={toast.open}
+        message={toast.message}
+        tone={toast.tone}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

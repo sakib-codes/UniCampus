@@ -94,7 +94,6 @@ export default function LoginPage() {
   const [emailOrId, setEmailOrId] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [rememberMe, setRememberMe] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isCredentialError, setIsCredentialError] = useState(false);
@@ -566,20 +565,6 @@ export default function LoginPage() {
                 </div>
               )}
             </Collapse>
-
-            {/* Remember Me */}
-            <div className="flex items-center justify-between pt-0.5">
-              <label htmlFor="login-remember" className="flex items-center gap-2 text-xs text-fg-muted cursor-pointer select-none">
-                <input
-                  id="login-remember"
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                  className="w-4 h-4 rounded accent-[var(--brand)] border-line cursor-pointer"
-                />
-                <span>Remember this device for 30 days</span>
-              </label>
-            </div>
 
             {/* Submit Button - Matched h-11 Primary CTA */}
             <Button

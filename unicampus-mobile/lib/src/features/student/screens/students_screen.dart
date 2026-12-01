@@ -1,12 +1,15 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
+import '../../auth/controllers/auth_controller.dart';
 import '../../messages/screens/chat_thread_screen.dart';
 
 class StudentsScreen extends StatefulWidget {
@@ -18,7 +21,7 @@ class StudentsScreen extends StatefulWidget {
 
 class _StudentsScreenState extends State<StudentsScreen> {
   int _selectedFilterIndex = 0;
-  final List<String> _filters = [
+  List<String> _filters = [
     'All Peers',
     'Online Now',
     'Batch 2023',
@@ -26,6 +29,40 @@ class _StudentsScreenState extends State<StudentsScreen> {
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  List<PeerStudent> _peers = List.from(MockData.peers);
+  bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SupabaseService.instance.isLiveMode) {
+      _peers = const [];
+      _loadDirectory();
+    }
+  }
+
+  Future<void> _loadDirectory() async {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode || supabase.client == null) return;
+    final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
+    setState(() => _isLoading = true);
+    try {
+      final dir = await supabase.getCampusDirectory();
+      if (!mounted) return;
+      final students = dir
+          .where((p) => p.role == UserRole.student && p.id != uid)
+          .map(PeerStudent.fromSupabase)
+          .toList();
+      final batches = students.map((s) => s.batch).toSet().toList()..sort();
+      setState(() {
+        _peers = students;
+        _filters = ['All Peers', 'Online Now', ...batches.take(4)];
+      });
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -38,10 +75,12 @@ class _StudentsScreenState extends State<StudentsScreen> {
     final colors = context.appColors;
 
     final query = _searchQuery.toLowerCase().trim();
-    final filteredPeers = MockData.peers.where((peer) {
+    final filteredPeers = _peers.where((peer) {
+      final activeFilter =
+          _selectedFilterIndex < _filters.length ? _filters[_selectedFilterIndex] : 'All Peers';
       final matchesFilter = _selectedFilterIndex == 0 ||
-          (_selectedFilterIndex == 1 && peer.isOnline) ||
-          (_selectedFilterIndex == 2 && peer.batch == 'Batch 2023');
+          (activeFilter == 'Online Now' && peer.isOnline) ||
+          (peer.batch == activeFilter);
       final matchesQuery = query.isEmpty ||
           peer.name.toLowerCase().contains(query) ||
           peer.roll.toLowerCase().contains(query) ||
@@ -106,36 +145,42 @@ class _StudentsScreenState extends State<StudentsScreen> {
 
           // Peers List
           Expanded(
-            child: filteredPeers.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.person_off_outlined,
-                            size: 48, color: colors.fgMuted),
-                        const SizedBox(height: AppSpacing.md),
-                        Text(
-                          'No classmates found',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: colors.fgMuted,
+            child: _isLoading && _peers.isEmpty
+                ? const Center(child: CircularProgressIndicator())
+                : filteredPeers.isEmpty
+                    ? Center(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(AppSpacing.lg),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.person_off_outlined,
+                                  size: 48, color: colors.fgMuted),
+                              const SizedBox(height: AppSpacing.md),
+                              Text(
+                                'No classmates found',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.fgMuted,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-                  )
-                : ListView.separated(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                    itemCount: filteredPeers.length,
-                    separatorBuilder: (context, index) =>
-                        const SizedBox(height: AppSpacing.md),
-                    itemBuilder: (context, index) {
-                      final student = filteredPeers[index];
-                      return _buildPeerCard(context, student, colors);
-                    },
-                  ),
+                      )
+                    : ListView.separated(
+                        padding:
+                            const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                        itemCount: filteredPeers.length,
+                        separatorBuilder: (context, index) =>
+                            const SizedBox(height: AppSpacing.md),
+                        itemBuilder: (context, index) {
+                          final student = filteredPeers[index];
+                          return _buildPeerCard(context, student, colors);
+                        },
+                      ),
           ),
         ],
       ),
@@ -244,12 +289,21 @@ class _StudentsScreenState extends State<StudentsScreen> {
             icon: Icon(Icons.chat_outlined, color: colors.brand),
             tooltip: 'Send Direct Message',
             onPressed: () {
+              final myUid = SupabaseService.instance.currentUser?.id ??
+                  AuthController.instance.user.id;
+              final threadId = SupabaseService.instance.isLiveMode &&
+                      SupabaseService.isValidUuid(myUid) &&
+                      SupabaseService.isValidUuid(student.id)
+                  ? SupabaseService.buildCanonicalThreadId(myUid, student.id)
+                  : null;
               Navigator.push(
                 context,
                 MaterialPageRoute(
                   builder: (_) => ChatThreadScreen(
                     conversation: Conversation(
                       id: student.id,
+                      peerId: student.id,
+                      threadId: threadId,
                       peerName: student.name,
                       peerRole: student.roll,
                       avatar: student.avatar,
@@ -269,7 +323,9 @@ class _StudentsScreenState extends State<StudentsScreen> {
 
   void _showStudentDetailSheet(
       BuildContext context, PeerStudent student, AppColors colors) {
-    final email = '${student.name.toLowerCase().replaceAll(" ", ".")}@student.dcc.edu.bd';
+    final email = (student.email != null && student.email!.isNotEmpty)
+        ? student.email!
+        : '${student.name.toLowerCase().replaceAll(" ", ".")}@student.dcc.edu.bd';
 
     showModalBottomSheet(
       context: context,
@@ -408,6 +464,14 @@ class _StudentsScreenState extends State<StudentsScreen> {
                   icon: const Icon(Icons.chat_bubble_outline, size: 18),
                   width: double.infinity,
                   onPressed: () {
+                    final myUid = SupabaseService.instance.currentUser?.id ??
+                        AuthController.instance.user.id;
+                    final threadId = SupabaseService.instance.isLiveMode &&
+                            SupabaseService.isValidUuid(myUid) &&
+                            SupabaseService.isValidUuid(student.id)
+                        ? SupabaseService.buildCanonicalThreadId(
+                            myUid, student.id)
+                        : null;
                     Navigator.pop(ctx);
                     Navigator.push(
                       context,
@@ -415,6 +479,8 @@ class _StudentsScreenState extends State<StudentsScreen> {
                         builder: (_) => ChatThreadScreen(
                           conversation: Conversation(
                             id: student.id,
+                            peerId: student.id,
+                            threadId: threadId,
                             peerName: student.name,
                             peerRole: student.roll,
                             avatar: student.avatar,

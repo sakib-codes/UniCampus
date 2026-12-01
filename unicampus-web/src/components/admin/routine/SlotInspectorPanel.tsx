@@ -14,6 +14,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { Badge, Button, Select } from "@/components/ui";
+import { sanitizeHttpUrl } from "@/components/routine/routineData";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { COURSE_OPTIONS, type SlotData } from "./adminRoutineData";
 
@@ -42,6 +43,7 @@ interface SlotInspectorPanelProps {
   onCourseChange: (newCode: string) => void;
   onInstructorChange?: (facultyNameOrId: string) => void;
   onSectionChange: (newSection: string) => void;
+  onMeetingUrlChange?: (newUrl: string) => void;
   onUpdateSlot: () => void;
   onUnassignSlot: () => void;
   onSyncSlot: () => void;
@@ -58,11 +60,15 @@ export function SlotInspectorPanel({
   onCourseChange,
   onInstructorChange,
   onSectionChange,
+  onMeetingUrlChange,
   onUpdateSlot,
   onUnassignSlot,
   onSyncSlot,
   onReassignClick,
 }: SlotInspectorPanelProps) {
+  const rawMeetingUrl = activeSlot?.meetingUrl ?? "";
+  const hasInvalidMeetingUrl =
+    Boolean(rawMeetingUrl.trim()) && !sanitizeHttpUrl(rawMeetingUrl);
   const baseCourses: RoutineCourseOption[] =
     courseOptions && courseOptions.length > 0
       ? courseOptions
@@ -178,6 +184,39 @@ export function SlotInspectorPanel({
                   </div>
                 </div>
               </div>
+
+              {/* Online Classroom / Meeting URL */}
+              {onMeetingUrlChange && (
+                <div>
+                  <label
+                    htmlFor="routine-meeting-url"
+                    className="block text-xs font-sans text-fg-muted mb-1.5 font-semibold"
+                  >
+                    Classroom Meeting URL (Optional)
+                  </label>
+                  <input
+                    id="routine-meeting-url"
+                    type="url"
+                    value={rawMeetingUrl}
+                    onChange={(e) => onMeetingUrlChange(e.target.value)}
+                    placeholder="https://meet.google.com/... or https://zoom.us/..."
+                    className={`w-full min-h-[44px] bg-surface-2 border text-fg text-xs font-sans rounded-xl px-3 py-2 placeholder:text-fg-muted focus:outline-none focus:ring-2 ${
+                      hasInvalidMeetingUrl
+                        ? "border-danger focus:border-danger focus:ring-danger/15"
+                        : "border-line focus:border-brand focus:ring-brand/15"
+                    }`}
+                  />
+                  {hasInvalidMeetingUrl ? (
+                    <p className="mt-1 text-xs text-danger">
+                      Enter a valid http:// or https:// classroom link.
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-xs text-fg-muted">
+                      Used by the student Classroom button (defaults to course materials if blank).
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Lead Instructor */}
               <div>

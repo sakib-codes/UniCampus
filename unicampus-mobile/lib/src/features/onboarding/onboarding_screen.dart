@@ -1,5 +1,7 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import '../../core/theme.dart';
+
 import '../../widgets/brand_logo.dart';
 import '../auth/login_screen.dart';
 import 'onboarding_illustrations.dart';
@@ -80,6 +82,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   void _finishOnboarding() {
+    final app = context.findAncestorWidgetOfExactType<MaterialApp>();
+    if (app?.routes?.containsKey('/login') ?? false) {
+      Navigator.of(context).pushReplacementNamed('/login');
+      return;
+    }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (context) => const LoginScreen()),
     );
@@ -87,10 +94,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.dark);
+    final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    SystemChrome.setSystemUIOverlayStyle(
+      isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+    );
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF7F8FD),
+      backgroundColor: colors.canvas,
       body: SafeArea(
         bottom: false,
         child: Column(
@@ -102,16 +113,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   // Logo + Title
-                  const Row(
+                  Row(
                     children: [
-                      BrandLogo(size: 38),
-                      SizedBox(width: 10),
+                      const BrandLogo(size: 38),
+                      const SizedBox(width: 10),
                       Text(
                         'UniCampus',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w900,
-                          color: Color(0xFF0F172A),
+                          color: colors.fg,
                           letterSpacing: -0.3,
                         ),
                       ),
@@ -128,10 +139,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           curve: Curves.easeInOutCubic,
                         );
                       },
-                      child: const Text(
+                      child: Text(
                         'Skip',
                         style: TextStyle(
-                          color: Color(0xFF605BFF),
+                          color: colors.brand,
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
                         ),
@@ -167,17 +178,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
               child: Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
                 decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(36),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFF605BFF).withValues(alpha: 0.08),
-                      blurRadius: 36,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: colors.line, width: 1.0),
+                  boxShadow: AppShadows.subtle(context),
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -189,10 +196,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         _pages[_currentPage].title,
                         key: ValueKey<int>(_currentPage),
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w900,
-                          color: Color(0xFF0F172A),
+                          color: colors.fg,
                           height: 1.25,
                           letterSpacing: -0.3,
                         ),
@@ -207,10 +214,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         _pages[_currentPage].description,
                         key: ValueKey<int>(_currentPage + 100),
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13,
                           height: 1.5,
-                          color: Color(0xFF64748B),
+                          color: colors.fgMuted,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -229,8 +236,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           height: 6,
                           decoration: BoxDecoration(
                             color: _currentPage == index
-                                ? const Color(0xFF605BFF)
-                                : const Color(0xFFE2E8F0),
+                                ? colors.brand
+                                : colors.line,
                             borderRadius: BorderRadius.circular(10),
                           ),
                         ),
@@ -250,8 +257,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                               child: ElevatedButton(
                                 onPressed: _onBackPressed,
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFFF1F5F9),
-                                  foregroundColor: const Color(0xFF0F172A),
+                                  backgroundColor: colors.surface2,
+                                  foregroundColor: colors.fg,
                                   elevation: 0,
                                   padding: EdgeInsets.zero,
                                   shape: const CircleBorder(),
@@ -275,7 +282,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                                 shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(20),
                                 ),
-                                shadowColor: const Color(0xFF605BFF).withValues(alpha: 0.4),
+                                shadowColor: const Color(0xFF605BFF)
+                                    .withValues(alpha: 0.4),
                               ),
                               child: Text(
                                 _pages[_currentPage].buttonText,

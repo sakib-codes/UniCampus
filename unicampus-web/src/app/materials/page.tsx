@@ -113,6 +113,13 @@ export default function StudentMaterialsPage() {
       setMaterialsTick((v) => v + 1);
     };
     queueMicrotask(() => setNowMs(Date.now()));
+    if (typeof window !== "undefined") {
+      const courseParam = new URLSearchParams(window.location.search).get("course");
+      if (courseParam && courseParam.trim()) {
+        const cleanCourse = courseParam.trim();
+        queueMicrotask(() => setSelectedCourse(cleanCourse));
+      }
+    }
     void adminService.hydrateFromSupabase().then((h) => {
       if (h) bump();
     });
@@ -174,8 +181,9 @@ export default function StudentMaterialsPage() {
   }, []);
 
   const filteredGroups = useMemo(() => {
+    const selectedNorm = selectedCourse.trim().toUpperCase();
     return activeGroups.map((group) => {
-      if (selectedCourse !== "all" && group.courseCode !== selectedCourse) {
+      if (selectedCourse !== "all" && group.courseCode.trim().toUpperCase() !== selectedNorm) {
         return null;
       }
 

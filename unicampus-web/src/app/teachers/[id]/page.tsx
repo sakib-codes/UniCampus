@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { Avatar } from "@/components/ui";
+import { Avatar, Button } from "@/components/ui";
+import { Toast, type ToastTone } from "@/components/ui/Toast";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { 
@@ -16,12 +17,16 @@ import {
   Crown, 
   GraduationCap, 
   Copy, 
-  Check 
+  Check,
+  HelpCircle,
 } from "lucide-react";
 import { getFacultyById, FACULTY_MEMBERS, FacultyStatus } from "@/lib/facultyData";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { StudentInquiryModal } from "@/components/inquiries/StudentInquiryModal";
 import type { Department, Profile, Subject } from "@/types/admin";
 
 function getFacultyInitials(fullName: string): string {
@@ -44,11 +49,18 @@ function getFacultyInitials(fullName: string): string {
 export default function TeacherProfilePage() {
   const params = useParams();
   const rawId = (params?.id as string) || "1";
-  const { isDemoMode } = useAdminAuth();
+  const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: maintenanceLocked } = useMaintenanceLockdown(currentUser?.role);
 
   const [liveProfiles, setLiveProfiles] = useState<Profile[]>([]);
   const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
   const [liveSubjects, setLiveSubjects] = useState<Subject[]>([]);
+  const [isInquiryOpen, setIsInquiryOpen] = useState(false);
+  const [toast, setToast] = useState<{ open: boolean; message: string; tone: ToastTone }>({
+    open: false,
+    message: "",
+    tone: "success",
+  });
 
   useEffect(() => {
     const sync = () => {
@@ -77,6 +89,11 @@ export default function TeacherProfilePage() {
         subjects: liveSubjects,
       }) || (isDemoMode ? FACULTY_MEMBERS[0] : undefined),
     [isDemoMode, liveDepartments, liveProfiles, liveSubjects, rawId]
+  );
+
+  const student = useMemo(
+    () => resolveStudentIdentity(currentUser, isDemoMode, liveDepartments),
+    [currentUser, isDemoMode, liveDepartments]
   );
 
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -198,8 +215,8 @@ export default function TeacherProfilePage() {
             <span>{teacher.status}</span>
           </span>
 
-          {/* Primary Action Button */}
-          <div className="w-full mt-6">
+          {/* Primary Action Buttons */}
+          <div className="w-full mt-6 space-y-2.5">
             <button
               type="button"
               onClick={() =>
@@ -216,6 +233,19 @@ export default function TeacherProfilePage() {
               <MessageSquare className="w-4 h-4" aria-hidden="true" />
               <span>Send Message</span>
             </button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              fullWidth
+              disabled={maintenanceLocked}
+              onClick={() => setIsInquiryOpen(true)}
+              leftIcon={<HelpCircle className="w-4 h-4 text-brand" aria-hidden="true" />}
+              className="min-h-[44px]"
+            >
+              Submit Inquiry
+            </Button>
           </div>
 
           {/* Divider */}
@@ -439,6 +469,31 @@ export default function TeacherProfilePage() {
           </div>
         </div>
       </div>
+      <StudentInquiryModal
+        open={isInquiryOpen}
+        onClose={() => setIsInquiryOpen(false)}
+        currentUser={currentUser}
+        studentId={student.studentId}
+        studentName={student.name}
+        isDemoMode={isDemoMode}
+        maintenanceLocked={maintenanceLocked}
+        preselectedTeacher={{
+          id: teacher.id,
+          name: teacher.name,
+          courses: teacher.courses.map((c) => c.code),
+        }}
+        availableCourses={teacher.courses.map((c) => c.code)}
+        onNotify={(message, tone = "success") =>
+          setToast({ open: true, message, tone })
+        }
+      />
+
+      <Toast
+        open={toast.open}
+        message={toast.message}
+        tone={toast.tone}
+        onClose={() => setToast((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

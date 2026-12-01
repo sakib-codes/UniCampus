@@ -1,95 +1,111 @@
 # UniCampus Web — Route, Component & Architecture Context
 
 > **Framework:** Next.js 16.4.6 (App Router) • React 19.2.8 • Tailwind CSS v4 • TypeScript 5  
-> **Directives:** [`AGENTS.md`](file:///home/sakib360/sakib-codes/UniCampus/unicampus-web/AGENTS.md) • **Master Router:** [`../AGENTS.md`](file:///home/sakib360/sakib-codes/UniCampus/AGENTS.md)
+> **Directives:** [`AGENTS.md`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-web/AGENTS.md) • **Master Router:** [`../AGENTS.md`](file:///home/sakib360/Documents/GitHub/UniCampus/AGENTS.md)
 
 ---
 
-## 1. Route Inventory & Access Matrix
+## 1. Route Inventory & Access Matrix (47 Pages + 16 APIs)
 
-### Student & Public Routes
+### Student, Public & Auth Routes (23 `page.tsx`)
 | Route | Component File | Description & Key Features | Gate / Layout |
 |---|---|---|---|
-| `/` & `/splash` | `src/app/page.tsx`, `src/app/splash/page.tsx` | Animated database sync splash card, logo squircle, auto-redirect | Full-screen (No Sidebar) |
-| `/login` | `src/app/login/page.tsx` | Email/password sign-in with role switching and forgot password link | Standalone Shell |
-| `/register` | `src/app/register/page.tsx` | Multi-step role selection (Student / Faculty), ID & dept setup | Standalone Shell |
-| `/dashboard` | `src/app/dashboard/page.tsx` | "Good afternoon", live lecture progress, pinned notice, timetable | `AppShell` (Student) |
-| `/dashboard/progress` | `src/app/dashboard/progress/page.tsx` | CGPA arc gauge (3.78/4.00), degree meter (66%), SVG SGPA spline, GPA simulator | `AppShell` (Student) |
-| `/profile` | `src/app/profile/page.tsx` | Student profile hero, academic registry, activities list | `AppShell` (Student) |
-| `/routine` | `src/app/routine/page.tsx` | Dual-view class timetable (mobile vertical timeline / desktop matrix) | `AppShell` (Student) |
-| `/notices` | `src/app/notices/page.tsx` | Campus noticeboard with category pills (Exams, General, Seminars) | `AppShell` (Student) |
-| `/notices/[id]` | `src/app/notices/[id]/page.tsx` | Announcement detail view, downloadable attachments, author card | `AppShell` (Student) |
-| `/students` | `src/app/students/page.tsx` | Student directory with batch/department filters & search | `AppShell` (Student) |
-| `/teachers` | `src/app/teachers/page.tsx` | Faculty directory with office availability pills (*In Office*, *Online*) | `AppShell` (Student) |
-| `/teachers/[id]` | `src/app/teachers/[id]/page.tsx` | Faculty profile, consultation hours, courses taught | `AppShell` (Student) |
-| `/materials` | `src/app/materials/page.tsx` | Course resource downloads and study files | `AppShell` (Student) |
-| `/messages` | `src/app/messages/page.tsx` | Messaging drawer and direct peer conversations | `AppShell` (Student) |
-| `/settings` | `src/app/settings/page.tsx` | Account details, notification toggles, 2FA, Supabase sync | `AppShell` (Student) |
+| `/` & `/splash` | `src/app/page.tsx`, `src/app/splash/page.tsx` | Landing page & animated database sync splash with `<CampusLottie />` | Full-screen (No Sidebar) |
+| `/login` | `src/app/login/page.tsx` | Email/password & Google OAuth sign-in, role switcher; Microsoft 365 SSO gated in Live Mode | Standalone Shell |
+| `/register` | `src/app/register/page.tsx` | Progressive BD Student/Faculty wizard, OTP, admission payment proof, status & re-apply | Standalone Shell |
+| `/forgot-password` | `src/app/forgot-password/page.tsx` | Live Supabase Auth recovery (`resetPasswordForEmail`, `verifyOtp`, `updateUser`) | Standalone Shell |
+| `/auth/callback` | `src/app/auth/callback/page.tsx` | OAuth callback handoff to portal or Google new-user registration | Standalone Shell |
+| `/guardian` | `src/app/guardian/page.tsx` | Rate-limited public Parent/Guardian lookup, sibling switcher & absent alert ack | Standalone Shell |
+| `/student` | `src/app/student/page.tsx` | Redirects to `/dashboard` | Redirect |
+| `/dashboard` | `src/app/dashboard/page.tsx` | Live lecture hero, timetable, pinned notice, academic/financial hold banners | `AppShell` (Student) |
+| `/dashboard/progress` | `src/app/dashboard/progress/page.tsx` | Live CGPA/BD GPA 5.00 radial gauge, credit audit, SGPA spline, GPA simulator | `AppShell` (Student) |
+| `/profile` | `src/app/profile/page.tsx` | Student dossier, `AcademicIdCard`, `ExamAdmitCardModal`, `student_affiliations`, edit modal | `AppShell` (Student) |
+| `/routine` | `src/app/routine/page.tsx` | Dual-view timetable, `meeting_url` links (materials fallback), `.ics` export, `SectionSwapRequestsPanel` | `AppShell` (Student) |
+| `/notices` & `/notices/[id]` | `src/app/notices/page.tsx`, `src/app/notices/[id]/page.tsx` | Full-bleed 2-pane circular studio & detail reader with live attachments and bookmarks | `AppShell` (Student / All) |
+| `/students` | `src/app/students/page.tsx` | Live student directory with batch/department filters, peer dossier modal & invite | `AppShell` (Student / Faculty) |
+| `/teachers` & `/teachers/[id]` | `src/app/teachers/page.tsx`, `src/app/teachers/[id]/page.tsx` | Live faculty directory, office availability pills, consultation hours & courses taught | `AppShell` (Student / Faculty) |
+| `/materials` | `src/app/materials/page.tsx` | Course materials vault with live download counter, preview modal & `.TXT` index export | `AppShell` (Student) |
+| `/messages` | `src/app/messages/page.tsx` | Realtime `direct_messages` hub (reactions/pins; `ActiveCallModal` gated via `callsEnabled={isDemoMode}`) | `AppShell` (Student / Faculty) |
+| `/payments` | `src/app/payments/page.tsx` | Live `student_invoices` & `payments` reconciliation, bKash/SSLCommerz/sandbox modals, receipts | `AppShell` (Student) |
+| `/advising` | `src/app/advising/page.tsx` | Open/Closed/Hybrid advising studio, clash/prereq/hold checks & per-credit billing sync | `AppShell` (Student) |
+| `/assignments` | `src/app/assignments/page.tsx` | Course assignment submission portal backed by `assignment-submissions` storage | `AppShell` (Student) |
+| `/settings` | `src/app/settings/page.tsx` | Profile prefs, `notification_preferences`, real `supabase.auth.mfa` TOTP, sessions & password | `AppShell` (Student / Faculty) |
 
-### Admin Console Routes (`src/app/admin/*`)
+### Admin Console Routes (`src/app/admin/*` — 13 `page.tsx`)
 | Route | Component File | Description & Key Features | Gate / Layout |
 |---|---|---|---|
-| `/admin/dashboard` | `src/app/admin/dashboard/page.tsx` | 5 KPI metrics, pending approvals banner, express notice composer | `AdminRoleGate` |
-| `/admin/users` | `src/app/admin/users/page.tsx` | User approval queue, role editor dialog, add user modal | `AdminRoleGate` |
-| `/admin/notices` | `src/app/admin/notices/page.tsx` | Noticeboard CRUD, audience targeting, pinned toggle, attachments | `AdminRoleGate` |
-| `/admin/routine` | `src/app/admin/routine/page.tsx` | Timetable workspace with conflict detection (room/teacher overlaps) | `AdminRoleGate` |
-| `/admin/departments` | `src/app/admin/departments/page.tsx` | Curriculum course manager (1st–8th Semesters) & HOD assigner | `AdminRoleGate` |
-| `/admin/finance` | `src/app/admin/finance/page.tsx` | 4-tab finance hub: Overview, Ledger, Dept breakdown, Teacher Wages | `AdminRoleGate` |
-| `/admin/analytics` | `src/app/admin/analytics/page.tsx` | Institutional metrics & enrollment charts | `AdminRoleGate` |
-| `/admin/settings` | `src/app/admin/settings/page.tsx` | University-wide configuration & system logs | `AdminRoleGate` |
+| `/admin` | `src/app/admin/page.tsx` | Redirects to `/admin/dashboard` | `AdminRoleGate` |
+| `/admin/dashboard` | `src/app/admin/dashboard/page.tsx` | Executive KPIs, pending approvals, at-risk attendance alerts, audit log, notice composer | `AdminRoleGate` |
+| `/admin/users` | `src/app/admin/users/page.tsx` | Registration dossier review, approve/reject/suspend/delete, CSV import, ID print queue | `AdminRoleGate` |
+| `/admin/notices` | `src/app/admin/notices/page.tsx` | Noticeboard CRUD, dept scoping, audience targeting, pinned toggle & attachments | `AdminRoleGate` |
+| `/admin/routine` | `src/app/admin/routine/page.tsx` | 7-day timetable builder, `meeting_url`, conflict detection & `section_swap_requests` approval | `AdminRoleGate` |
+| `/admin/departments` | `src/app/admin/departments/page.tsx` | Play–MSc curriculum CRUD, Open/Closed credit toggles, HOD assignment, sections manager | `AdminRoleGate` |
+| `/admin/programs` | `src/app/admin/programs/page.tsx` | Modular Academic Programs ON/OFF, 6 institution presets, NCTB starter seeding | `SuperAdminGate` |
+| `/admin/finance` | `src/app/admin/finance/page.tsx` | 5-tab finance hub, monthly batch fee/waivers, payroll vouchers & Live Mode gateway/IPN gate | `AdminRoleGate` |
+| `/admin/results` | `src/app/admin/results/page.tsx` | BD Tabulation Sheet & Bilingual English/Bangla Report Card studio | `AdminRoleGate` |
+| `/admin/promotion` | `src/app/admin/promotion/page.tsx` | Annual class promotion & merit roll generator | `AdminRoleGate` |
+| `/admin/certificates` | `src/app/admin/certificates/page.tsx` | Bilingual TC/Testimonial/Bonafide issuer & SSC/HSC Board Form Fill-Up tracker | `AdminRoleGate` |
+| `/admin/analytics` | `src/app/admin/analytics/page.tsx` | Time-windowed metrics, at-risk attendance surveillance & CSV exports | `AdminRoleGate` |
+| `/admin/settings` | `src/app/admin/settings/page.tsx` | White-label branding, ID formats, live DB diagnostics & `maintenanceMode` lockdown | `AdminRoleGate` |
 
-### Teacher Portal Routes (`src/app/teacher/*`)
+### Teacher Portal Routes (`src/app/teacher/*` — 11 `page.tsx`)
 | Route | Component File | Description & Key Features | Gate / Layout |
 |---|---|---|---|
-| `/teacher/dashboard` | `src/app/teacher/dashboard/page.tsx` | Instructor schedule overview, upcoming lectures, student count | `TeacherRoleGate` |
-| `/teacher/attendance` | `src/app/teacher/attendance/page.tsx` | Interactive QR scanner & live attendance logging modal | `TeacherRoleGate` |
-| `/teacher/grades` | `src/app/teacher/grades/page.tsx` | Grade submission matrix and student marks entry | `TeacherRoleGate` |
-| `/teacher/materials` | `src/app/teacher/materials/page.tsx` | Lecture slides & assignment document repository | `TeacherRoleGate` |
+| `/teacher` | `src/app/teacher/page.tsx` | Redirects to `/teacher/dashboard` | `TeacherRoleGate` |
+| `/teacher/dashboard` | `src/app/teacher/dashboard/page.tsx` | Instructor schedule, dept stats, live `student_inquiries` replies & notice broadcast | `TeacherRoleGate` |
+| `/teacher/attendance` | `src/app/teacher/attendance/page.tsx` | Concurrent `courseCode::section` QR/PIN attendance sessions & absent alert triggers | `TeacherRoleGate` |
+| `/teacher/grades` | `src/app/teacher/grades/page.tsx` | Exam-term grade matrix, BD separate pass checks, CSV import & gradebook lock gate | `TeacherRoleGate` |
+| `/teacher/materials` | `src/app/teacher/materials/page.tsx` | Course material repository & storage upload manager | `TeacherRoleGate` |
 | `/teacher/notices` | `src/app/teacher/notices/page.tsx` | Faculty circular feed, scope filters & notice detail modal | `TeacherRoleGate` |
-| `/teacher/profile` | `src/app/teacher/profile/page.tsx` | Faculty dossier, live availability switcher & course quick-links | `TeacherRoleGate` |
-| `/teacher/routine` | `src/app/teacher/routine/page.tsx` | Instructor timetable across university departments | `TeacherRoleGate` |
+| `/teacher/profile` | `src/app/teacher/profile/page.tsx` | Faculty dossier, live availability switcher, avatar upload & course quick-links | `TeacherRoleGate` |
+| `/teacher/routine` | `src/app/teacher/routine/page.tsx` | Weekly instructor timetable across departments | `TeacherRoleGate` |
+| `/teacher/advising` | `src/app/teacher/advising/page.tsx` | Course advising approval queue synced with student `/advising` & per-credit billing | `TeacherRoleGate` |
+| `/teacher/assignments` | `src/app/teacher/assignments/page.tsx` | Assignment builder, submission file review & grading studio | `TeacherRoleGate` |
+| `/teacher/payroll` | `src/app/teacher/payroll/page.tsx` | Live `teacher_wages` & `base_salary` ledger, `SalarySlipModal` & `PayoutPreferencesForm` | `TeacherRoleGate` |
+
+### API Endpoints (`src/app/api/*` — 16 `route.ts`)
+| Endpoint | Purpose & Auth / Gate |
+|---|---|
+| `/api/health` | Runtime readiness probe (`supabase-live` vs `local-sandbox` mode & Redis/DB checks) |
+| `/api/admin/finance/gateway-status` | Admin-only (`401`/`403`) masked bKash & SSLCommerz env readiness status |
+| `/api/admin/users/reset-password` | Verified-admin password reset endpoint (`service_role`) |
+| `/api/auth/otp/send`, `/api/auth/otp/verify` | Rate-limited 6-digit email/phone OTP dispatch (Resend / SMS; `503` unconfigured in prod) & verification |
+| `/api/guardian/lookup`, `/api/guardian/ack-alert` | Public rate-limited guardian phone lookup & absent-alert acknowledgement (`service_role`) |
+| `/api/register/complete`, `/api/register/status`, `/api/register/resubmit` | Server-side registration completion, status lookup & dossier resubmission (`service_role`) |
+| `/api/payments/bkash/create`, `/api/payments/bkash/execute`, `/api/payments/bkash/callback` | bKash Tokenized Checkout create/execute/callback verification (`503` unconfigured in prod) |
+| `/api/payments/sslcommerz/init`, `/api/payments/sslcommerz/callback` | SSLCommerz init & `validatorserverAPI.php` callback settlement (`503` unconfigured in prod) |
+| `/api/payments/sandbox/complete` | Demo/sandbox settlement endpoint (`403` in production; ownership verified) |
 
 ---
 
 ## 2. Component Hierarchy & Modular Directory
 
-- **`src/components/shell/`** (Unified Portal Shell & 3-Tier Container System):
-  - `PortalShell.tsx`: Enforces 3 container tiers: **Tier 1** (`w-full p-0` edge-to-edge for `/messages`), **Tier 2** (`max-w-[1600px] mx-auto w-full px-4 sm:px-6 xl:px-8` for 11 wide workspaces: `/teacher/attendance`, `/teacher/grades`, `/teacher/dashboard`, `/routine`, `/dashboard/progress`, `/admin/finance`, `/admin/routine`, `/admin/users`, `/admin/analytics`, `/admin/departments`, `/admin/notices`), and **Tier 3** (`max-w-[1240px] mx-auto w-full` for all 15+ standard reading/feed/form routes).
-  - `SideNav.tsx`, `TopBar.tsx`, `BottomTabs.tsx`, `NotificationsMenu.tsx`, `AccountMenu.tsx`, `MoreSheet.tsx`: Unified desktop sidebar, sticky topbar, mobile 5-tab navigation, notifications, account switcher, and overflow sheet.
-- **`src/components/ui/`** (Calm Campus Primitives):
-  - `Button.tsx` (`Button` + `buttonVariants` for styled `<Link>` CTAs), `Card.tsx`, `PageHeader.tsx`, `Stat.tsx`, `Badge.tsx`, `Chip.tsx`, `ListRow.tsx`, `DataTable.tsx`, `Tabs.tsx`, `Modal.tsx`, `Sheet.tsx`, `Toast.tsx`, `EmptyState.tsx`, `Skeleton.tsx`, `Avatar.tsx`, `cn.ts`.
-- **`src/components/layout/`**:
-  - `AppShell.tsx`, `AdminRoleGate.tsx`, `TeacherRoleGate.tsx`: Root shell & role access guards.
-- **Feature Component Modules (`React.memo`-optimized decompositions)**:
-  - **Student / Shared**: `progress/` (CGPA bento, spline chart, breakdown table, GPA simulator, transcript modal), `settings/` (`GeneralTab`, `TeachingTab`, `NotificationsTab`, `SecurityTab`), `routine/` (daily list, weekly matrix, companion sidebar, modals), `students/` (`StudentPeerCard`, `StudentsStatsStrip`, `InvitePeerModal`), `materials/` (`CourseResourceGroup`, `MaterialsStatsStrip`, `MaterialPreviewModal`), `notices/` (`NoticeboardContent`, `NoticeFeedRow`, `NoticeReaderPane`), `messages/` (`ConversationList`, `ConversationRow`, `MessageStream`, `MessageBubble`, `MessageComposer`, `ThreadInfoDrawer`, `ChatHeader`, modals).
-  - **Admin Console (`src/components/admin/`)**: `finance/` (`FinanceOverviewTab`, `FinanceTransactionsTab`, `FinanceDepartmentsTab`, `FinancePayrollTab`, `FinanceModals`), `users/` (`UsersDirectoryTable`, `UsersFilterBar`, `UsersModals`), `routine/` (`TimetableMatrixGrid`, `SlotInspectorPanel`, `AdminRoutineToolbar`, `PublishTimetableModal`), `notices/` (`AdminNoticesTable`, compose/detail/delete modals), `departments/` (`DepartmentCard`, `DepartmentModals`).
-  - **Teacher Portal (`src/components/teacher/`)**: `dashboard/` (`TeacherMetricBento`, `TeachingSchedulePanel`, `StudentInquiriesPanel`, `TeacherDashboardModals`), `attendance/` (`SessionConfigBar`, `AttendanceQrHub`, `AttendanceRosterPanel`, `AttendanceRosterRow`, `AttendanceStickyFooter`), `grades/` (`GradesMatrixTable`, `GradesOverviewRow`, `GradesModals`).
-- **`src/components/bits/` & `src/components/common/`**:
-  - `bits/`: `CountUp.tsx`, `FadeIn.tsx` *(gimmicks retired)*.
-  - `common/`: `StatCard.tsx`, `MetricBentoCard.tsx`, `FilterPill.tsx`, `SegmentedTabs.tsx`, `Switch.tsx`, `ThemeToggle.tsx`, `CommandPalette.tsx`, `KeyboardShortcutsModal.tsx`, `MessagingDrawer.tsx`.
+- **`src/components/shell/`**: `PortalShell.tsx` enforces 3 container tiers: **Tier 1** (`w-full p-0` edge-to-edge when `isMessages` on `/messages` or `isFullBleed` on `/notices`), **Tier 2** (`max-w-[1600px]` for `pathname.startsWith("/admin")` + 19 `WIDE_WORKSPACE_ROUTES`), and **Tier 3** (`max-w-[1240px]` for standard routes). Also `SideNav.tsx`, `TopBar.tsx`, `BottomTabs.tsx`, `NotificationsMenu.tsx`, `AccountMenu.tsx`, `MoreSheet.tsx`.
+- **`src/components/ui/`**: `Avatar`, `Badge`, `BilingualToggle`, `Button` (`buttonVariants`), `Card`, `Chip`, `cn`, `Collapse`, `DataTable`, `EmptyState`, `ListRow`, `Modal`, `MotionSection`, `PageHeader`, `Select`, `Sheet`, `Skeleton`, `Stat`, `Tabs`, `Toast`.
+- **`src/components/layout/` & `src/components/common/`**: `AppShell.tsx`, `StudentRoleGate.tsx`, `AcademicIdCard.tsx`, `CampusLottie.tsx`, `ExamAdmitCardModal.tsx`, `IdCardStatusWidget.tsx`, `CommandPalette.tsx`, `KeyboardShortcutsModal.tsx`, `MessagingDrawer.tsx`, `ThemeToggle.tsx`, `SystemNotificationViewport.tsx`.
+- **Feature Modules (`src/components/`)**: `admin/{departments,finance,notices,programs,routine,settings,users}/`, `advising/`, `attendance/`, `inquiries/` (`StudentInquiryModal.tsx`), `landing/`, `materials/`, `messages/` (`ActiveCallModal.tsx`, `ChatHeader.tsx`, `MessageStream.tsx`, `ThreadInfoDrawer.tsx`, etc.), `notices/` (`NoticeboardContent.tsx`, `NoticeInboxRow.tsx`, `NoticeCircularCanvas.tsx`), `payments/`, `profile/` (`StudentEditProfileModal.tsx`), `progress/`, `register/`, `routine/` (incl. `SectionSwapRequestsPanel.tsx`), `settings/`, `students/`, `teacher/{attendance,dashboard,grades,payroll}/`.
 
 ---
 
-## 3. State Management & Service Architecture
+## 3. State, Services, Proxy & 3P Live Mode Gating
 
-- **`src/context/AdminAuthContext.tsx`**: Provides admin authorization state, role simulation switcher, and clearance levels.
-- **`src/lib/services/adminService.ts`**: Handles mock/live CRUD for users, departments, subjects, notices, and finance transactions.
-- **`src/lib/services/teacherService.ts`**: Handles teacher classes, lecture routine, and attendance records.
-- **`src/lib/attendanceService.ts`**: QR scanning verification, session hashing, and attendance recording.
-- **`src/lib/mockData.ts` & `src/lib/facultyData.ts`**: Comprehensive fallback dataset reflecting Supabase relational tables.
-- **`src/lib/supabase/client.ts`**: Supabase browser client configured via environment variables.
+- **`src/proxy.ts`**: Next.js 16 Proxy enforcing Token Bucket / Upstash Redis API rate limits and `@supabase/ssr` `getUser()` + `public.profiles` role/approval checks in Live Mode.
+- **`src/lib/supabase/`**: `client.ts`, `server.ts`, `syncBridge.ts`, `invoiceSync.ts`, `paymentSettlement.ts`, `registrationServerHelpers.ts`.
+- **`src/lib/scalability/`**: `rateLimiter.ts`, `queryCache.ts` (SWR + singleflight), `resilience.ts` (jitter backoff, circuit breaker, idempotency).
+- **`src/lib/services/`**: `adminService.ts`, `advisingService.ts`, `assignmentService.ts`, `bdEducationService.ts`, `idCardService.ts`, `materialsService.ts`, `messagesService.ts`, `studentPaymentService.ts`, `teacherService.ts`.
+- **Core Engines (`src/lib/`)**: `academicPrograms.ts`, `academicIdGenerator.ts`, `activeIdentity.ts`, `adminSettings.ts`, `attendanceService.ts`, `canonicalCampus.ts`, `gradingEngine.ts`, `navigation.ts`, `noticeData.ts`, `programTerminology.ts`, `systemNotifications.ts`, `themeTransition.ts`.
+- **3P Live Mode Gating**: `ActiveCallModal` WebRTC triggers hidden via `callsEnabled={isDemoMode}` on `/messages`; unconfigured Microsoft 365 SSO hidden/blocked in Live Mode on `/login`; `GatewayConfigPanel` fetches `/api/admin/finance/gateway-status` and disables `stu-sandbox-*` mock IPN writes in Live Mode; unconfigured payment/OTP routes return HTTP `503`.
 
 ---
 
-## 4. Web Verification Protocol
+## 4. Web Verification, Testing & CI Protocol
 ```bash
-# Type safety check
 cd unicampus-web
-npx tsc --noEmit
-
-# Linting
-npm run lint
-
-# Production build check
-npm run build
+npx tsc --noEmit                               # Typecheck (0 errors)
+npm run lint                                   # ESLint (0 errors)
+npm run test                                   # Vitest: 5 files / 51 tests in src/__tests__/
+npm run build                                  # Next.js 16 production build
+npx playwright install --with-deps chromium
+npm run test:e2e                               # Playwright smoke suite: e2e/smoke.spec.ts (3 tests)
 ```
+CI workflow `.github/workflows/ci.yml` (`web` job on Node `24`) runs `npm ci`, `npx tsc --noEmit`, `npm run lint`, `npm run test`, `npm run build`, and `npm run test:e2e`.
