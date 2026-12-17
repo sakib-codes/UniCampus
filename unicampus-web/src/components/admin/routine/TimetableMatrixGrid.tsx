@@ -67,7 +67,7 @@ const TimetableSlotCell = React.memo(function TimetableSlotCell({
           <div className="flex items-start justify-between gap-1">
             <span className={`text-xs font-semibold truncate ${titleColor}`}>
               <span className="font-mono">{slotItem.courseCode}</span> •{" "}
-              {slotItem.section.replace("Section ", "")}
+              {(slotItem.section ?? "").replace("Section ", "")}
             </span>
             {hasConflict ? (
               <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
@@ -221,8 +221,10 @@ export function TimetableMatrixGrid({
                   s.room === room.name &&
                   s.day === selectedDay &&
                   (deptFilter === "all" ||
-                    s.deptType === deptFilter ||
-                    (deptFilter === "cse" && s.deptType === "lab"))
+                    (s.departmentCode
+                      ? s.departmentCode.toLowerCase() === deptFilter.toLowerCase()
+                      : s.deptType === deptFilter ||
+                        (deptFilter === "cse" && s.deptType === "lab")))
               );
               const roomWeeklyUnits = slots
                 .filter((s) => s.room === room.name)
@@ -300,16 +302,16 @@ export function TimetableMatrixGrid({
           <div className="p-3.5 bg-surface-2 border-t border-line flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs font-sans text-fg-muted px-4">
             <div className="flex items-center gap-4 flex-wrap">
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-success-light border border-success" />
-                <span>Dept EEE</span>
+                <span className="w-2.5 h-2.5 rounded-sm bg-brand-soft border border-brand" />
+                <span>Core / Lab Block</span>
               </span>
               <span className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-sm bg-brand-soft border border-brand" />
-                <span>Dept CSE &amp; Labs</span>
+                <span className="w-2.5 h-2.5 rounded-sm bg-success-light border border-success" />
+                <span>Applied / Track A</span>
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-sm bg-warning-light border border-warning" />
-                <span>Dept BBA</span>
+                <span>General / Track B</span>
               </span>
             </div>
 

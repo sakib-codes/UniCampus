@@ -11,7 +11,7 @@ import {
   readAdminSettings,
 } from "@/lib/adminSettings";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import type { TeacherWage } from "@/types/admin";
 import {
   PayrollKpiStrip,
@@ -41,7 +41,9 @@ function TeacherPayrollContent() {
     return resolveFacultyIdentity(
       currentUser,
       isDemoMode,
-      adminService.getDepartments()
+      adminService.getDepartments(),
+      adminService.getSubjects(),
+      adminService.getPrograms()
     );
   }, [currentUser, isDemoMode, syncTick]);
   const [wages, setWages] = useState<TeacherWage[]>([]);
@@ -78,9 +80,7 @@ function TeacherPayrollContent() {
         details: `${savedPrefs.bankName}${savedPrefs.accountNumber ? ` (${savedPrefs.accountNumber})` : ""}`,
       };
     }
-    return isDemoMode
-      ? { channel: "Bank Transfer", details: "DBBL •••• 4821" }
-      : { channel: "Not Configured", details: "Configure payout account" };
+    return { channel: "Not Configured", details: "Configure payout account" };
   });
 
   const showToast = useCallback((msg: string, tone: ToastTone = "success") => {
@@ -101,9 +101,16 @@ function TeacherPayrollContent() {
   }, [faculty.id, faculty.facultyCode, faculty.name, isDemoMode]);
 
   useEffect(() => {
+    let cancelled = false;
     void adminService.hydrateFromSupabase().then((h) => {
-      if (h) setSyncTick((v) => v + 1);
+      if (!cancelled && h) setSyncTick((v) => v + 1);
     });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     queueMicrotask(() => {
       reloadWages();
     });
@@ -122,6 +129,7 @@ function TeacherPayrollContent() {
 
     window.addEventListener("unicampus:finance-updated", handleSync);
     window.addEventListener("unicampus:departments-updated", handleSync);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, handleSync);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", handleSync);
     window.addEventListener("storage", syncMaintenance);
@@ -129,26 +137,56 @@ function TeacherPayrollContent() {
     return () => {
       window.removeEventListener("unicampus:finance-updated", handleSync);
       window.removeEventListener("unicampus:departments-updated", handleSync);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, handleSync);
       window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", handleSync);
       window.removeEventListener("storage", syncMaintenance);
     };
   }, [currentUser?.role, reloadWages]);
 
-  // Current month wage (e.g. November 2026 or most recent)
-  const currentMonthWage = useMemo(() => {
-    if (wages.length === 0) return undefined;
-    const nov2026 = wages.find((w) => w.month.toLowerCase() === "november 2026");
-    if (nov2026) return nov2026;
-    return wages[0];
+  const availableYears = useMemo(() => {
+    const years = new Set<string>([String(new Date().getFullYear())]);
+    for (const w of wages) {
+      const m = w.month.match(/\b(20\d{2})\b/);
+      if (m) years.add(m[1]);
+    }
+    return Array.from(years).sort((a, b) => Number(b) - Number(a));
   }, [wages]);
 
-  // YTD total disbursed (sum of disbursed salaries in 2026)
+  const activeFiscalYear = useMemo(() => {
+    if (selectedYear !== "all") return selectedYear;
+    const calYear = String(new Date().getFullYear());
+    if (wages.some((w) => w.month.includes(calYear))) return calYear;
+    return availableYears[0] || calYear;
+  }, [availableYears, selectedYear, wages]);
+
+  // Current month wage (current calendar month or chronologically newest record)
+  const currentMonthWage = useMemo(() => {
+    if (wages.length === 0) return undefined;
+    const nowLabel = new Date()
+      .toLocaleDateString("en-US", { month: "long", year: "numeric" })
+      .toLowerCase();
+    const currentMatch = wages.find((w) => w.month.toLowerCase() === nowLabel);
+    if (currentMatch) return currentMatch;
+
+    const toTimestamp = (w: TeacherWage): number => {
+      if (w.disbursed_at) {
+        const t = Date.parse(w.disbursed_at);
+        if (!Number.isNaN(t)) return t;
+      }
+      const parsed = Date.parse(`1 ${w.month}`);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    };
+
+    return [...wages].sort((a, b) => toTimestamp(b) - toTimestamp(a))[0];
+  }, [wages]);
+
+  // YTD total disbursed (sum of disbursed salaries in active fiscal year)
   const ytdDisbursedTotal = useMemo(() => {
     return wages
-      .filter((w) => w.month.includes("2026") && w.status === "Disbursed")
+      .filter((w) => w.month.includes(activeFiscalYear) && w.status === "Disbursed")
       .reduce((acc, curr) => acc + curr.net_amount, 0);
-  }, [wages]);
+  }, [activeFiscalYear, wages]);
 
   // Filtered wages list based on toolbar criteria
   const filteredWages = useMemo(() => {
@@ -258,7 +296,7 @@ function TeacherPayrollContent() {
     ]);
 
     const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-    const fileName = `Faculty_Payroll_Statement_${faculty.facultyCode || "2026"}.csv`;
+    const fileName = `Faculty_Payroll_Statement_${faculty.facultyCode || activeFiscalYear}.csv`;
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -347,7 +385,9 @@ function TeacherPayrollContent() {
       <PayrollKpiStrip
         currentMonthWage={currentMonthWage}
         ytdDisbursedTotal={ytdDisbursedTotal}
+        fiscalYear={activeFiscalYear}
         primaryPayoutMethod={payoutInfo}
+        contractualBaseSalary={currentUser?.base_salary ?? null}
         isDemoMode={isDemoMode}
         onManagePayout={() => setActiveTab("payout")}
       />
@@ -372,6 +412,7 @@ function TeacherPayrollContent() {
               onSearchChange={setSearchQuery}
               selectedYear={selectedYear}
               onYearChange={setSelectedYear}
+              availableYears={availableYears}
               selectedStatus={selectedStatus}
               onStatusChange={setSelectedStatus}
               fromDate={fromDate}

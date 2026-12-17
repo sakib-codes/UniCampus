@@ -17,14 +17,17 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { Badge, Button, EmptyState, MotionSection, Toast } from "@/components/ui";
+import { Badge, BilingualToggle, Button, EmptyState, MotionSection, Toast } from "@/components/ui";
+import { useLanguage } from "@/context/LanguageContext";
+import { calculateGradeByScale } from "@/lib/gradingEngine";
+import { filterStudentPublishedGrades, resolveSafeCredits } from "@/components/progress/progressHelpers";
 import { adminService } from "@/lib/services/adminService";
 import {
   bdEducationService,
   BD_ERP_UPDATED_EVENT,
 } from "@/lib/services/bdEducationService";
 import { hydrateAdminSettingsFromSupabase } from "@/lib/adminSettings";
-import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { supabaseSyncBridge, type SyncStudentGradeRow } from "@/lib/supabase/syncBridge";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import type { AbsentAlertRecord, Notice, Profile } from "@/types/admin";
 import type {
@@ -47,6 +50,8 @@ interface LiveGuardianPayload {
 }
 
 export default function GuardianPortalPage() {
+  const { locale, setLocale, t } = useLanguage();
+  const [isHydrated, setIsHydrated] = useState(false);
   const [phoneQuery, setPhoneQuery] = useState("");
   const [submittedPhone, setSubmittedPhone] = useState("");
   const [selectedChildId, setSelectedChildId] = useState<string>("");
@@ -62,6 +67,7 @@ export default function GuardianPortalPage() {
   }>({ open: false, message: "", tone: "success" });
 
   useEffect(() => {
+    setIsHydrated(true);
     void hydrateAdminSettingsFromSupabase();
     if (supabaseSyncBridge.isLive()) {
       return;
@@ -72,7 +78,15 @@ export default function GuardianPortalPage() {
     ]).then(() => setTick((t) => t + 1));
     const bump = () => setTick((t) => t + 1);
     window.addEventListener(BD_ERP_UPDATED_EVENT, bump);
-    return () => window.removeEventListener(BD_ERP_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:grades-updated", bump);
+    window.addEventListener("unicampus:attendance", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      window.removeEventListener(BD_ERP_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:grades-updated", bump);
+      window.removeEventListener("unicampus:attendance", bump);
+      window.removeEventListener("storage", bump);
+    };
   }, []);
 
   const branding = useInstitutionBranding();
@@ -190,27 +204,256 @@ export default function GuardianPortalPage() {
         }
       );
     }
-    return null;
-  }, [isLive, liveData, activeChild]);
+    void tick;
+    const recentRecords: GuardianAttendanceStats["recentRecords"] = [];
+    let presentCount = 0;
+    let lateCount = 0;
+    let absentCount = 0;
+    let excusedCount = 0;
+
+    if (typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem("unicampus_attendance_sessions_map_v3");
+        if (raw) {
+          const map = JSON.parse(raw) as Record<
+            string,
+            {
+              session?: {
+                courseCode?: string;
+                courseName?: string;
+                dateStr?: string;
+              };
+              roster?: Array<{
+                id?: string;
+                studentId?: string;
+                name?: string;
+                status?: string;
+                checkInTime?: string;
+              }>;
+            }
+          >;
+          for (const [key, entry] of Object.entries(map || {})) {
+            const match = (entry?.roster || []).find(
+              (r) =>
+                r.id === activeChild.id ||
+                (activeChild.student_id && r.studentId === activeChild.student_id) ||
+                (activeChild.full_name &&
+                  r.name?.toLowerCase() === activeChild.full_name.toLowerCase())
+            );
+            if (!match || !match.status || match.status === "unscanned") continue;
+            const st = match.status.toLowerCase();
+            if (st === "present") presentCount += 1;
+            else if (st === "late") lateCount += 1;
+            else if (st === "absent") absentCount += 1;
+            else if (st === "excused") excusedCount += 1;
+            recentRecords.push({
+              id: `demo-att-${key}-${match.studentId || activeChild.id}`,
+              course_code: entry.session?.courseCode || "CLASS",
+              course_title: entry.session?.courseName || entry.session?.courseCode || "Class Session",
+              date_str: entry.session?.dateStr || new Date().toISOString().slice(0, 10),
+              status: st,
+              check_in_time: match.checkInTime || null,
+            });
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    for (const alert of absentAlerts) {
+      const alreadyLogged = recentRecords.some(
+        (r) =>
+          r.course_code === alert.course_code &&
+          r.date_str === alert.date_str &&
+          r.status === "absent"
+      );
+      if (!alreadyLogged) {
+        absentCount += 1;
+        recentRecords.push({
+          id: `demo-alert-${alert.id}`,
+          course_code: alert.course_code,
+          course_title: alert.course_title || alert.course_code,
+          date_str: alert.date_str,
+          status: "absent",
+          check_in_time: null,
+        });
+      }
+    }
+
+    if (recentRecords.length === 0) {
+      const deptSubjects = adminService.getSubjects(
+        activeChild.department_id || undefined
+      );
+      const demoCourses =
+        deptSubjects.length > 0
+          ? deptSubjects.slice(0, 4)
+          : [
+              { code: "SUB-101", title: "Core Subject I" },
+              { code: "SUB-102", title: "Core Subject II" },
+              { code: "SUB-103", title: "Core Subject III" },
+            ];
+      const baseDate = new Date();
+      demoCourses.forEach((sub, idx) => {
+        const d = new Date(baseDate.getTime() - idx * 86400000)
+          .toISOString()
+          .slice(0, 10);
+        const status = idx === 2 ? "late" : "present";
+        if (status === "present") presentCount += 1;
+        else lateCount += 1;
+        recentRecords.push({
+          id: `demo-seed-${activeChild.id}-${sub.code}`,
+          course_code: sub.code,
+          course_title: sub.title,
+          date_str: d,
+          status,
+          check_in_time: "09:05 AM",
+        });
+      });
+    }
+
+    const totalClasses = presentCount + lateCount + absentCount + excusedCount;
+    const attendancePct =
+      totalClasses > 0
+        ? Math.round(
+            ((presentCount + lateCount + excusedCount) / totalClasses) * 100
+          )
+        : null;
+
+    return {
+      totalClasses,
+      presentCount,
+      lateCount,
+      absentCount,
+      excusedCount,
+      attendancePct,
+      recentRecords,
+    };
+  }, [isLive, liveData, activeChild, absentAlerts, tick]);
 
   const activeGrades: GuardianPublishedGrade[] = useMemo(() => {
-    if (!activeChild || !isLive) return [];
-    return liveData?.gradesByChild[activeChild.id] ?? [];
-  }, [isLive, liveData, activeChild]);
+    if (!activeChild) return [];
+    if (isLive) {
+      return liveData?.gradesByChild[activeChild.id] ?? [];
+    }
+    void tick;
+    const examTerms = bdEducationService.getExamTerms();
+    const programs = adminService.getPrograms();
+    const departments = adminService.getDepartments();
+    const matchedDept = departments.find(
+      (d) => d.id === activeChild.department_id
+    );
+    const matchedProg = programs.find(
+      (p) =>
+        p.id === (activeChild.program_id || matchedDept?.program_id) ||
+        p.name === activeChild.program_name
+    );
+    const scale = matchedProg?.grading_scale ?? "cgpa_4";
+    let hasStoredChildGrades = false;
+
+    if (typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem("unicampus:all-student-grades");
+        if (raw) {
+          const parsed = JSON.parse(raw) as SyncStudentGradeRow[];
+          if (Array.isArray(parsed)) {
+            const childGrades = parsed.filter(
+              (g) =>
+                g.studentProfileId === activeChild.id ||
+                (activeChild.student_id && g.studentId === activeChild.student_id)
+            );
+            if (childGrades.length > 0) {
+              hasStoredChildGrades = true;
+              const published = filterStudentPublishedGrades(childGrades, examTerms);
+              return published.map((g, idx) => ({
+                id: `${g.courseCode}-${g.examTermId || idx}`,
+                student_profile_id: activeChild.id,
+                course_code: g.courseCode,
+                course_title: g.courseTitle || g.courseCode,
+                credits: resolveSafeCredits(g.credits, undefined, scale === "gpa_5" ? 0 : 3),
+                total: g.total,
+                gpa: g.gpa,
+                letter_grade: g.letterGrade,
+                semester_name: g.semesterName,
+                exam_term_id: g.examTermId ?? null,
+                exam_term_name: g.examTermName ?? null,
+                grading_scale: g.gradingScale ?? scale,
+              }));
+            }
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const programTerms = matchedProg?.slug
+      ? bdEducationService.getExamTerms(matchedProg.slug)
+      : examTerms;
+    const publishedTerm = programTerms.find((t) => t.is_published) ?? null;
+    if (hasStoredChildGrades || !publishedTerm) {
+      return [];
+    }
+
+    const deptSubjects = adminService.getSubjects(
+      activeChild.department_id || undefined
+    );
+    const seedSubs = deptSubjects.slice(0, 4);
+    const sampleTotals = [86, 78, 82, 74];
+    return seedSubs.map((sub, idx) => {
+      const total = sampleTotals[idx % sampleTotals.length];
+      const evalRes = calculateGradeByScale(total, scale);
+      return {
+        id: `demo-grade-${activeChild.id}-${sub.code}`,
+        student_profile_id: activeChild.id,
+        course_code: sub.code,
+        course_title: sub.title,
+        credits: resolveSafeCredits(sub.credit, undefined, scale === "gpa_5" ? 0 : 3),
+        total,
+        gpa: evalRes.gpa,
+        letter_grade: evalRes.letterGrade,
+        semester_name: activeChild.semester_name || "Current Term",
+        exam_term_id: publishedTerm.id,
+        exam_term_name: publishedTerm.name,
+        grading_scale: scale,
+      };
+    });
+  }, [isLive, liveData, activeChild, tick]);
 
   const notices = useMemo(() => {
     if (isLive) {
       return liveData?.notices ?? [];
     }
     void tick;
+    const childDeptId = activeChild?.department_id || "";
+    const childDeptName = (activeChild?.department_name || "").trim().toLowerCase();
     return adminService
       .getNotices()
-      .filter((n) => n.target_role === "all" || n.target_role === "student")
+      .filter((n) => {
+        if (n.status === "Draft" || n.status === "Archived") return false;
+        const roleOk =
+          !n.target_role || n.target_role === "all" || n.target_role === "student";
+        if (!roleOk) return false;
+        if (n.department_id) {
+          return !childDeptId || n.department_id === childDeptId;
+        }
+        const nDept = (n.department_name || "").trim().toLowerCase();
+        if (
+          !nDept ||
+          nDept === "campus wide" ||
+          nDept === "all departments" ||
+          nDept === "general"
+        ) {
+          return true;
+        }
+        return !childDeptName || nDept === childDeptName;
+      })
       .slice(0, 4);
-  }, [isLive, liveData, tick]);
+  }, [isLive, liveData, activeChild?.department_id, activeChild?.department_name, tick]);
 
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHydrated) return;
     const cleaned = phoneQuery.trim();
     if (!cleaned) return;
     setLookupError(null);
@@ -331,17 +574,24 @@ export default function GuardianPortalPage() {
                 {branding.name}
               </div>
               <div className="text-[11px] text-fg-muted truncate">
-                Parent &amp; Guardian Portal (অভিভাবক পোর্টাল)
+                {t.guardian.portalTitle}
               </div>
             </div>
           </div>
-          <Link
-            href="/login"
-            className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-semibold text-fg hover:border-brand/40 inline-flex items-center gap-1.5 transition-colors shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Login</span>
-          </Link>
+          <div className="flex items-center gap-2 shrink-0">
+            <BilingualToggle
+              value={locale}
+              onChange={setLocale}
+              layoutId="guardian-bilingual-toggle"
+            />
+            <Link
+              href="/login"
+              className="min-h-[44px] px-3.5 rounded-xl bg-surface-2 border border-line text-xs font-semibold text-fg hover:border-brand/40 inline-flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t.guardian.backToLogin}</span>
+            </Link>
+          </div>
         </div>
       </header>
 
@@ -352,13 +602,13 @@ export default function GuardianPortalPage() {
             <div className="space-y-1">
               <Badge variant="brand">
                 <ShieldCheck className="w-3 h-3 mr-1 inline" />
-                Guardian Access
+                {t.guardian.lookupTitle}
               </Badge>
               <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-fg">
-                Check Your Child&apos;s Attendance, Results &amp; Dues
+                {t.guardian.portalTitle}
               </h1>
               <p className="text-xs sm:text-sm text-fg-muted">
-                Enter the registered Father&apos;s, Mother&apos;s, or Emergency mobile number to view linked children.
+                {t.guardian.portalSubtitle}
               </p>
             </div>
 
@@ -375,8 +625,9 @@ export default function GuardianPortalPage() {
                     setPhoneQuery(e.target.value);
                     if (lookupError) setLookupError(null);
                   }}
+                  disabled={!isHydrated || isLookingUp}
                   placeholder="+880 17XX-XXXXXX"
-                  className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                   required
                 />
               </div>
@@ -384,7 +635,7 @@ export default function GuardianPortalPage() {
                 type="submit"
                 variant="primary"
                 loading={isLookingUp}
-                disabled={isLookingUp}
+                disabled={!isHydrated || isLookingUp}
                 className="h-11 px-5 shrink-0 whitespace-nowrap"
               >
                 <Search className="w-4 h-4" />
@@ -426,17 +677,75 @@ export default function GuardianPortalPage() {
                     }`}
                   >
                     {child.full_name} ({child.semester_name || "Active"})
+                    {child.account_status && child.account_status !== "active"
+                      ? ` · ${child.account_status}`
+                      : ""}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {/* Non-Active Child Account Status Notice */}
+            {(activeChild.account_status !== "active" || !activeChild.is_approved) && (
+              <div className="p-4 rounded-2xl bg-warning-light border border-warning/30 flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+                  <div>
+                    <span className="font-semibold text-fg">
+                      {t.guardian.accountStatusNotice}:{" "}
+                    </span>
+                    <span className="text-fg-muted">
+                      {activeChild.account_status === "rejected"
+                        ? t.guardian.rejectedAccount
+                        : activeChild.account_status === "suspended"
+                        ? t.guardian.suspendedAccount
+                        : t.guardian.pendingApproval}
+                    </span>
+                  </div>
+                </div>
+                <Badge
+                  variant={
+                    activeChild.account_status === "rejected" ||
+                    activeChild.account_status === "suspended"
+                      ? "danger"
+                      : "warning"
+                  }
+                >
+                  {activeChild.account_status === "rejected"
+                    ? t.guardian.rejectedAccount
+                    : activeChild.account_status === "suspended"
+                    ? t.guardian.suspendedAccount
+                    : t.guardian.pendingApproval}
+                </Badge>
               </div>
             )}
 
             {/* Child Overview Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="p-5 rounded-2xl bg-surface border border-line space-y-1">
-                <div className="text-xs text-fg-muted inline-flex items-center gap-1.5">
-                  <GraduationCap className="w-4 h-4 text-brand" />
-                  <span>Student Profile</span>
+                <div className="text-xs text-fg-muted inline-flex items-center justify-between gap-1.5 w-full">
+                  <span className="inline-flex items-center gap-1.5">
+                    <GraduationCap className="w-4 h-4 text-brand" />
+                    <span>Student Profile</span>
+                  </span>
+                  <Badge
+                    variant={
+                      activeChild.account_status === "active" && activeChild.is_approved
+                        ? "success"
+                        : activeChild.account_status === "rejected" ||
+                          activeChild.account_status === "suspended"
+                        ? "danger"
+                        : "warning"
+                    }
+                  >
+                    {activeChild.account_status === "active" && activeChild.is_approved
+                      ? t.common.active
+                      : activeChild.account_status === "rejected"
+                      ? t.common.rejected
+                      : activeChild.account_status === "suspended"
+                      ? "Suspended"
+                      : t.common.pending}
+                  </Badge>
                 </div>
                 <div className="text-lg font-semibold text-fg truncate">
                   {activeChild.full_name}
@@ -470,7 +779,7 @@ export default function GuardianPortalPage() {
               <div className="p-5 rounded-2xl bg-surface border border-line space-y-1">
                 <div className="text-xs text-fg-muted inline-flex items-center gap-1.5">
                   <CalendarCheck2 className="w-4 h-4 text-brand" />
-                  <span>Attendance Rate</span>
+                  <span>{t.guardian.attendanceSummary}</span>
                 </div>
                 <div className="text-2xl font-semibold text-fg tabular-nums">
                   {activeAttendance?.attendancePct != null
@@ -479,7 +788,11 @@ export default function GuardianPortalPage() {
                 </div>
                 <div className="text-xs text-fg-muted tabular-nums">
                   {activeAttendance && activeAttendance.totalClasses > 0
-                    ? `${activeAttendance.presentCount} present • ${activeAttendance.lateCount} late • ${activeAttendance.absentCount} absent`
+                    ? `${activeAttendance.presentCount} present • ${activeAttendance.lateCount} late • ${activeAttendance.absentCount} absent${
+                        activeAttendance.excusedCount > 0
+                          ? ` • ${activeAttendance.excusedCount} excused`
+                          : ""
+                      }`
                     : "No attendance sessions logged yet"}
                 </div>
               </div>
@@ -589,11 +902,11 @@ export default function GuardianPortalPage() {
             <section className="rounded-2xl bg-surface border border-line p-5 space-y-3">
               <h2 className="text-base font-semibold text-fg flex items-center gap-2">
                 <Award className="w-4 h-4 text-brand" />
-                <span>Published Exam Results</span>
+                <span>{t.guardian.publishedResults}</span>
               </h2>
               {activeGrades.length === 0 ? (
                 <p className="text-xs text-fg-muted py-2">
-                  No published examination results available yet for this term.
+                  {t.guardian.noPublishedResults}
                 </p>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-line">
@@ -643,7 +956,7 @@ export default function GuardianPortalPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-base font-semibold text-fg flex items-center gap-2">
                   <Receipt className="w-4 h-4 text-brand" />
-                  <span>Fee &amp; Invoice Summary</span>
+                  <span>{t.guardian.feeInvoices}</span>
                 </h2>
                 {activeFees && (
                   <span className="text-xs text-fg-muted tabular-nums">
@@ -736,10 +1049,10 @@ export default function GuardianPortalPage() {
             {/* Recent Notices */}
             <section className="rounded-2xl bg-surface border border-line p-5 space-y-3">
               <h2 className="text-base font-semibold text-fg">
-                Recent Institutional Circulars
+                {t.guardian.recentCirculars}
               </h2>
               {notices.length === 0 ? (
-                <p className="text-xs text-fg-muted">No recent circulars posted.</p>
+                <p className="text-xs text-fg-muted">{t.guardian.noCirculars}</p>
               ) : (
                 <div className="divide-y divide-line">
                   {notices.map((n) => (

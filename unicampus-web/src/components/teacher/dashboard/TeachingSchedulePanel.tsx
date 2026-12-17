@@ -128,11 +128,35 @@ interface TeachingSchedulePanelProps {
   onStartQr: (session: TeachingSession) => void;
 }
 
+function parseSlotDurationHours(timeSlot: string): number {
+  const parts = timeSlot.split(/\s*[-–—]\s*/);
+  if (parts.length !== 2) return 1.5;
+  const parseMin = (raw: string): number | null => {
+    const m = raw.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+    if (!m) return null;
+    let h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    const mer = m[3]?.toUpperCase();
+    if (mer === "PM" && h < 12) h += 12;
+    if (mer === "AM" && h === 12) h = 0;
+    return h * 60 + min;
+  };
+  const start = parseMin(parts[0]);
+  const end = parseMin(parts[1]);
+  if (start === null || end === null || end <= start) return 1.5;
+  return (end - start) / 60;
+}
+
 export function TeachingSchedulePanel({
   sessions,
   onOpenAnnouncement,
   onStartQr,
 }: TeachingSchedulePanelProps) {
+  const todayName = new Date().toLocaleDateString("en-US", { weekday: "long" });
+  const totalHours = sessions.reduce(
+    (sum, s) => sum + parseSlotDurationHours(s.timeSlot),
+    0
+  );
   return (
     <div className="lg:col-span-8 rounded-2xl bg-surface border border-line p-5 sm:p-6 flex flex-col justify-between">
       <div>
@@ -148,7 +172,7 @@ export function TeachingSchedulePanel({
               </span>
             </div>
             <p className="text-xs text-fg-muted mt-0.5">
-              Faculty course allocation for Monday, {ACTIVE_TERM}
+              Faculty course allocation for {todayName}, {ACTIVE_TERM}
             </p>
           </div>
 
@@ -221,7 +245,7 @@ export function TeachingSchedulePanel({
       {/* Table Footer */}
       <div className="mt-4 pt-4 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-fg-muted">
         <span className="font-sans tabular-nums">
-          Total teaching hours scheduled today: 5.0 hrs
+          Total teaching hours scheduled today: {totalHours.toFixed(1)} hrs
         </span>
         <Link
           href="/teacher/routine"

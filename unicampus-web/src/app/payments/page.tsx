@@ -4,7 +4,9 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { CheckCircle2, CreditCard, AlertCircle } from "lucide-react";
 import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
+import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { resolveProgramTerminology } from "@/lib/programTerminology";
+import { buildLiveAdvisingOfferings } from "@/components/advising/advisingData";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
   studentPaymentService,
@@ -30,6 +32,8 @@ type PaymentTabKey = "semesters" | "history" | "guide";
 
 export default function PaymentsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
+    useMaintenanceLockdown(currentUser?.role);
   const [activeTab, setActiveTab] = useState<PaymentTabKey>("semesters");
   const [invoices, setInvoices] = useState<SemesterInvoice[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
@@ -105,7 +109,10 @@ export default function PaymentsPage() {
         (p) =>
           (currentUser?.id && p.id === currentUser.id) ||
           (student.studentId && p.student_id === student.studentId) ||
-          (isDemoMode && (p.student_id === CANONICAL_STUDENT.studentId || p.id === "user-stud-1"))
+          (isDemoMode &&
+            ((Boolean(CANONICAL_STUDENT.studentId) &&
+              p.student_id === CANONICAL_STUDENT.studentId) ||
+              p.id === "user-stud-1"))
       ) || currentUser || null
     );
   }, [profileTick, currentUser, student.studentId, isDemoMode]);
@@ -132,8 +139,16 @@ export default function PaymentsPage() {
     if (!submission || submission.status !== "approved" || submission.items.length === 0) {
       return null;
     }
-    return calculateSubmissionCredits(submission.items);
-  }, [profileTick, student.studentId]);
+    const offerings = buildLiveAdvisingOfferings({
+      subjects,
+      routines: adminService.getRoutines(),
+      departments,
+      semesters: adminService.getSemesters(),
+      departmentId: student.departmentId,
+      departmentCode: student.departmentCode,
+    });
+    return calculateSubmissionCredits(submission.items, offerings, subjects);
+  }, [departments, profileTick, student.departmentCode, student.departmentId, student.studentId, subjects]);
 
   const queryStudent = useMemo<StudentInvoiceQueryContext>(
     () => ({
@@ -253,16 +268,24 @@ export default function PaymentsPage() {
       amount: number,
       gateway: "bkash" | "sslcommerz" = "bkash"
     ) => {
+      if (isMaintenanceLocked) {
+        showToast(maintenanceReason);
+        return;
+      }
       setGatewayInvoice(invoice);
       setGatewayAmount(amount);
       setGatewayInitialChannel(gateway);
       setIsGatewayOpen(true);
     },
-    []
+    [isMaintenanceLocked, maintenanceReason, showToast]
   );
 
   // Top CTA Click: pay current semester due
   const handleTopCtaPay = () => {
+    if (isMaintenanceLocked) {
+      showToast(maintenanceReason);
+      return;
+    }
     if (currentSemesterInvoice && currentSemesterDue > 0) {
       handleOpenGateway(currentSemesterInvoice, currentSemesterDue, "bkash");
     }
@@ -302,7 +325,7 @@ export default function PaymentsPage() {
         // Fallback synthetic transaction
         const fallbackTxn: PaymentTransaction = {
           id: `txn-${invoice.id}`,
-          transaction_id: `TXN-${invoice.last_paid_at?.slice(0, 10).replace(/-/g, "") || "20261017"}-1042`,
+          transaction_id: `TXN-${invoice.last_paid_at?.slice(0, 10).replace(/-/g, "") || new Date().toISOString().slice(0, 10).replace(/-/g, "")}-1042`,
           receipt_number: `REC-${invoice.invoice_no.slice(-6)}`,
           user_name: invoice.student_name,
           student_id: invoice.student_id,
@@ -405,6 +428,7 @@ export default function PaymentsPage() {
               type="button"
               variant="primary"
               size="md"
+              disabled={isMaintenanceLocked}
               leftIcon={<CreditCard className="w-4 h-4 text-on-brand" />}
               onClick={handleTopCtaPay}
               className="bg-brand hover:bg-brand-hover text-on-brand rounded-xl min-h-[44px] px-4 font-semibold shadow-xs"
@@ -440,6 +464,7 @@ export default function PaymentsPage() {
         {activeTab === "semesters" && (
           <SemesterFeesTab
             invoices={invoices}
+            isMaintenanceLocked={isMaintenanceLocked}
             onOpenGateway={handleOpenGateway}
             onViewReceipt={handleViewSemesterReceipt}
           />
@@ -448,6 +473,7 @@ export default function PaymentsPage() {
         {activeTab === "history" && (
           <PaymentHistoryTab
             transactions={transactions}
+            departmentIdOrName={student.departmentId || student.departmentName}
             onViewReceipt={handleViewTransactionReceipt}
           />
         )}

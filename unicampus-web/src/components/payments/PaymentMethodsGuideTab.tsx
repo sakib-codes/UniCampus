@@ -325,7 +325,7 @@ export function PaymentMethodsGuideTab() {
 
                 <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
                   <span className="text-fg-muted">Cardholder Name:</span>
-                  <span className="font-medium text-fg">Sakib Ahmed</span>
+                  <span className="font-medium text-fg">Student Name</span>
                 </div>
               </div>
             </div>

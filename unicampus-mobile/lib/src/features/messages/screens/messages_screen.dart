@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../widgets/common/uc_loading_indicator.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -7,6 +8,7 @@ import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
+import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
 import '../../auth/controllers/auth_controller.dart';
@@ -28,6 +30,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   List<Conversation> _conversations = List.from(MockData.conversations);
   StreamSubscription<List<Map<String, dynamic>>>? _dmSub;
   bool _isLoading = false;
+  String? _loadError;
 
   String get _currentUid =>
       SupabaseService.instance.currentUser?.id ?? AuthController.instance.user.id;
@@ -47,7 +50,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
     final uid = _currentUid;
     if (!supabase.isLiveMode || supabase.client == null || uid.isEmpty) return;
 
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final dir = await supabase.getCampusDirectory();
       final messages = await supabase.fetchDirectMessages(uid);
@@ -55,14 +61,21 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _directory = dir.where((p) => p.id != uid).toList();
       _activePeers = _directory.take(12).map(PeerStudent.fromSupabase).toList();
       _rebuildLiveConversations(messages);
+      if (mounted) {
+        setState(() => _loadError = null);
+      }
 
       _dmSub?.cancel();
       _dmSub = supabase.streamDirectMessages(uid).listen((rows) {
         if (!mounted) return;
         _rebuildLiveConversations(rows);
-      }, onError: (_) {});
-    } catch (_) {
-      // Leave empty live state cleanly on offline error.
+      }, onError: (e) {
+        if (!mounted) return;
+        setState(() => _loadError = 'Live messages sync error: $e');
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = 'Could not load conversations: $e');
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -143,6 +156,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
     built.sort((a, b) => b.latestAt.compareTo(a.latestAt));
     setState(() {
       _conversations = built.map((e) => e.conv).toList();
+      _loadError = null;
     });
   }
 
@@ -438,10 +452,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
           conv.lastMessage.toLowerCase().contains(q);
     }).toList();
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Campus Messages'),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(AppLocale.pick('Campus Messages', 'ক্যাম্পাস বার্তা')),
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_note_outlined),
@@ -474,7 +490,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                 // Online Active Notes Rail (Instagram Style)
                 if (_activePeers.isNotEmpty) ...[
                   SizedBox(
-                    height: 96,
+                    height: 104,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       padding:
@@ -541,7 +557,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                                               ? '${peer.note.substring(0, 10)}..'
                                               : peer.note,
                                           style: TextStyle(
-                                            fontSize: 9,
+                                            fontSize: 12,
                                             fontWeight: FontWeight.w600,
                                             color: colors.fg,
                                           ),
@@ -559,7 +575,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w500,
                                     color: colors.fg,
                                   ),
@@ -577,10 +593,57 @@ class _MessagesScreenState extends State<MessagesScreen> {
             ),
           ),
           // Conversation List (WhatsApp Style)
+          if (_loadError != null && _conversations.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.sm,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: UcCard(
+                  backgroundColor: colors.dangerSoft,
+                  borderColor: colors.danger,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.error_outline, size: 18, color: colors.danger),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                        child: Text(
+                          _loadError!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colors.danger,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _initLiveMessaging,
+                        child: const Text('Retry'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           if (_isLoading)
-            const SliverFillRemaining(
+            const UcSliverLoadingIndicator()
+          else if (_loadError != null && _conversations.isEmpty)
+            SliverFillRemaining(
               hasScrollBody: false,
-              child: Center(child: CircularProgressIndicator()),
+              child: UcEmptyState(
+                icon: Icons.error_outline,
+                title: 'Could Not Load Messages',
+                subtitle: _loadError!,
+                actionLabel: 'Retry',
+                onAction: _initLiveMessaging,
+              ),
             )
           else if (filteredConversations.isEmpty)
             SliverFillRemaining(
@@ -636,7 +699,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                       Text(
                         conv.timestamp,
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: conv.unreadCount > 0
                               ? colors.brand
                               : colors.fgSubtle,
@@ -674,7 +737,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           child: Text(
                             '${conv.unreadCount}',
                             style: const TextStyle(
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: Colors.white,
                             ),
@@ -687,6 +750,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
             ),
         ],
       ),
+    ),
     );
   }
 }

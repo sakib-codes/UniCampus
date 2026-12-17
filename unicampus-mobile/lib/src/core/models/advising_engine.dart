@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'grading_engine.dart';
 import 'user_role.dart';
 
 class CourseSection {
@@ -204,13 +205,16 @@ class AdvisingSubmission {
     final rawCgpa = row['cgpa'];
     final rawMaxCr = row['max_credits'] ?? row['maxCredits'];
 
+    final rawDeptCode = (row['department_code'] ?? '').toString().trim();
+    final rawSemName = (row['semester_name'] ?? '').toString().trim();
+
     return AdvisingSubmission(
       id: (row['id'] ?? '').toString(),
       studentProfileId: (row['student_profile_id'] ?? '').toString(),
       studentId: (row['student_id'] ?? '').toString(),
       studentName: (row['student_name'] ?? 'Student').toString(),
-      departmentCode: (row['department_code'] ?? 'CSE').toString(),
-      semesterName: (row['semester_name'] ?? '6th Semester').toString(),
+      departmentCode: rawDeptCode.isEmpty ? 'GEN' : rawDeptCode,
+      semesterName: rawSemName.isEmpty ? 'Current Term' : rawSemName,
       cgpa: rawCgpa is num
           ? rawCgpa.toDouble()
           : double.tryParse(rawCgpa?.toString() ?? '') ?? 0.0,
@@ -327,6 +331,16 @@ class AdvisingEngine {
         if (p['id']?.toString() == deptProgramId) return p;
       }
     }
+    final deptProgramSlug =
+        department?['program_slug']?.toString().trim().toLowerCase();
+    if (deptProgramSlug != null && deptProgramSlug.isNotEmpty) {
+      for (final p in programs) {
+        if ((p['slug'] ?? '').toString().trim().toLowerCase() ==
+            deptProgramSlug) {
+          return p;
+        }
+      }
+    }
     final enabled = programs.where((p) => p['is_enabled'] == true).toList();
     if (enabled.isNotEmpty) {
       for (final p in enabled) {
@@ -394,7 +408,7 @@ class AdvisingEngine {
           (g['course_code'] ?? g['courseCode'] ?? g['code'] ?? '').toString(),
         );
         if (code != req) return false;
-        if (g['is_submitted'] == false || g['isSubmitted'] == false) {
+        if (g['is_submitted'] != true && g['isSubmitted'] != true) {
           return false;
         }
         final rawGpa = g['gpa'] ?? g['grade_point'] ?? g['point'];
@@ -484,6 +498,7 @@ class AdvisingEngine {
     double? deptMax,
     double? programMax,
     double? honorMax,
+    String gradingScale = 'cgpa_4',
   }) {
     final regularMax = (deptMax != null && deptMax > 0)
         ? deptMax
@@ -491,7 +506,8 @@ class AdvisingEngine {
     final effectiveHonorMax = (honorMax != null && honorMax > 0)
         ? (honorMax > regularMax ? honorMax : regularMax)
         : (regularMax >= 24.0 ? regularMax : 24.0);
-    return cgpa >= 3.75 ? effectiveHonorMax : regularMax;
+    final threshold = GradingEngine.getHonorThresholdForScale(gradingScale);
+    return cgpa >= threshold ? effectiveHonorMax : regularMax;
   }
 
   static double? _numOrNull(dynamic value) {

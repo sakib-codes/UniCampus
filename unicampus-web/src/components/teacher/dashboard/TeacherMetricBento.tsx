@@ -1,11 +1,14 @@
 "use client";
 
 import { Users, TrendingUp, Clock, Calendar, MapPin } from "lucide-react";
-import { CANONICAL_FACULTY } from "@/lib/canonicalCampus";
 
 interface TeacherMetricBentoProps {
   totalAssignedStudents: number;
   sessionCount: number;
+  averageAttendancePct: number | null;
+  attendanceSessionCount: number;
+  pendingGradingCount: number;
+  pendingGradingLabel?: string;
   office?: string;
   officeHours?: string;
 }
@@ -13,9 +16,16 @@ interface TeacherMetricBentoProps {
 export function TeacherMetricBento({
   totalAssignedStudents,
   sessionCount,
-  office = CANONICAL_FACULTY.office,
-  officeHours = CANONICAL_FACULTY.officeHours,
+  averageAttendancePct,
+  attendanceSessionCount,
+  pendingGradingCount,
+  pendingGradingLabel,
+  office,
+  officeHours,
 }: TeacherMetricBentoProps) {
+  const hasOfficeHours = Boolean(officeHours && officeHours.trim() && officeHours !== "Not set");
+  const hasOfficeRoom = Boolean(office && office.trim() && office !== "Not set");
+
   return (
     <section>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -33,12 +43,16 @@ export function TeacherMetricBento({
             <span className="text-3xl font-bold text-fg tracking-tight font-sans tabular-nums">
               {totalAssignedStudents}
             </span>
-            <span className="text-xs font-sans text-success bg-success-light px-2 py-0.5 rounded-full border border-success/20 font-semibold">
-              Active
-            </span>
+            {totalAssignedStudents > 0 && (
+              <span className="text-xs font-sans text-success bg-success-light px-2 py-0.5 rounded-full border border-success/20 font-semibold">
+                Active
+              </span>
+            )}
           </div>
           <p className="text-xs text-fg-muted mt-2 font-normal tabular-nums">
-            Across {sessionCount} active sections
+            {sessionCount > 0
+              ? `Across ${sessionCount} active ${sessionCount === 1 ? "section" : "sections"}`
+              : "No active sections assigned yet"}
           </p>
         </div>
 
@@ -54,15 +68,15 @@ export function TeacherMetricBento({
           </div>
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="text-3xl font-bold text-fg tracking-tight font-sans tabular-nums">
-              88.5%
-            </span>
-            <span className="text-xs font-sans tabular-nums text-success bg-success-light px-2 py-0.5 rounded-full border border-success/20 inline-flex items-center gap-0.5 font-semibold">
-              <TrendingUp className="w-3 h-3" />
-              +3.2% vs Dept Avg
+              {averageAttendancePct !== null
+                ? `${averageAttendancePct.toFixed(1)}%`
+                : "—"}
             </span>
           </div>
-          <p className="text-xs text-fg-muted mt-2 font-normal">
-            Outperforming CSE Dept baseline (85%)
+          <p className="text-xs text-fg-muted mt-2 font-normal tabular-nums">
+            {attendanceSessionCount > 0
+              ? `Based on ${attendanceSessionCount} recorded ${attendanceSessionCount === 1 ? "session" : "sessions"}`
+              : "No attendance sessions recorded yet"}
           </p>
         </div>
 
@@ -78,15 +92,17 @@ export function TeacherMetricBento({
           </div>
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="text-3xl font-bold text-fg tracking-tight font-sans tabular-nums">
-              2
+              {pendingGradingCount}
             </span>
             <span className="text-xs font-semibold text-fg-muted">
-              assignments
+              {pendingGradingCount === 1 ? "submission" : "submissions"}
             </span>
           </div>
-          <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-warning-light border border-warning/25 text-xs font-sans text-warning font-semibold truncate max-w-full">
-            <span className="truncate">CSE-3101 Quiz 2 &amp; CSE-3102 Lab</span>
-          </div>
+          <p className="text-xs text-fg-muted mt-2 font-normal truncate">
+            {pendingGradingCount > 0
+              ? pendingGradingLabel || "Awaiting grade entry"
+              : "All caught up — nothing pending"}
+          </p>
         </div>
 
         {/* Card 4: Office Hours */}
@@ -101,12 +117,14 @@ export function TeacherMetricBento({
           </div>
           <div className="flex items-baseline">
             <span className="text-base font-semibold text-fg tracking-tight font-sans tabular-nums">
-              Today {officeHours.replace(/^Mon\s+/, "")}
+              {hasOfficeHours ? officeHours : "Not configured"}
             </span>
           </div>
           <p className="text-xs text-fg-muted mt-2 flex items-center gap-1.5 font-normal">
             <MapPin className="w-3.5 h-3.5 text-brand shrink-0" />
-            <span>{office} • Consultation hours</span>
+            <span className="truncate">
+              {hasOfficeRoom ? `${office} • Consultation hours` : "Set room & hours in Profile"}
+            </span>
           </p>
         </div>
       </div>

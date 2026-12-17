@@ -246,14 +246,15 @@ void main() {
       await tester.pumpWidget(wrapApp(initialRoute: '/login'));
       await tester.pumpAndSettle();
 
-      // Dead Google asset button should not exist
-      expect(find.text('Demo Quick Sign-In'), findsOneWidget);
+      // Demo Quick Sign-In was purged
+      expect(find.text('Demo Quick Sign-In'), findsNothing);
+      expect(find.text('Continue'), findsOneWidget);
 
       // Empty email triggers validation SnackBar
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
       expect(
-        find.text('Please enter a valid university email address'),
+        find.text('Please enter a valid institutional email address'),
         findsOneWidget,
       );
 
@@ -330,7 +331,7 @@ void main() {
       await tester.tap(find.text('Send Reset Link'));
       await tester.pumpAndSettle();
       expect(
-        find.text('Please enter a valid university email address'),
+        find.text('Please enter a valid institutional email address'),
         findsOneWidget,
       );
 
@@ -411,7 +412,8 @@ void main() {
       await tester.pumpWidget(wrapApp(initialRoute: '/login'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Demo Quick Sign-In'), findsOneWidget);
+      expect(find.text('Demo Quick Sign-In'), findsNothing);
+      expect(find.text('Continue'), findsOneWidget);
 
       await tester.enterText(
         find.byType(TextField).first,
@@ -470,21 +472,21 @@ void main() {
       // Tap avatar to open account quick sheet
       await tester.tap(topBarAvatar);
       await tester.pumpAndSettle();
-      expect(find.text('Digital Student ID Badge'), findsOneWidget);
-      expect(find.text('Portal Settings & Appearance'), findsOneWidget);
+      expect(find.text('Digital Student ID'), findsOneWidget);
+      expect(find.text('Settings & Appearance'), findsOneWidget);
 
       // Navigate to Settings
-      await tester.tap(find.text('Portal Settings & Appearance'));
+      await tester.tap(find.text('Settings & Appearance'));
       await tester.pumpAndSettle();
       expect(find.text('Portal Settings & Preferences'), findsOneWidget);
       Navigator.of(tester.element(find.text('Portal Settings & Preferences')))
           .pop();
       await tester.pumpAndSettle();
 
-      // Open account sheet again and Log Out
+      // Open account sheet again and Sign Out
       await tester.tap(topBarAvatar);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Log Out'));
+      await tester.tap(find.text('Sign Out'));
       await tester.pumpAndSettle();
 
       expect(find.byType(LoginScreen), findsOneWidget);
@@ -509,12 +511,12 @@ void main() {
       await tester.pumpWidget(const UniCampusApp());
       await tester.pumpAndSettle();
 
-      // Open Search modal and type 'Rafiqul'
+      // Open Search modal and type 'Rafiqul' (purged dummy faculty is absent)
       await tester.tap(find.byTooltip('Search'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, 'Rafiqul');
       await tester.pumpAndSettle();
-      expect(find.text('Dr. Rafiqul Islam'), findsWidgets);
+      expect(find.text('Dr. Rafiqul Islam'), findsNothing);
       Navigator.of(tester.element(find.byType(TextField).last)).pop();
       await tester.pumpAndSettle();
 
@@ -573,10 +575,10 @@ void main() {
         await tester.tap(topBarAvatar);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        expect(find.text('Digital Student ID Badge'), findsOneWidget);
-        expect(find.text('Portal Settings & Appearance'), findsOneWidget);
-        expect(find.text('Log Out'), findsOneWidget);
-        Navigator.of(tester.element(find.text('Log Out'))).pop();
+        expect(find.text('Digital Student ID'), findsOneWidget);
+        expect(find.text('Settings & Appearance'), findsOneWidget);
+        expect(find.text('Sign Out'), findsOneWidget);
+        Navigator.of(tester.element(find.text('Sign Out'))).pop();
         await tester.pumpAndSettle();
 
         // 3. Notifications modal
@@ -585,7 +587,6 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.text('Campus Alerts'), findsOneWidget);
         expect(find.text('Mark all read'), findsOneWidget);
-        expect(find.text('Fall 2026 Exam Routine Published'), findsOneWidget);
         Navigator.of(tester.element(find.text('Campus Alerts'))).pop();
         await tester.pumpAndSettle();
       }
@@ -605,6 +606,7 @@ void main() {
           home: UcViewfinderScanner(
             onClose: () {},
             onScanned: (val) => scanned = val,
+            simulatedScanPayload: 'TEST-2026-001',
           ),
         ),
       );
@@ -618,8 +620,8 @@ void main() {
       // Simulate scan
       await tester.tap(find.text('Simulate Scan'));
       await tester.pump();
-      expect(scanned, '2023-1-60-042');
-      expect(find.text('✓ 2023-1-60-042 Marked Present'), findsOneWidget);
+      expect(scanned, 'TEST-2026-001');
+      expect(find.text('✓ TEST-2026-001 Marked Present'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       // Advance past auto-dismiss timer so no timer stays pending

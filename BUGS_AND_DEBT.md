@@ -10,12 +10,12 @@
 ### Issue #1: Mobile App (`unicampus-mobile`) Live Supabase Integration & Phase 22–45 Parity (Wave 4B & Wave 6)
 - **Platform:** `unicampus-mobile`
 - **Severity:** Medium (Architectural)
-- **Status:** `[x] Resolved — Wave 4B & Wave 6 Complete (47 screens / 199/199 tests / 0 analyze issues)`
-- **Description:** Implemented `supabase_service.dart` (with `--dart-define=SUPABASE_URL`, `--dart-define=SUPABASE_ANON_KEY`, `--dart-define=UNICAMPUS_API_BASE_URL`, `flutter_secure_storage`, RPCs, Realtime, Storage, and graceful Demo/offline fallback), wired `AuthController` and all `47` `*_screen.dart` screens (`qr_flutter`, `mobile_scanner`, `file_picker`, `material_ui`, `0` empty button handlers, `0` `package:flutter/material.dart` imports), and ported all Phase 22–45 Student, Faculty, Admin, and Guardian Portal screens.
+- **Status:** `[x] Resolved — Wave 4B & Wave 6 + M3–M5 Complete (50 *_screen.dart / 258 non-E2E + 75 E2E tests / 0 analyze issues)`
+- **Description:** Implemented `supabase_service.dart` (with `--dart-define=SUPABASE_URL`, `--dart-define=SUPABASE_ANON_KEY`, `--dart-define=UNICAMPUS_API_BASE_URL`, `flutter_secure_storage`, RPCs, Realtime, Storage, and graceful Demo/offline fallback), wired `AuthController` and all `50` `*_screen.dart` files (`49` feature screens + `uc_form_screen.dart`; `0` empty handlers, `0` `package:flutter/material.dart` imports), and ported all Phase 22–45 Student, Faculty, Admin, and Guardian Portal screens.
 - **Caveats / Deferred Live Network Checks:**
-  1. Live-network `--dart-define` roundtrips against `oafekkcbcauhsgtkudke` are verified via unit/HTTP-override probes and offline `flutter test` (`199/199`, incl. `24/24` `m5_admin_viewport_test.dart`); end-to-end live network runs remain scheduled for Final E2E verification.
-  2. `admin_programs_screen.dart:963` contains a non-blocking unreachable `if (baseSlug.isEmpty)` fallback because `sanitizeProgramSlug` (`academic_programs.dart:927`) substitutes `'custom_program'` for punctuation-only input.
-  3. `top_app_bar.dart:867-948` (`_SearchModalSheetState._runSearch`) retains a pre-existing M4.1 `catch` fallback to `MockData` on live query failure.
+  1. Live-network `--dart-define` roundtrips against `oafekkcbcauhsgtkudke` are verified via unit/HTTP-override probes and offline `flutter test` (`258/258` non-E2E + `75/75` E2E); end-to-end live network runs remain scheduled for M6 Final Verification.
+  2. `admin_programs_screen.dart:978-979` contains a non-blocking unreachable `if (baseSlug.isEmpty)` fallback because `sanitizeProgramSlug` (`academic_programs.dart:964-969`, line `968`) substitutes `'custom_program'` for punctuation-only input.
+  3. `f9_auth_shell_id_e2e_test.dart:317,320,328,365,374` still asserts pre-M5 `'University Email'` / `'Please enter a valid university email address'` strings (queued for M6 E2E alignment).
 
 ---
 
@@ -23,7 +23,7 @@
 - **Platform:** `unicampus-supabase`
 - **Severity:** High (Schema Constraint & Performance Hygiene)
 - **Status:** `[x] Resolved — Applied Live on oafekkcbcauhsgtkudke`
-- **Target File:** [`unicampus-supabase/migrations/pending_drop_migration.sql`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-supabase/migrations/pending_drop_migration.sql) (794 lines, atomic `BEGIN; ... COMMIT;`, idempotent)
+- **Target File:** [`unicampus-supabase/migrations/pending_drop_migration.sql`](./unicampus-supabase/migrations/pending_drop_migration.sql) (794 lines, atomic `BEGIN; ... COMMIT;`, idempotent)
 - **Resolution:** Executed live on Supabase project `oafekkcbcauhsgtkudke` alongside `20261127_production_hardening_and_missing_sync.sql`. Verified live constraints (`class_routines_day_of_week_check` `BETWEEN 0 AND 6`, legacy `student_grades_course_code_student_id_key` dropped while retaining `idx_student_grades_course_student_term`, nullable `payments.semester_name`), 16-table per-command RLS policy splits, 20 unified `storage.objects` policies across all 5 buckets, and `0` advisor warnings.
 
 ---
@@ -41,21 +41,12 @@
 
 ---
 
-### Issue #2: Mobile Screens Porting Backlog (Prompts 00–22)
-- **Platform:** `unicampus-mobile`
-- **Severity:** High (Feature Gap)
-- **Status:** `[x] Resolved`
-- **Description:** All 23 screens (Prompts 00 to 22) across Student, Faculty, and Admin roles have been fully implemented with Calm Campus Option A Indigo design tokens, adaptive role-based navigation shell, Bento more sheet, and full mock data layer. Verified with 15/15 passing tests and 0 `flutter analyze` issues.
-- **Remediation Plan:** Completed via `AdaptivePortalShell` and feature screens under `lib/src/features/`.
-
----
-
-### Issue #3: Profile Edit & Avatar Upload Modal
+### Issue #6: M6 Phase 1 Web `local-sandbox` Demo-Mode Hydration Targets (`27` E2E Tests)
 - **Platform:** `unicampus-web`
-- **Severity:** Low (Feature Enhancement)
-- **Status:** `[x] Resolved`
-- **Description:** Built `StudentEditProfileModal` with drag-and-drop / file picker avatar uploader with client preview, bio/contact/present address/blood group editing, skills tags, social links, clipboard copy buttons, real-time `unicampus:profile-updated` event dispatch, and local persistence.
-- **Remediation Plan:** Completed via `StudentEditProfileModal.tsx` and updated `src/app/profile/page.tsx`.
+- **Severity:** Medium (Demo-Mode E2E Readiness)
+- **Status:** `[ ] Queued for M6 Phase 1`
+- **Description:** Under `local-sandbox` Playwright E2E (`TEST_READY.md`: `68 passed, 2 skipped, 27 failed`), `6` Demo-Mode `src/` paths return early empty arrays or skip `unicampus:all-student-grades` / `buildLiveAdvisingOfferings` / `AppShell` hydration: `students/page.tsx:139`, `routine/page.tsx:724`, `admin/promotion/page.tsx:131,210,226`, `dashboard/page.tsx:283` & `dashboard/progress/page.tsx:132`, `advising/page.tsx:89,187-202,233`, and `teacher/attendance/page.tsx:349` & `teacher/grades/page.tsx:66,80,88` (plus `AppShell.tsx:326` as applicable).
+- **Remediation Plan:** Hydrate seeded Demo-Mode localStorage/service fixtures cleanly in M6 Phase 1 without re-introducing static dummy constants.
 
 ---
 
@@ -112,6 +103,13 @@
 | **RES-043** | `unicampus-web` & CI | Missing automated unit/smoke tests and monorepo CI pipeline. | Added Vitest suite (`src/__tests__/`, 5 files / 51 tests), Playwright smoke suite (`e2e/smoke.spec.ts`, 3 tests), and `.github/workflows/ci.yml` (`web` + `mobile` jobs). | 2026-11-28 |
 | **RES-044** | `unicampus-supabase` | Automated overdue invoice marking, ephemeral token purging, and Wave 5 tables/columns missing from DB. | Applied `20261128_wave5_web_completeness.sql` and `20261128_wave6_edge_function_cron_schedules.sql` (`34` unique tables); deployed `mark-overdue-invoices` & `cleanup-ephemeral-tokens` Edge Functions with `pg_cron`/`pg_net` Vault-guarded schedules. | 2026-11-28 |
 | **RES-045** | `unicampus-mobile` | Issue #1 & Wave 6 Parity: Mobile MockData-only state, 10 empty callbacks, and missing Phase 22–45 screens. | Added `supabase_service.dart` (`--dart-define` + Demo fallback), `flutter_secure_storage`, `mobile_scanner`, `qr_flutter`, `file_picker`; fixed all empty handlers (`0` remaining); implemented all 16 Phase 22–45 screens (`47` total); verified `199/199` tests (`24/24` `m5_admin_viewport_test.dart`), `0` `flutter analyze` issues, and `0` `material.dart` imports. | 2026-11-28 |
+| **RES-046** | `unicampus-web` & `unicampus-mobile` | Hardcoded dummy personas, static mock datasets, and demo quick-login data across web and mobile. | Purged all dummy datasets and hardcoded personas across both platforms so screens render live Supabase data and clean empty states; Vitest expanded to `19/19` (`160/160` tests) and Mobile to `15` non-E2E (`258/258`) + `8` E2E (`75/75`). | 2026-12-12 |
+| **RES-047** | `unicampus-web` & `unicampus-mobile` | Post-Purge MVP Logic & Integrity Audit (`F1`–`F23`, `MOB-001`–`MOB-014`). | Resolved all 37 Web & Mobile audit findings (`M-WEB-1..4`, `M-MOB-1..2D`) with `unicampus-supabase/` untouched: added `routeAccess.ts`, `financeUtils.ts`, `tabulationUtils.ts`, dynamic scale/term resolution, `_FormDisposeHost`, `PushNotificationService`, and updated Flutter tests (`100%` pass). | 2026-12-13 |
+| **RES-048** | `unicampus-web` | M1 RBAC, BD Grading/Calendar & Admin Governance Gaps: `reset-password` approval/identity checks, fail-open `canManageUser`, `/students` teacher block, `rejected` gate display, `0 \|\| 3` credit coercion, `Math.floor(0.33)`, missing Sunday (`0`) & `weekly_holidays` in `WeeklyMatrixView`, unscoped `dept_admin` & `admin/promotion` term leaks. | Added `evaluateAdminApiAccess`/`canAdminResetTargetPassword`, hardened `canManageUser` across 14 handlers, shared `/students`, 3-way RoleGate branches, `Math.ceil(max*0.33)`, Sun–Thu `weekly_holidays` matrix, `exam_term_id` promotion isolation, and fail-closed `dept_admin` guards (`16/16` Vitest `127/127`, Challenger `28/28`). | 2026-12-14 |
+| **RES-049** | `unicampus-web` | M2 Student, Teacher, Guardian & i18n Gaps: draft/unpublished grade leaks & naive `gpa_5` mean on `/dashboard`/`/dashboard/progress`/`/advising`, `Class 4`/`>8` truncation, `teacher/materials` hydration loop, `excused` overwrite in attendance, fixed `50/30/10/10` splits, Guardian Demo `excused` mismatch, and modal-only EN/BN toggle. | Extracted `progressHelpers.ts` (`filterStudentPublishedGrades`, `evaluateStudentGradesByScale`, `evaluateGpa5Simulation`), fixed `useEffect` hydration loops (`1` call/200ms), added `BD_SPLIT_PRESETS`, preserved `"excused"` attendance, unified Guardian Demo math, and added portal-wide EN/BN i18n (`18/18` Vitest `151/151`, Challenger `14/14`). | 2026-12-14 |
+| **RES-050** | `unicampus-mobile` | M3 Mobile Security, Admin Finance & BD Parity Drift: Live ID Card client self-pay bypass, Registration Demo/cross-tier leaks, shell push/pending leaks, `payments`/`payout_preferences` crashes, `admin_analytics` mixed 4.0/5.0 scales, `.floor()`/optional-`'F'` drift, `maintenance_mode`/`weekly_holidays` ignored, and missing EN/বাংলা toggle. | Added `normalizeIdCardRequestPayload` (`payment_pending`), 5-program Registration dropdowns, category push badges & fail-closed `countScopedPendingUsers`, `buildInvoicePaymentPayload` & `resolveWagePayoutChannel`, `aggregateGradesByScale`, `.ceil()` parity, `maintenance_mode` shell lockdown, and `AppLocale` EN/বাংলা (`233/233` non-E2E, `33/33` M3 E2E). | 2026-12-14 |
+| **RES-051** | `unicampus-mobile` | M4 Mobile Student, Teacher & Scoping Gaps: `course_code`/`credits`/`day_of_week` schema mismatches, single-student seat counts & missing-prereq approvals, `progress_screen` `gpa_5`/`is_submitted: null`/`EDGE-1..3` leaks, Admit Card false `CLEARED FOR EXAMS`, Attendance `excused` overwrite & missing `absent_alerts`, cross-dept leaks across Dashboard/Materials/Notices/Students/Swaps, and `top_app_bar` search fallback. | Added `SchemaNormalizer`, `BdCalendar`, `filterPublishedGrades`/`filterPublishedGradesForPrereqs`, canonical `$semPart::$termPart` grouping (`EDGE-1..3`), Admit Card `Pending` & closed-mode confirm, scoped Attendance + `absent_alerts`, `campus_search_screen.dart` & `isNoticeTargetedToUser`, `openExternalUrlOrCopy`, and reactive `AppLocale` (`253/253` non-E2E, `75/75` E2E). | 2026-12-14 |
+| **RES-052** | `unicampus-web` & `unicampus-mobile` | M5 Cross-Platform Parity & Unassigned Portal Fixes: Web `progressHelpers`/`dashboard/progress` name-first grouping, `teacher/advising` missing offline fallback/prereq block/dept scale, permissive `is_submitted == null` in prereqs, Web `assignments`/`materialsService`/unassigned non-demo guard/`SemesterFeesTab` (`< ৳1,000`)/`studentPaymentService`/`payments`/`ExamAdmitCardModal`/`teachers` leaks, Mobile `CampusSearchScreen`/`NotificationsScreen` notice leak, `AdminPromotionScreen` credit/term gaps, `AdminNoticesScreen` empty `user.id`, `ProgressScreen` `EDGE-9`, and university-only copy. | Aligned Web `exam_term_id`-first grouping & Mobile `EDGE-9`, added `teacher/advising` per-student prereq block & offline fallback, required `is_submitted === true`, fixed all unassigned Web portals (incl. fail-closed non-demo guard in `assignments` & `materialsService`) & Mobile notice/promotion/ID guards, neutralized BD UI copy + dynamic `TeachingTab` scale, and added regression tests (`19/19` Web Vitest `162/162`, `15/15` Mobile non-E2E `258/258`, `0` `analyze`/`tsc`/`lint` errors). | 2026-12-15 |
 
 ---
 

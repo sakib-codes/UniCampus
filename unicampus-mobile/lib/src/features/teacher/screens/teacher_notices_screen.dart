@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -12,6 +14,29 @@ import '../../auth/controllers/auth_controller.dart';
 
 class TeacherNoticesScreen extends StatefulWidget {
   const TeacherNoticesScreen({super.key});
+
+  @visibleForTesting
+  static bool canDeleteNotice(
+    NoticeItem notice,
+    UserProfile user, {
+    bool isLiveMode = true,
+  }) {
+    if (!isLiveMode) return true;
+    final uid = user.id.trim();
+    final authorId = (notice.authorId ?? '').trim();
+    if (uid.isEmpty || authorId.isEmpty || authorId != uid) {
+      return false;
+    }
+    if (notice.departmentName.trim().toLowerCase() == 'campus wide') {
+      return false;
+    }
+    final userDept = (user.departmentId ?? '').trim();
+    final noticeDept = (notice.departmentId ?? '').trim();
+    if (userDept.isNotEmpty && noticeDept.isNotEmpty && noticeDept != userDept) {
+      return false;
+    }
+    return true;
+  }
 
   @override
   State<TeacherNoticesScreen> createState() => _TeacherNoticesScreenState();
@@ -42,21 +67,46 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
   Future<void> _loadLiveNotices() async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
+    final user = AuthController.instance.user;
     try {
-      final rows = await supabase.fetchNotices();
+      final rows = await supabase.fetchNotices(
+        departmentId: SupabaseService.isValidUuid(user.departmentId)
+            ? user.departmentId
+            : null,
+      );
       if (!mounted) return;
+      List<NoticeItem> scopeRows(List<Map<String, dynamic>> raw) {
+        return raw
+            .where((r) {
+              final st = (r['status'] ?? 'published').toString().trim().toLowerCase();
+              if (st == 'draft' || st == 'archived') return false;
+              final authorId = (r['author_id'] ?? '').toString().trim();
+              final uid = (supabase.currentUser?.id ?? user.id).trim();
+              if (uid.isNotEmpty && authorId == uid) return true;
+              return SupabaseService.isNoticeTargetedToUser(r, user);
+            })
+            .map(NoticeItem.fromSupabase)
+            .toList();
+      }
+
       setState(() {
-        _recentNotices = rows.map(NoticeItem.fromSupabase).toList();
+        _recentNotices = scopeRows(rows);
       });
 
       _noticesSub?.cancel();
       _noticesSub = supabase.streamNotices().listen((rows) {
         if (!mounted) return;
         setState(() {
-          _recentNotices = rows.map(NoticeItem.fromSupabase).toList();
+          _recentNotices = scopeRows(rows);
         });
       }, onError: (_) {});
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load notices: $e')),
+        );
+      }
+    }
   }
 
   @override
@@ -97,6 +147,8 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
             isPinned: _isPinned,
             attachmentName: _pickedAttachment?.name,
             departmentName: user.department,
+            departmentId: user.departmentId,
+            authorId: user.id,
           ),
         );
         _titleCtrl.clear();
@@ -160,6 +212,20 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
         if (attachments.isNotEmpty) 'attachments': attachments,
       });
 
+      unawaited(
+        PushNotificationService.instance.sendPushNotification(
+          title: 'Notice: $title',
+          body: body,
+          targetType: _targetRole == 'all'
+              ? PushTargetType.all
+              : PushTargetType.role,
+          targetRole: _targetRole == 'all' ? null : _targetRole,
+          targetDepartmentId: user.departmentId,
+          category: 'notice',
+          actionUrl: '/notices',
+        ),
+      );
+
       if (!mounted) return;
       _titleCtrl.clear();
       _bodyCtrl.clear();
@@ -182,8 +248,30 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
     }
   }
 
+  bool _canDeleteNotice(NoticeItem notice) {
+    final supabase = SupabaseService.instance;
+    final user = AuthController.instance.user.copyWith(
+      id: supabase.currentUser?.id ?? AuthController.instance.user.id,
+    );
+    return TeacherNoticesScreen.canDeleteNotice(
+      notice,
+      user,
+      isLiveMode: supabase.isLiveMode,
+    );
+  }
+
   Future<void> _deleteNotice(NoticeItem notice) async {
     final supabase = SupabaseService.instance;
+    if (supabase.isLiveMode && !_canDeleteNotice(notice)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Only the authoring faculty member can delete this notice.'),
+          ),
+        );
+      }
+      return;
+    }
     if (supabase.isLiveMode && supabase.client != null) {
       try {
         await supabase.deleteNotice(notice.id);
@@ -205,11 +293,18 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
   Widget build(BuildContext context) {
     final colors = context.appColors;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Faculty Notice Publisher'),
-      ),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(
+            AppLocale.pick(
+              'Faculty Notice Publisher',
+              'শিক্ষক নোটিশ প্রকাশক',
+            ),
+          ),
+        ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(AppSpacing.lg),
         child: Column(
@@ -315,10 +410,14 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
                     value: _isPinned,
                     onChanged: (v) => setState(() => _isPinned = v),
                   ),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(44, 44),
-                    ),
+                  UcButton(
+                    label: _pickedAttachment == null
+                        ? 'Attach Circular PDF / Image (Optional)'
+                        : _pickedAttachment!.name,
+                    variant: UcButtonVariant.outline,
+                    width: double.infinity,
+                    height: 44,
+                    icon: const Icon(Icons.attach_file, size: 16),
                     onPressed: () async {
                       final picked =
                           await SupabaseService.instance.pickSingleFile(
@@ -358,13 +457,6 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
                         setState(() => _pickedAttachment = picked);
                       }
                     },
-                    icon: const Icon(Icons.attach_file, size: 16),
-                    label: Text(
-                      _pickedAttachment == null
-                          ? 'Attach Circular PDF / Image (Optional)'
-                          : _pickedAttachment!.name,
-                      overflow: TextOverflow.ellipsis,
-                    ),
                   ),
                   const SizedBox(height: AppSpacing.lg),
                   UcButton(
@@ -434,15 +526,16 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
                           ],
                         ),
                       ),
-                      IconButton(
-                        constraints: const BoxConstraints(
-                          minWidth: 44,
-                          minHeight: 44,
+                      if (_canDeleteNotice(n))
+                        IconButton(
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(Icons.delete_outline, color: colors.danger),
+                          tooltip: 'Delete Notice',
+                          onPressed: () => _deleteNotice(n),
                         ),
-                        icon: Icon(Icons.delete_outline, color: colors.danger),
-                        tooltip: 'Delete Notice',
-                        onPressed: () => _deleteNotice(n),
-                      ),
                     ],
                   ),
                 ),
@@ -451,6 +544,7 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
           ],
         ),
       ),
+    ),
     );
   }
 }

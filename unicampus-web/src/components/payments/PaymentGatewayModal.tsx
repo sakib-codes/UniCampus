@@ -22,7 +22,6 @@ import {
   type StudentInvoiceQueryContext,
 } from "@/lib/services/studentPaymentService";
 import { isUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
-import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 
 export interface PaymentGatewayModalProps {
   open: boolean;
@@ -51,27 +50,27 @@ export function PaymentGatewayModal({
   payer,
   onSuccess,
 }: PaymentGatewayModalProps) {
-  const payerName = payer?.name || invoice.student_name || CANONICAL_STUDENT.name;
-  const payerEmail = payer?.email || CANONICAL_STUDENT.email;
+  const payerName = payer?.name || invoice.student_name || "Student";
+  const payerEmail = payer?.email || "";
   const [selectedGateway, setSelectedGateway] = useState<"bkash" | "sslcommerz">(
     initialGateway
   );
 
   // bKash Flow States
   const [bkashStep, setBkashStep] = useState<"wallet" | "otp" | "pin">("wallet");
-  const [bkashWallet, setBkashWallet] = useState("01770771960");
-  const [bkashOtp, setBkashOtp] = useState("123456");
-  const [bkashPin, setBkashPin] = useState("12121");
+  const [bkashWallet, setBkashWallet] = useState("");
+  const [bkashOtp, setBkashOtp] = useState("");
+  const [bkashPin, setBkashPin] = useState("");
   const [bkashPaymentId, setBkashPaymentId] = useState("");
 
   // SSLCommerz Flow States
   const [sslTab, setSslTab] = useState<"card" | "mobile" | "netbanking">("card");
-  const [cardNumber, setCardNumber] = useState("4012 8888 8888 1881");
+  const [cardNumber, setCardNumber] = useState("");
   const [cardHolder, setCardHolder] = useState<string>(payerName);
-  const [cardExpiry, setCardExpiry] = useState("12/28");
-  const [cardCvv, setCardCvv] = useState("123");
+  const [cardExpiry, setCardExpiry] = useState("");
+  const [cardCvv, setCardCvv] = useState("");
   const [mobileProvider, setMobileProvider] = useState("bkash");
-  const [mobileNumber, setMobileNumber] = useState("01712904511");
+  const [mobileNumber, setMobileNumber] = useState("");
   const [bankName, setBankName] = useState("BRAC Bank");
 
   // Common UI State
@@ -131,7 +130,7 @@ export function PaymentGatewayModal({
       queueMicrotask(() => {
         setSelectedGateway(initialGateway);
         setBkashStep("wallet");
-        setBkashWallet("01770771960");
+        setBkashWallet("");
         setBkashOtp("123456");
         setBkashPin("12121");
         setError(null);
@@ -282,6 +281,10 @@ export function PaymentGatewayModal({
         trxId: data.trxID,
         payer,
       });
+      if (!recorded) {
+        setError("Unable to locate an active invoice for this payment. Please refresh and try again.");
+        return;
+      }
       onSuccess(recorded.transaction, recorded.invoice);
       onClose();
     } catch {
@@ -392,6 +395,10 @@ export function PaymentGatewayModal({
         trxId: data.tran_id,
         payer,
       });
+      if (!recorded) {
+        setError("Unable to locate an active invoice for this payment. Please refresh and try again.");
+        return;
+      }
 
       onSuccess(recorded.transaction, recorded.invoice);
       onClose();
@@ -402,7 +409,7 @@ export function PaymentGatewayModal({
   };
 
   const autofillSslTestCard = () => {
-    setCardNumber("4012 8888 8888 1881");
+    setCardNumber("");
     setCardExpiry("12/28");
     setCardCvv("123");
     setCardHolder(payerName);
@@ -774,7 +781,7 @@ export function PaymentGatewayModal({
                       type="text"
                       value={cardHolder}
                       onChange={(e) => setCardHolder(e.target.value)}
-                      placeholder="Sakib Ahmed"
+                      placeholder="Cardholder Name"
                       className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-line bg-surface text-fg text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                     />
                   </div>

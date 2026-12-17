@@ -48,7 +48,7 @@ class AuthHeader extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 20,
-                      fontWeight: FontWeight.w900,
+                      fontWeight: FontWeight.w700,
                       color: colors.fg,
                       letterSpacing: -0.3,
                     ),

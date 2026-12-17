@@ -905,8 +905,49 @@ const Map<String, BangladeshProgramSeedTemplate>
   ),
 };
 
-String resolveEffectiveGradingScale(AcademicProgramItem? program) {
-  return program?.gradingScale ?? 'cgpa_4';
+String resolveEffectiveGradingScale(
+  AcademicProgramItem? program, {
+  Map<String, dynamic>? department,
+}) {
+  if (program != null) return program.gradingScale;
+  final deptScale = department?['grading_scale']?.toString().trim();
+  if (deptScale == 'gpa_5' || deptScale == 'cgpa_4') {
+    return deptScale!;
+  }
+  return 'cgpa_4';
+}
+
+String resolveEffectiveGradingScaleFromMap({
+  Map<String, dynamic>? program,
+  Map<String, dynamic>? department,
+  List<Map<String, dynamic>>? gradeRows,
+}) {
+  final progScale = program?['grading_scale']?.toString().trim();
+  if (progScale == 'gpa_5' || progScale == 'cgpa_4') {
+    return progScale!;
+  }
+  final deptScale = department?['grading_scale']?.toString().trim();
+  if (deptScale == 'gpa_5' || deptScale == 'cgpa_4') {
+    return deptScale!;
+  }
+  final termType = program?['term_type']?.toString().trim();
+  final tier = program?['tier_category']?.toString().trim();
+  if (termType == 'class' ||
+      termType == 'year' ||
+      tier == 'primary' ||
+      tier == 'secondary' ||
+      tier == 'higher_secondary') {
+    return 'gpa_5';
+  }
+  if (gradeRows != null) {
+    for (final row in gradeRows) {
+      final rowScale = row['grading_scale']?.toString().trim();
+      if (rowScale == 'gpa_5' || rowScale == 'cgpa_4') {
+        return rowScale!;
+      }
+    }
+  }
+  return 'cgpa_4';
 }
 
 String resolveEffectiveBillingModel(

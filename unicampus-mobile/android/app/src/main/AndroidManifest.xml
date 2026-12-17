@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <application
-        android:label="unicampus_mobile"
+        android:label="UniCampus"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

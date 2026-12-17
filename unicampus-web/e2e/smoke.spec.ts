@@ -1,68 +1,21 @@
-import { expect, test, type ConsoleMessage, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import {
+  assertLightAndDarkThemes,
+  assertNoHorizontalOverflow,
+  attachErrorTrackers,
+} from "./fixtures/assertions";
+import {
+  getRuntimeMode,
+  loginViaUi,
+  makeGuardianDemoSeed,
+  seedDemoStorage,
+} from "./fixtures/demo-seed";
 
-const VIEWPORTS = [
-  { name: "mobile-360", width: 360, height: 844 },
-  { name: "desktop-1440", width: 1440, height: 900 },
-] as const;
-
-interface PageErrorTracker {
-  consoleErrors: string[];
-  pageErrors: string[];
-  detach: () => void;
-}
-
-function attachErrorTracker(page: Page): PageErrorTracker {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-
-  const onConsole = (msg: ConsoleMessage) => {
-    if (msg.type() === "error") {
-      consoleErrors.push(msg.text());
-    }
-  };
-  const onPageError = (err: Error) => {
-    pageErrors.push(err.message);
-  };
-
-  page.on("console", onConsole);
-  page.on("pageerror", onPageError);
-
-  return {
-    consoleErrors,
-    pageErrors,
-    detach: () => {
-      page.off("console", onConsole);
-      page.off("pageerror", onPageError);
-    },
-  };
-}
-
-async function assertNoHorizontalOverflow(page: Page, label: string): Promise<void> {
-  for (const vp of VIEWPORTS) {
-    await page.setViewportSize({ width: vp.width, height: vp.height });
-    await page.waitForTimeout(100);
-    const metrics = await page.evaluate(() => ({
-      scrollWidth: document.documentElement.scrollWidth,
-      innerWidth: window.innerWidth,
-    }));
-    expect(
-      metrics.scrollWidth,
-      `${label} exceeded viewport width at ${vp.name} (${metrics.scrollWidth} > ${metrics.innerWidth})`
-    ).toBeLessThanOrEqual(metrics.innerWidth);
-  }
-}
-
-async function getHealthMode(page: Page): Promise<"supabase-live" | "local-sandbox"> {
-  const res = await page.request.get("/api/health");
-  const body = (await res.json()) as { mode?: string };
-  return body.mode === "supabase-live" ? "supabase-live" : "local-sandbox";
-}
-
-test.describe("UniCampus Web Smoke Suite", () => {
-  test("public, auth, and guardian routes render with 0 errors and 0 horizontal overflow", async ({
+test.describe("UniCampus Web Smoke Suite", { tag: "@smoke" }, () => {
+  test("public, auth, and guardian routes render with 0 errors, 0 horizontal overflow, and Light/Dark theme integrity", async ({
     page,
   }) => {
-    const tracker = attachErrorTracker(page);
+    const tracker = attachErrorTrackers(page);
     try {
       const publicRoutes = [
         { path: "/", heading: /UniCampus/i },
@@ -70,18 +23,18 @@ test.describe("UniCampus Web Smoke Suite", () => {
         { path: "/login", heading: /Sign in to/i },
         { path: "/register", heading: /Join/i },
         { path: "/forgot-password", heading: /Reset your password/i },
-        { path: "/guardian", heading: /Check Your Child's Attendance, Results & Dues/i },
+        { path: "/guardian", heading: /Parent & Guardian Portal/i },
       ];
 
       for (const route of publicRoutes) {
-        const res = await page.goto(route.path, { waitUntil: "domcontentloaded" });
+        const res = await page.goto(route.path, { waitUntil: "load" });
         expect(res?.status() ?? 0, `HTTP status for ${route.path}`).toBeLessThan(400);
         await expect(page.locator("body")).toContainText(route.heading);
         await assertNoHorizontalOverflow(page, route.path);
       }
 
-      // Verify key interactive landmarks on /login, /register, /forgot-password, /guardian
-      await page.goto("/login", { waitUntil: "domcontentloaded" });
+      // Verify key interactive landmarks and Light/Dark theme toggle on /login
+      await page.goto("/login", { waitUntil: "load" });
       await expect(page.locator("#login-identifier")).toBeVisible();
       await expect(page.locator("#login-password")).toBeVisible();
       await expect(page.getByRole("button", { name: /^Sign in$/i })).toBeVisible();
@@ -97,6 +50,7 @@ test.describe("UniCampus Web Smoke Suite", () => {
         "href",
         "/guardian"
       );
+      await assertLightAndDarkThemes(page, "/login", { tracker });
 
       await page.goto("/register", { waitUntil: "domcontentloaded" });
       await expect(page.getByText(/Admissions & Onboarding/i)).toBeVisible();
@@ -111,26 +65,33 @@ test.describe("UniCampus Web Smoke Suite", () => {
       await expect(page.locator('input[type="tel"]')).toBeVisible();
       await expect(page.getByRole("button", { name: /View Student/i })).toBeVisible();
 
-      expect(tracker.consoleErrors, "Console errors on public routes").toEqual([]);
-      expect(tracker.pageErrors, "Page errors on public routes").toEqual([]);
+      tracker.assertZeroErrors("public routes");
     } finally {
       tracker.detach();
     }
   });
 
-  test("unauthenticated finance gateway-status API returns 401", async ({ request }) => {
-    const res = await request.get("/api/admin/finance/gateway-status");
-    expect(res.status()).toBe(401);
-    const body = (await res.json()) as { error?: string };
-    expect(body.error).toBeTruthy();
+  test("unauthenticated finance gateway-status API returns 401 and health API reports valid runtime mode", async ({
+    request,
+  }) => {
+    const gatewayRes = await request.get("/api/admin/finance/gateway-status");
+    expect(gatewayRes.status()).toBe(401);
+    const gatewayBody = (await gatewayRes.json()) as { error?: string };
+    expect(gatewayBody.error).toBeTruthy();
+
+    const healthRes = await request.get("/api/health");
+    expect(healthRes.status()).toBe(200);
+    const healthBody = (await healthRes.json()) as { status?: string; mode?: string };
+    expect(healthBody.status).toBe("ok");
+    expect(["supabase-live", "local-sandbox"]).toContain(healthBody.mode);
   });
 
   test("protected routes & role guards behave accurately for active runtime mode", async ({
     browser,
     page,
   }) => {
-    const mode = await getHealthMode(page);
-    const tracker = attachErrorTracker(page);
+    const mode = await getRuntimeMode(page);
+    const tracker = attachErrorTrackers(page);
 
     try {
       if (mode === "supabase-live") {
@@ -155,14 +116,14 @@ test.describe("UniCampus Web Smoke Suite", () => {
         expect(new URL(page.url()).pathname).toBe("/login");
         await assertNoHorizontalOverflow(page, "/admin -> login redirect");
       } else {
-        // Offline / Demo Mode: test Student, Faculty, Admin portal switcher & cross-role gates
-        await page.goto("/login", { waitUntil: "networkidle" });
-        await page.getByRole("button", { name: /^Student$/i }).click();
-        await expect(page.locator("#login-identifier")).toHaveValue("211-15-4424");
-        await page.getByRole("button", { name: /^Sign in$/i }).click();
-        await page.waitForURL("**/dashboard");
-        await expect(page.locator("body")).toContainText(/Sakib Ahmed|211-15-4424/i);
-        await assertNoHorizontalOverflow(page, "/dashboard (demo student)");
+        // Post-Phase-49 local-sandbox Demo Mode: explicit credential login & cross-role guards
+        await loginViaUi(page, {
+          portal: "student",
+          identifier: "student@institution.edu",
+          password: "DemoPass123!",
+        });
+        await expect(page.locator("body")).toContainText(/Demo Student/i);
+        await assertLightAndDarkThemes(page, "/dashboard (demo student)", { tracker });
 
         for (const studentRoute of ["/routine", "/profile", "/settings"]) {
           const res = await page.goto(studentRoute, { waitUntil: "domcontentloaded" });
@@ -182,21 +143,24 @@ test.describe("UniCampus Web Smoke Suite", () => {
         // Faculty context
         const facultyCtx = await browser.newContext();
         const facultyPage = await facultyCtx.newPage();
-        const facultyTracker = attachErrorTracker(facultyPage);
+        const facultyTracker = attachErrorTrackers(facultyPage);
         try {
-          await facultyPage.goto("/login", { waitUntil: "networkidle" });
-          await facultyPage.getByRole("button", { name: /^Faculty$/i }).click();
-          await expect(facultyPage.locator("#login-identifier")).toHaveValue(
-            "asif.rahman@unicampus.edu"
-          );
-          await facultyPage.getByRole("button", { name: /^Sign in$/i }).click();
-          await facultyPage.waitForURL("**/teacher/dashboard");
+          await loginViaUi(facultyPage, {
+            portal: "faculty",
+            identifier: "faculty@institution.edu",
+            password: "DemoPass123!",
+          });
+          await expect(facultyPage.locator("body")).toContainText(/Demo Faculty/i);
           await assertNoHorizontalOverflow(facultyPage, "/teacher/dashboard (demo faculty)");
 
           await facultyPage.goto("/admin/dashboard", { waitUntil: "domcontentloaded" });
           await expect(facultyPage.locator("body")).toContainText(/Admin Access Restricted/i);
-          expect(facultyTracker.consoleErrors).toEqual([]);
-          expect(facultyTracker.pageErrors).toEqual([]);
+          await assertNoHorizontalOverflow(
+            facultyPage,
+            "/admin/dashboard (demo faculty restricted)"
+          );
+
+          facultyTracker.assertZeroErrors("demo faculty flow");
         } finally {
           facultyTracker.detach();
           await facultyCtx.close();
@@ -205,41 +169,55 @@ test.describe("UniCampus Web Smoke Suite", () => {
         // Admin context
         const adminCtx = await browser.newContext();
         const adminPage = await adminCtx.newPage();
-        const adminTracker = attachErrorTracker(adminPage);
+        const adminTracker = attachErrorTrackers(adminPage);
         try {
-          await adminPage.goto("/login", { waitUntil: "networkidle" });
-          await adminPage.getByRole("button", { name: /^Admin$/i }).click();
-          await expect(adminPage.locator("#login-identifier")).toHaveValue(
-            "admin@unicampus.edu"
-          );
-          await adminPage.getByRole("button", { name: /^Sign in$/i }).click();
-          await adminPage.waitForURL("**/admin/dashboard");
+          await loginViaUi(adminPage, {
+            portal: "admin",
+            identifier: "admin@institution.edu",
+            password: "DemoPass123!",
+          });
+          await expect(adminPage.locator("body")).toContainText(/Campus Overview/i);
+          await expect(adminPage.locator("body")).toContainText(/Demo Administrator/i);
           await assertNoHorizontalOverflow(adminPage, "/admin/dashboard (demo admin)");
 
-          expect(adminTracker.consoleErrors).toEqual([]);
-          expect(adminTracker.pageErrors).toEqual([]);
+          adminTracker.assertZeroErrors("demo admin flow");
         } finally {
           adminTracker.detach();
           await adminCtx.close();
         }
 
-        // Guardian Demo lookup
-        await page.goto("/guardian", { waitUntil: "networkidle" });
-        await page.locator('input[type="tel"]').fill("01711552019");
-        await expect(page.locator('input[type="tel"]')).toHaveValue("01711552019");
-        await page.getByRole("button", { name: /View Student/i }).click();
-        await expect(page.locator("body")).toContainText(/Tanvir Mahmud/i);
-        await expect(page.locator("body")).toContainText(/26-CSE-1009/i);
-        await assertNoHorizontalOverflow(page, "/guardian (demo lookup match)");
+        // Guardian Demo lookup with explicit post-Phase-49 localStorage seed
+        const guardianCtx = await browser.newContext();
+        const guardianPage = await guardianCtx.newPage();
+        const guardianTracker = attachErrorTrackers(guardianPage);
+        try {
+          await seedDemoStorage(guardianPage, makeGuardianDemoSeed());
+          await guardianPage.goto("/guardian", { waitUntil: "load" });
 
-        await page.locator('input[type="tel"]').fill("01999999999");
-        await page.getByRole("button", { name: /View Student/i }).click();
-        await expect(page.locator("body")).toContainText(/No student linked to this guardian phone/i);
-        await assertNoHorizontalOverflow(page, "/guardian (demo lookup empty)");
+          const phoneInput = guardianPage.locator('input[type="tel"]');
+          await phoneInput.waitFor({ state: "visible" });
+          await phoneInput.fill("01711552019");
+          await expect(phoneInput).toHaveValue("01711552019");
+          await guardianPage.getByRole("button", { name: /View Student/i }).click();
+          await expect(guardianPage.locator("body")).toContainText(/Tanvir Mahmud/i);
+          await expect(guardianPage.locator("body")).toContainText(/26-CSE-1009/i);
+          await assertNoHorizontalOverflow(guardianPage, "/guardian (demo lookup match)");
+
+          await phoneInput.fill("01999999999");
+          await guardianPage.getByRole("button", { name: /View Student/i }).click();
+          await expect(guardianPage.locator("body")).toContainText(
+            /No student linked to this guardian phone/i
+          );
+          await assertNoHorizontalOverflow(guardianPage, "/guardian (demo lookup empty)");
+
+          guardianTracker.assertZeroErrors("guardian demo lookup");
+        } finally {
+          guardianTracker.detach();
+          await guardianCtx.close();
+        }
       }
 
-      expect(tracker.consoleErrors, "Console errors during role/guard checks").toEqual([]);
-      expect(tracker.pageErrors, "Page errors during role/guard checks").toEqual([]);
+      tracker.assertZeroErrors("role/guard checks");
     } finally {
       tracker.detach();
     }

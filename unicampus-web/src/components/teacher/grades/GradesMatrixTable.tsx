@@ -16,10 +16,11 @@ import type { GradingScale } from "@/types/admin";
 import {
   StudentMarkEntry,
   LIMITS,
-  BD_BOARD_LIMITS,
+  BD_SPLIT_PRESETS,
   ScoreField,
   EditableScoreField,
   getGradeBadge,
+  type BdAssessmentLimits,
 } from "./gradesData";
 
 const scoreInputClass = (isActive: boolean) =>
@@ -32,6 +33,7 @@ const scoreInputClass = (isActive: boolean) =>
 interface GradeEntryRowProps {
   student: StudentMarkEntry;
   gradingScale: GradingScale;
+  bdLimits: BdAssessmentLimits;
   isLocked: boolean;
   activeCellId: string;
   onFocusCell: (cellId: string) => void;
@@ -47,19 +49,14 @@ interface GradeEntryRowProps {
 const GradeEntryRow = memo(function GradeEntryRow({
   student,
   gradingScale,
+  bdLimits,
   isLocked,
   activeCellId,
   onFocusCell,
   onScoreChange,
   onScoreKeyDown,
 }: GradeEntryRowProps) {
-  const isNusrat = student.studentId === "211-15-4425";
-  const isFarhan = student.studentId === "211-15-4435";
-  const isRowHover = isNusrat
-    ? "bg-brand-soft/40"
-    : isFarhan
-      ? "bg-warning-light/40 hover:bg-warning-light/60"
-      : "hover:bg-surface-2/60";
+  const isRowHover = "hover:bg-surface-2/60";
   const isGpa5 = gradingScale === "gpa_5";
 
   return (
@@ -83,15 +80,6 @@ const GradeEntryRow = memo(function GradeEntryRow({
           {student.crBadge && (
             <span className="font-sans text-xs px-1.5 py-0.5 bg-brand-soft text-brand border border-brand/30 rounded-md font-semibold">
               {student.crBadge}
-            </span>
-          )}
-          {isFarhan && (
-            <span
-              className="font-sans text-xs px-1.5 py-0.5 bg-warning-light text-warning border border-warning/30 rounded-md font-semibold flex items-center gap-1"
-              title="Inline Validation: Score below class mean"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden="true" />
-              <span>Review Warning</span>
             </span>
           )}
           {isGpa5 &&
@@ -126,89 +114,93 @@ const GradeEntryRow = memo(function GradeEntryRow({
 
       {isGpa5 ? (
         <>
-          {/* BD Board 5.00: Class Test (0-10) */}
-          <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
-            <div className="flex justify-end">
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                max={BD_BOARD_LIMITS.classTest}
-                disabled={isLocked}
-                value={(student.classTest ?? 0).toFixed(1)}
-                onFocus={() => onFocusCell(`${student.id}-classTest`)}
-                onKeyDown={(e) =>
-                  onScoreKeyDown(e, student.id, "classTest", student.classTest ?? 0)
-                }
-                onChange={(e) => onScoreChange(student.id, "classTest", e.target.value)}
-                className={scoreInputClass(activeCellId === `${student.id}-classTest`)}
-                aria-label={`Class Test score for ${student.name}`}
-              />
-            </div>
-          </td>
+          {bdLimits.classTest > 0 && (
+            <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
+              <div className="flex justify-end">
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max={bdLimits.classTest}
+                  disabled={isLocked}
+                  value={(student.classTest ?? 0).toFixed(1)}
+                  onFocus={() => onFocusCell(`${student.id}-classTest`)}
+                  onKeyDown={(e) =>
+                    onScoreKeyDown(e, student.id, "classTest", student.classTest ?? 0)
+                  }
+                  onChange={(e) => onScoreChange(student.id, "classTest", e.target.value)}
+                  className={scoreInputClass(activeCellId === `${student.id}-classTest`)}
+                  aria-label={`Class Test score for ${student.name}`}
+                />
+              </div>
+            </td>
+          )}
 
-          {/* BD Board 5.00: MCQ (0-30) */}
-          <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
-            <div className="flex justify-end">
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                max={BD_BOARD_LIMITS.mcq}
-                disabled={isLocked}
-                value={(student.mcq ?? 0).toFixed(1)}
-                onFocus={() => onFocusCell(`${student.id}-mcq`)}
-                onKeyDown={(e) =>
-                  onScoreKeyDown(e, student.id, "mcq", student.mcq ?? 0)
-                }
-                onChange={(e) => onScoreChange(student.id, "mcq", e.target.value)}
-                className={scoreInputClass(activeCellId === `${student.id}-mcq`)}
-                aria-label={`MCQ score for ${student.name}`}
-              />
-            </div>
-          </td>
+          {bdLimits.mcq > 0 && (
+            <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
+              <div className="flex justify-end">
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max={bdLimits.mcq}
+                  disabled={isLocked}
+                  value={(student.mcq ?? 0).toFixed(1)}
+                  onFocus={() => onFocusCell(`${student.id}-mcq`)}
+                  onKeyDown={(e) =>
+                    onScoreKeyDown(e, student.id, "mcq", student.mcq ?? 0)
+                  }
+                  onChange={(e) => onScoreChange(student.id, "mcq", e.target.value)}
+                  className={scoreInputClass(activeCellId === `${student.id}-mcq`)}
+                  aria-label={`MCQ score for ${student.name}`}
+                />
+              </div>
+            </td>
+          )}
 
-          {/* BD Board 5.00: CQ / Written (0-50) */}
-          <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
-            <div className="flex justify-end">
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                max={BD_BOARD_LIMITS.cq}
-                disabled={isLocked}
-                value={(student.cq ?? 0).toFixed(1)}
-                onFocus={() => onFocusCell(`${student.id}-cq`)}
-                onKeyDown={(e) =>
-                  onScoreKeyDown(e, student.id, "cq", student.cq ?? 0)
-                }
-                onChange={(e) => onScoreChange(student.id, "cq", e.target.value)}
-                className={scoreInputClass(activeCellId === `${student.id}-cq`)}
-                aria-label={`CQ Written score for ${student.name}`}
-              />
-            </div>
-          </td>
+          {bdLimits.cq > 0 && (
+            <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
+              <div className="flex justify-end">
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max={bdLimits.cq}
+                  disabled={isLocked}
+                  value={(student.cq ?? 0).toFixed(1)}
+                  onFocus={() => onFocusCell(`${student.id}-cq`)}
+                  onKeyDown={(e) =>
+                    onScoreKeyDown(e, student.id, "cq", student.cq ?? 0)
+                  }
+                  onChange={(e) => onScoreChange(student.id, "cq", e.target.value)}
+                  className={scoreInputClass(activeCellId === `${student.id}-cq`)}
+                  aria-label={`CQ Written score for ${student.name}`}
+                />
+              </div>
+            </td>
+          )}
 
-          {/* BD Board 5.00: Practical (0-10) */}
-          <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
-            <div className="flex justify-end">
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                max={BD_BOARD_LIMITS.practical}
-                disabled={isLocked}
-                value={(student.practical ?? 0).toFixed(1)}
-                onFocus={() => onFocusCell(`${student.id}-practical`)}
-                onKeyDown={(e) =>
-                  onScoreKeyDown(e, student.id, "practical", student.practical ?? 0)
-                }
-                onChange={(e) => onScoreChange(student.id, "practical", e.target.value)}
-                className={scoreInputClass(activeCellId === `${student.id}-practical`)}
-                aria-label={`Practical score for ${student.name}`}
-              />
-            </div>
-          </td>
+          {bdLimits.practical > 0 && (
+            <td className="py-2 px-3 text-right border-r border-line whitespace-nowrap">
+              <div className="flex justify-end">
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max={bdLimits.practical}
+                  disabled={isLocked}
+                  value={(student.practical ?? 0).toFixed(1)}
+                  onFocus={() => onFocusCell(`${student.id}-practical`)}
+                  onKeyDown={(e) =>
+                    onScoreKeyDown(e, student.id, "practical", student.practical ?? 0)
+                  }
+                  onChange={(e) => onScoreChange(student.id, "practical", e.target.value)}
+                  className={scoreInputClass(activeCellId === `${student.id}-practical`)}
+                  aria-label={`Practical score for ${student.name}`}
+                />
+              </div>
+            </td>
+          )}
         </>
       ) : (
         <>
@@ -321,6 +313,7 @@ const GradeEntryRow = memo(function GradeEntryRow({
 
 export interface GradesMatrixTableProps {
   gradingScale?: GradingScale;
+  bdLimits?: BdAssessmentLimits;
   studentIdLabel?: string;
   totalRowsCount: number;
   filteredRowsCount: number;
@@ -349,6 +342,7 @@ export interface GradesMatrixTableProps {
 
 export function GradesMatrixTable({
   gradingScale = "cgpa_4",
+  bdLimits = BD_SPLIT_PRESETS.standard_lab,
   studentIdLabel = "Student ID",
   totalRowsCount,
   filteredRowsCount,
@@ -476,18 +470,38 @@ export function GradesMatrixTable({
               <th className="py-3 px-3.5 text-left border-r border-line">Full Name</th>
               {isGpa5 ? (
                 <>
-                  <th className="py-3 px-3 text-right border-r border-line">
-                    Class Test <span className="lowercase font-normal text-fg-muted">(0-10)</span>
-                  </th>
-                  <th className="py-3 px-3 text-right border-r border-line">
-                    MCQ <span className="lowercase font-normal text-fg-muted">(0-30)</span>
-                  </th>
-                  <th className="py-3 px-3 text-right border-r border-line">
-                    CQ / Written <span className="lowercase font-normal text-fg-muted">(0-50)</span>
-                  </th>
-                  <th className="py-3 px-3 text-right border-r border-line">
-                    Practical <span className="lowercase font-normal text-fg-muted">(0-10)</span>
-                  </th>
+                  {bdLimits.classTest > 0 && (
+                    <th className="py-3 px-3 text-right border-r border-line">
+                      Class Test{" "}
+                      <span className="lowercase font-normal text-fg-muted">
+                        (0-{bdLimits.classTest})
+                      </span>
+                    </th>
+                  )}
+                  {bdLimits.mcq > 0 && (
+                    <th className="py-3 px-3 text-right border-r border-line">
+                      MCQ{" "}
+                      <span className="lowercase font-normal text-fg-muted">
+                        (0-{bdLimits.mcq})
+                      </span>
+                    </th>
+                  )}
+                  {bdLimits.cq > 0 && (
+                    <th className="py-3 px-3 text-right border-r border-line">
+                      CQ / Written{" "}
+                      <span className="lowercase font-normal text-fg-muted">
+                        (0-{bdLimits.cq})
+                      </span>
+                    </th>
+                  )}
+                  {bdLimits.practical > 0 && (
+                    <th className="py-3 px-3 text-right border-r border-line">
+                      Practical{" "}
+                      <span className="lowercase font-normal text-fg-muted">
+                        (0-{bdLimits.practical})
+                      </span>
+                    </th>
+                  )}
                 </>
               ) : (
                 <>
@@ -523,6 +537,7 @@ export function GradesMatrixTable({
                 key={student.id}
                 student={student}
                 gradingScale={gradingScale}
+                bdLimits={bdLimits}
                 isLocked={isLocked}
                 activeCellId={activeCellId}
                 onFocusCell={onFocusCell}

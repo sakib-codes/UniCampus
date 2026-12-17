@@ -91,12 +91,17 @@ export function TeacherRoleGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // Block suspended or unapproved faculty accounts
+  // Block suspended, rejected, or unapproved faculty/admin accounts
   if (
-    currentUser?.role === "teacher" &&
-    (isSuspended || !isApproved || accountStatus === "suspended" || accountStatus === "pending")
+    (currentUser?.role === "teacher" || currentUser?.role === "admin") &&
+    (isSuspended ||
+      !isApproved ||
+      accountStatus === "suspended" ||
+      accountStatus === "rejected" ||
+      accountStatus === "pending")
   ) {
     const isSusp = isSuspended || accountStatus === "suspended";
+    const isRej = !isSusp && accountStatus === "rejected";
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-md bg-surface border border-line rounded-[20px] p-6 sm:p-8 text-center shadow-sm">
@@ -104,14 +109,30 @@ export function TeacherRoleGate({ children }: { children: React.ReactNode }) {
             <UserX className="w-7 h-7" />
           </div>
           <h2 className="text-xl font-semibold text-fg tracking-tight mb-2">
-            {isSusp ? "Faculty Account Suspended" : "Account Pending Review"}
+            {isSusp
+              ? "Faculty Account Suspended"
+              : isRej
+                ? "Faculty Application Rejected"
+                : "Account Pending Review"}
           </h2>
           <p className="text-xs text-fg-muted leading-relaxed mb-6 font-sans">
             {isSusp
               ? "Your faculty portal access has been suspended. Please contact the Department Administration."
-              : "Your faculty profile is currently awaiting approval by the Administration office."}
+              : isRej
+                ? currentUser?.rejection_reason
+                  ? `Your faculty application was rejected: ${currentUser.rejection_reason}`
+                  : "Your faculty application was rejected by the Administration office. Please update your dossier and re-apply."
+                : "Your faculty profile is currently awaiting approval by the Administration office."}
           </p>
           <div className="flex flex-col gap-2.5">
+            {isRej && (
+              <Link
+                href="/register"
+                className="w-full min-h-[44px] py-2.5 px-4 bg-brand text-on-brand hover:bg-brand-hover rounded-xl font-semibold text-xs flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
+              >
+                Re-apply / Update Application
+              </Link>
+            )}
             <Button
               variant="secondary"
               size="md"

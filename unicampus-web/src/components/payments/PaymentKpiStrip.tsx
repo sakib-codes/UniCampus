@@ -22,7 +22,7 @@ export function PaymentKpiStrip({ invoices, transactions }: PaymentKpiStripProps
         day: "numeric",
         year: "numeric",
       })
-    : "Oct 31, 2026";
+    : "No Active Due";
 
   const lastPayment = transactions[0];
 

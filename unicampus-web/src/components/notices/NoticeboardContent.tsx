@@ -4,6 +4,8 @@ import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { Search, X } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { useAdminAuth } from "@/context/AdminAuthContext";
+import { useLanguage } from "@/context/LanguageContext";
 import { adminService } from "@/lib/services/adminService";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import type { Notice } from "@/types/admin";
@@ -100,7 +102,16 @@ function mapAdminNoticeToNoticeItem(notice: Notice): NoticeItem {
     dateStr,
     timeStr,
     academicSession: "Academic Year 2026",
-    targetAudience: notice.target_role === "all" ? "All Campus" : "Undergraduate Scholars",
+    targetAudience:
+      notice.target_role === "all"
+        ? "All Campus"
+        : notice.target_role === "student"
+          ? "Students"
+          : notice.target_role === "teacher"
+            ? "Faculty & Staff"
+            : notice.target_role === "admin"
+              ? "Administration"
+              : "Targeted Audience",
     pinnedUrgent: notice.pinned,
     attachmentName,
     attachments: parsedAttachments.length > 0 ? parsedAttachments : undefined,
@@ -126,6 +137,8 @@ const NOTICE_BOOKMARKS_STORAGE_KEY = "unicampus_notice_bookmarks_v1";
 export function NoticeboardContent({
   initialNoticeId,
 }: NoticeboardContentProps) {
+  const { currentUser } = useAdminAuth();
+  const { t } = useLanguage();
   const searchParams = useSearchParams();
   const rawId = initialNoticeId || searchParams.get("id") || undefined;
   const isLive = supabaseSyncBridge.isLive();
@@ -135,14 +148,32 @@ export function NoticeboardContent({
   const loadAdminNotices = useCallback(() => {
     try {
       const all = adminService.getNotices();
-      const studentNotices = all.filter(
-        (n) => n.target_role === "student" || n.target_role === "all"
-      );
+      const userDeptId = currentUser?.department_id?.trim() || "";
+      const userDeptName = currentUser?.department_name?.trim().toLowerCase() || "";
+      const studentNotices = all.filter((n) => {
+        if (n.status === "Draft" || n.status === "Archived") return false;
+        const roleMatch =
+          !n.target_role || n.target_role === "student" || n.target_role === "all";
+        if (!roleMatch) return false;
+        if (n.department_id) {
+          return !userDeptId || n.department_id === userDeptId;
+        }
+        const nDept = (n.department_name || "").trim().toLowerCase();
+        if (
+          !nDept ||
+          nDept === "campus wide" ||
+          nDept === "all departments" ||
+          nDept === "general"
+        ) {
+          return true;
+        }
+        return !userDeptName || nDept === userDeptName;
+      });
       setAdminNotices(studentNotices);
     } catch {
       // ignore
     }
-  }, []);
+  }, [currentUser]);
 
   useEffect(() => {
     void adminService.hydrateFromSupabase();
@@ -317,7 +348,7 @@ export function NoticeboardContent({
                 : "font-medium text-fg-muted hover:text-fg hover:bg-surface-2"
             }`}
           >
-            All ({allNotices.length})
+            {t.notices.allNotices} ({allNotices.length})
           </button>
 
           <button
@@ -329,7 +360,7 @@ export function NoticeboardContent({
                 : "font-medium text-fg-muted hover:text-fg hover:bg-surface-2"
             }`}
           >
-            Academic
+            {t.notices.academic}
           </button>
 
           <button
@@ -341,7 +372,7 @@ export function NoticeboardContent({
                 : "font-medium text-fg-muted hover:text-fg hover:bg-surface-2"
             }`}
           >
-            Exam Schedule
+            {t.notices.examSchedule}
           </button>
 
           <button
@@ -353,7 +384,7 @@ export function NoticeboardContent({
                 : "font-medium text-fg-muted hover:text-fg hover:bg-surface-2"
             }`}
           >
-            Events
+            {t.notices.events}
           </button>
 
           <button
@@ -365,7 +396,7 @@ export function NoticeboardContent({
                 : "font-medium text-fg-muted hover:text-fg hover:bg-surface-2"
             }`}
           >
-            Administration
+            {t.notices.administration}
           </button>
 
           <button
@@ -378,7 +409,7 @@ export function NoticeboardContent({
             }`}
           >
             <span className="w-1.5 h-1.5 rounded-full bg-danger shrink-0" />
-            <span>Urgent</span>
+            <span>{t.notices.urgent}</span>
           </button>
 
           <button
@@ -390,7 +421,7 @@ export function NoticeboardContent({
                 : "font-medium text-fg-muted hover:text-fg hover:bg-surface-2"
             }`}
           >
-            Saved ({bookmarkedIds.length})
+            {t.notices.saved} ({bookmarkedIds.length})
           </button>
         </div>
 

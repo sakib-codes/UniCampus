@@ -14,8 +14,6 @@ import {
   buildAttendanceSessionKey,
   buildLiveRosterFromProfiles,
   createCourseSession,
-  createDefaultSession,
-  DEFAULT_INITIAL_ROSTER,
   getTodayAttendanceDateKey,
   hasStoredSession,
   normalizeAttendanceSection,
@@ -24,8 +22,7 @@ import {
   ActiveAttendanceSession,
 } from "@/lib/attendanceService";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
-import { CANONICAL_COURSES } from "@/lib/canonicalCampus";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { advisingService } from "@/lib/services/advisingService";
 import { bdEducationService } from "@/lib/services/bdEducationService";
 import {
@@ -43,6 +40,26 @@ import {
   AttendanceStickyFooter,
 } from "@/components/teacher/attendance";
 
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function parseTimeToMinutes(raw?: string | null): number | null {
+  if (!raw) return null;
+  const s = raw.trim().toUpperCase();
+  const m12 = s.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+  if (m12) {
+    let h = parseInt(m12[1], 10);
+    const min = parseInt(m12[2], 10);
+    if (m12[3] === "PM" && h !== 12) h += 12;
+    if (m12[3] === "AM" && h === 12) h = 0;
+    return h * 60 + min;
+  }
+  const m24 = s.match(/^(\d{1,2}):(\d{2})$/);
+  if (m24) {
+    return parseInt(m24[1], 10) * 60 + parseInt(m24[2], 10);
+  }
+  return null;
+}
+
 export default function TeacherAttendancePage() {
   const { currentUser, isDemoMode } = useAdminAuth();
   const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
@@ -56,19 +73,13 @@ export default function TeacherAttendancePage() {
       currentUser,
       isDemoMode,
       adminService.getDepartments(),
-      adminService.getSubjects()
+      adminService.getSubjects(),
+      adminService.getPrograms()
     );
   }, [currentUser, isDemoMode, dataRevision]);
 
   const courseOptions = useMemo(() => {
     void dataRevision;
-    if (isDemoMode) {
-      return [
-        { code: "CSE-3101", title: CANONICAL_COURSES["CSE-3101"].title },
-        { code: "CSE-4109", title: CANONICAL_COURSES["CSE-4109"].title },
-        { code: "CSE-3102", title: CANONICAL_COURSES["CSE-3102"].title },
-      ];
-    }
     const subjects = adminService.getSubjects(faculty.departmentId || undefined);
     const mine = subjects.filter(
       (s) =>
@@ -76,10 +87,8 @@ export default function TeacherAttendancePage() {
         faculty.courses.includes(s.code)
     );
     const pool = mine.length > 0 ? mine : subjects;
-    return pool.length > 0
-      ? pool.map((s) => ({ code: s.code, title: s.title }))
-      : [{ code: "CSE-3101", title: "Design & Analysis of Algorithms" }];
-  }, [dataRevision, faculty.courses, faculty.departmentId, faculty.id, isDemoMode]);
+    return pool.map((s) => ({ code: s.code, title: s.title }));
+  }, [dataRevision, faculty.courses, faculty.departmentId, faculty.id]);
 
   const sectionOptions = useMemo(() => {
     void dataRevision;
@@ -90,15 +99,12 @@ export default function TeacherAttendancePage() {
     const unique = Array.from(new Set([...baseSections, ...dynamicSections]));
     return unique.map((sec) => ({
       value: sec,
-      label:
-        isDemoMode && sec === "Section A"
-          ? "Section A (3rd Year • 6th Semester)"
-          : sec,
+      label: sec,
     }));
-  }, [dataRevision, faculty.departmentId, isDemoMode]);
+  }, [dataRevision, faculty.departmentId]);
 
   const [selectedCourseCode, setSelectedCourseCode] = useState<string>(
-    () => courseOptions[0]?.code || "CSE-3101"
+    () => courseOptions[0]?.code || ""
   );
   const [selectedSectionName, setSelectedSectionName] = useState<string>("Section A");
   const [urlQueryApplied, setUrlQueryApplied] = useState(false);
@@ -108,8 +114,8 @@ export default function TeacherAttendancePage() {
       (c) => c.code.toUpperCase() === selectedCourseCode.toUpperCase()
     ) || courseOptions[0];
 
-  const selectedCourse = activeCourseObj?.code || "CSE-3101";
-  const courseName = activeCourseObj?.title || "Design & Analysis of Algorithms";
+  const selectedCourse = activeCourseObj?.code || "";
+  const courseName = activeCourseObj?.title || "";
 
   const activeSessionKey = useMemo(
     () => buildAttendanceSessionKey(selectedCourse, selectedSectionName),
@@ -134,12 +140,11 @@ export default function TeacherAttendancePage() {
       );
     if (secMatch?.room_number) return secMatch.room_number;
 
-    return isDemoMode ? "Room 402" : "Classroom";
+    return "Classroom";
   }, [
     dataRevision,
     faculty.departmentId,
     faculty.departmentName,
-    isDemoMode,
     selectedCourse,
     selectedSectionName,
   ]);
@@ -159,10 +164,63 @@ export default function TeacherAttendancePage() {
   const [filterTab, setFilterTab] = useState<"all" | "checked_in" | "absent">("all");
   const [currentPage, setCurrentPage] = useState(1);
 
-  // Timer & QR Rotation
+  // Timer & Routine-Aware QR Rotation
   const [countdown, setCountdown] = useState(15);
-  const [isRotating, setIsRotating] = useState(true);
+  const [nowTick, setNowTick] = useState(0);
+  const [manualRotationOverride, setManualRotationOverride] = useState<
+    "start" | "pause" | null
+  >(null);
   const [copiedPin, setCopiedPin] = useState(false);
+
+  // Check clock every 15s so QR auto-starts when class routine begins and auto-stops when it ends
+  useEffect(() => {
+    const t = setInterval(() => setNowTick((v) => v + 1), 15000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Reset manual override whenever teacher switches course/section
+  useEffect(() => {
+    queueMicrotask(() => setManualRotationOverride(null));
+  }, [activeSessionKey]);
+
+  const { activeRoutineSlot, nextRoutineSlot } = useMemo(() => {
+    void dataRevision;
+    void nowTick;
+    const routines = adminService.getRoutines().filter((r) => {
+      if (r.subject_code.toUpperCase() !== selectedCourse.toUpperCase()) return false;
+      if (
+        r.section &&
+        normalizeAttendanceSection(r.section) !== selectedSectionName
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const now = new Date();
+    const todayDow = now.getDay();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+    const active =
+      routines.find((r) => {
+        if (r.day_of_week !== todayDow) return false;
+        const start = parseTimeToMinutes(r.start_time);
+        const end = parseTimeToMinutes(r.end_time);
+        if (start === null || end === null) return false;
+        return nowMinutes >= start && nowMinutes <= end;
+      }) || null;
+
+    const next = routines[0] || null;
+    return { activeRoutineSlot: active, nextRoutineSlot: next };
+  }, [dataRevision, nowTick, selectedCourse, selectedSectionName]);
+
+  const isRotating = isDemoMode
+    ? manualRotationOverride !== "pause"
+    : manualRotationOverride === "start"
+    ? true
+    : manualRotationOverride === "pause"
+    ? false
+    : Boolean(activeRoutineSlot);
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [recentCheckIn, setRecentCheckIn] = useState<StudentRosterRecord | null>(null);
 
@@ -181,22 +239,16 @@ export default function TeacherAttendancePage() {
   }, [session]);
 
   const sessionDate = useMemo(() => {
-    if (isDemoMode && selectedCourse === "CSE-3101" && selectedSectionName === "Section A") {
-      return "Today, Oct 22, 2026 (10:00 AM)";
-    }
     return `Today, ${new Date().toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",
       year: "numeric",
     })}`;
-  }, [isDemoMode, selectedCourse, selectedSectionName]);
+  }, []);
 
   const sessionTopic = useMemo(() => {
-    if (isDemoMode && selectedCourse === "CSE-3101" && selectedSectionName === "Section A") {
-      return "Lecture 09: Shortest Paths & Dijkstra's Algorithm";
-    }
-    return `${selectedCourse}: ${courseName}`;
-  }, [courseName, isDemoMode, selectedCourse, selectedSectionName]);
+    return selectedCourse ? `${selectedCourse}: ${courseName}` : courseName;
+  }, [courseName, selectedCourse]);
 
   // Read ?course= and ?section= from window.location.search on mount (Next.js 16 static build safe)
   useEffect(() => {
@@ -216,8 +268,11 @@ export default function TeacherAttendancePage() {
     });
   }, []);
 
+  const hasHydratedAdminRef = useRef(false);
+
   // Hydrate admin subjects/profiles/sections & advising on mount
   useEffect(() => {
+    hasHydratedAdminRef.current = true;
     void Promise.all([
       adminService.hydrateFromSupabase(),
       advisingService.hydrateFromSupabase(),
@@ -225,6 +280,13 @@ export default function TeacherAttendancePage() {
     ]).then(() => {
       setDataRevision((v) => v + 1);
     });
+    const bump = () => setDataRevision((v) => v + 1);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    return () => {
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+    };
   }, []);
 
   // Track theme changes for dynamic QR color contrast
@@ -282,35 +344,12 @@ export default function TeacherAttendancePage() {
         nextSession: ActiveAttendanceSession;
         nextRoster: StudentRosterRecord[];
       } => {
-        if (
-          isDemoMode &&
-          selectedCourse === "CSE-3101" &&
-          selectedSectionName === "Section A"
-        ) {
-          const def = createDefaultSession();
-          return {
-            nextSession: {
-              ...def,
-              dbSessionId: activeSessionKey,
-              room: resolvedRoom,
-            },
-            nextRoster: DEFAULT_INITIAL_ROSTER,
-          };
-        }
 
-        const liveRoster = isDemoMode
-          ? DEFAULT_INITIAL_ROSTER.map((s) => ({
-              ...s,
-              rankBadge: selectedSectionName,
-              status: "unscanned" as const,
-              checkInTime: "--:--:--",
-              checkInMethod: "--" as const,
-            }))
-          : buildLiveRosterFromProfiles(
-              faculty.departmentId,
-              selectedCourse,
-              selectedSectionName
-            );
+        const liveRoster = buildLiveRosterFromProfiles(
+          faculty.departmentId,
+          selectedCourse,
+          selectedSectionName
+        );
 
         const freshSession = createCourseSession({
           courseCode: selectedCourse,
@@ -322,14 +361,17 @@ export default function TeacherAttendancePage() {
           departmentId: faculty.departmentId || null,
           topic: sessionTopic,
           dateStr: sessionDate,
-          totalEnrolled: isDemoMode ? 45 : liveRoster.length,
+          totalEnrolled: liveRoster.length,
         });
 
         return { nextSession: freshSession, nextRoster: liveRoster };
       };
 
       if (!isDemoMode && supabaseSyncBridge.isLive()) {
-        await adminService.hydrateFromSupabase();
+        if (!hasHydratedAdminRef.current) {
+          hasHydratedAdminRef.current = true;
+          await adminService.hydrateFromSupabase();
+        }
         const remote = await hydrateAttendanceFromSupabase(activeSessionKey);
         if (cancelled) return;
 
@@ -564,8 +606,8 @@ export default function TeacherAttendancePage() {
       setLockdownToastOpen(true);
       return;
     }
-    setIsRotating((prev) => !prev);
-  }, [isMaintenanceLocked]);
+    setManualRotationOverride(isRotating ? "pause" : "start");
+  }, [isMaintenanceLocked, isRotating]);
 
   // Update student status manually
   const handleSetStatus = useCallback(
@@ -630,7 +672,7 @@ export default function TeacherAttendancePage() {
       return;
     }
     const updated = roster.map((s) => {
-      if (s.status !== "present" && s.status !== "late") {
+      if (s.status === "unscanned") {
         return {
           ...s,
           status: "absent" as const,
@@ -690,14 +732,12 @@ export default function TeacherAttendancePage() {
     link.setAttribute("href", encodedUri);
     link.setAttribute(
       "download",
-      isDemoMode
-        ? `${selectedCourse}_Attendance_Oct_22_2026.csv`
-        : `${selectedCourse}_${getTodayAttendanceDateKey()}.csv`
+      `${selectedCourse || "Attendance"}_${getTodayAttendanceDateKey()}.csv`
     );
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  }, [isDemoMode, roster, selectedCourse, selectedSectionName, sessionDate]);
+  }, [roster, selectedCourse, selectedSectionName, sessionDate]);
 
   // Finalize attendance session: mark remaining unscanned as absent, persist to attendance_records, & trigger Guardian Absent Alerts
   const handleSaveFinalize = useCallback(async () => {
@@ -802,18 +842,14 @@ export default function TeacherAttendancePage() {
     });
   }, [roster, filterTab, searchQuery]);
 
-  // Stats (preserve canonical 45 enrolled / +35 present / +1 late in Demo Mode; use exact live roster counts in Live Mode)
-  const totalEnrolled = isDemoMode ? session.totalEnrolled || 45 : roster.length;
+  const totalEnrolled = roster.length;
   const presentCount = useMemo(
-    () =>
-      roster.filter((s) => s.status === "present").length +
-      (isDemoMode ? 35 : 0),
-    [isDemoMode, roster]
+    () => roster.filter((s) => s.status === "present").length,
+    [roster]
   );
   const lateCount = useMemo(
-    () =>
-      roster.filter((s) => s.status === "late").length + (isDemoMode ? 1 : 0),
-    [isDemoMode, roster]
+    () => roster.filter((s) => s.status === "late").length,
+    [roster]
   );
   const checkedInCount = useMemo(
     () => presentCount + lateCount,
@@ -823,8 +859,12 @@ export default function TeacherAttendancePage() {
     () => roster.filter((s) => s.status === "absent").length,
     [roster]
   );
-  const remainingCount = Math.max(0, totalEnrolled - checkedInCount);
-  const absentCount = saveSuccess ? remainingCount : explicitlyAbsentCount;
+  const unscannedCount = useMemo(
+    () => roster.filter((s) => s.status === "unscanned").length,
+    [roster]
+  );
+  const remainingCount = unscannedCount;
+  const absentCount = explicitlyAbsentCount;
 
   // Pagination
   const pageSize = 4;
@@ -858,7 +898,16 @@ export default function TeacherAttendancePage() {
       {/* 2. MAIN SPLIT WORKSPACE (QR HUB / LIVE ROSTER TABLE) - BALANCED HEIGHTS */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch">
         {/* LEFT SECTION: LIVE QR CHECK-IN HUB */}
-        <div className="lg:col-span-5 flex flex-col">
+        <div className="lg:col-span-5 flex flex-col gap-3">
+          {!isDemoMode && !activeRoutineSlot && (
+            <div className="rounded-xl bg-surface-2 border border-line px-3.5 py-2.5 text-xs text-fg-muted">
+              {isRotating
+                ? "Manual QR session active outside scheduled class hours."
+                : nextRoutineSlot
+                ? `QR paused — no active class right now (Scheduled ${WEEKDAY_SHORT[nextRoutineSlot.day_of_week] || ""} ${nextRoutineSlot.start_time} – ${nextRoutineSlot.end_time}).`
+                : "QR paused — no scheduled class routine is active right now. Auto-starts at class time."}
+            </div>
+          )}
           <AttendanceQrHub
             session={session}
             countdown={countdown}

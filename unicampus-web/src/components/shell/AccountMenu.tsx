@@ -9,13 +9,13 @@ import {
   Keyboard,
   Lock,
   LogOut,
+  MessageSquare,
   Settings,
   TrendingUp,
   User as UserIcon,
   Users,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import {
   adminService,
   PROGRAMS_UPDATED_EVENT,
@@ -76,25 +76,20 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
     };
   }, []);
 
-  const defaultName = !isDemoMode
-    ? role === "admin"
+  const defaultName =
+    role === "admin"
       ? "Administrator"
       : role === "teacher"
       ? "Faculty Member"
-      : "Student"
-    : role === "admin"
-    ? "Syed Tariqul Islam"
-    : role === "teacher"
-    ? CANONICAL_FACULTY.name
-    : CANONICAL_STUDENT.name;
+      : "Student";
 
-  const defaultEmail = !isDemoMode
-    ? ""
-    : role === "admin"
-    ? "admin@unicampus.edu"
-    : role === "teacher"
-    ? CANONICAL_FACULTY.email
-    : CANONICAL_STUDENT.email;
+  const defaultEmail = isDemoMode
+    ? role === "admin"
+      ? "admin@institution.edu"
+      : role === "teacher"
+      ? "faculty@institution.edu"
+      : "student@institution.edu"
+    : "";
 
   const rawDisplayName = currentUser?.full_name || defaultName;
   const displayName =
@@ -111,25 +106,37 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
         ? "Admin"
         : "Department Admin"
       : role === "teacher"
-      ? `${currentUser?.department_name || (isDemoMode ? "CSE" : "Academic")} Faculty`
-      : `${currentUser?.semester_name || (isDemoMode ? "6th Sem" : "Enrolled")} • ${
-          currentUser?.department_name || (isDemoMode ? "CSE" : "Department")
+      ? `${currentUser?.department_name || "Academic"} Faculty`
+      : `${currentUser?.semester_name || "Enrolled"} • ${
+          currentUser?.department_name || "Department"
         }`;
 
   const links =
     role === "admin"
       ? [
           {
-            href: "/admin/settings",
-            label: "Global Settings",
-            icon: Settings,
-            locked: isDeptAdmin,
+            href: "/messages",
+            label: "Messages",
+            icon: MessageSquare,
+            locked: false,
+          },
+          {
+            href: "/settings",
+            label: "Account Settings",
+            icon: UserIcon,
+            locked: false,
           },
           {
             href: "/admin/analytics",
             label: "Analytics",
             icon: BarChart3,
             locked: false,
+          },
+          {
+            href: "/admin/settings",
+            label: "Global Settings",
+            icon: Settings,
+            locked: isDeptAdmin,
           },
         ]
       : role === "teacher"
@@ -218,7 +225,9 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
                 <p className="text-sm font-semibold text-fg truncate">
                   {displayName}
                 </p>
-                <p className="text-xs text-fg-muted truncate">{displayEmail}</p>
+                {displayEmail ? (
+                  <p className="text-xs text-fg-muted truncate">{displayEmail}</p>
+                ) : null}
                 <span className="inline-block max-w-full truncate mt-1 px-2 py-0.5 rounded-full bg-brand-soft text-brand text-[12px] font-medium">
                   {roleBadge}
                 </span>

@@ -739,9 +739,9 @@ export function resolveEffectiveAdvisingState(
         advisingEnabled: false,
         lockedCourseCodes: termSubjects.map((s) => s.code),
         advisableCourseCodes: [],
-        minCredits,
-        maxCredits,
-        honorMaxCredits,
+        minCredits: 0,
+        maxCredits: 0,
+        honorMaxCredits: 0,
       };
     }
     return {
@@ -773,8 +773,8 @@ export function resolveEffectiveAdvisingState(
     advisingEnabled: false,
     lockedCourseCodes: termSubjects.map((s) => s.code),
     advisableCourseCodes: [],
-    minCredits,
-    maxCredits,
-    honorMaxCredits,
+    minCredits: 0,
+    maxCredits: 0,
+    honorMaxCredits: 0,
   };
 }

@@ -216,11 +216,19 @@ export const PORTAL_NAV: Record<PortalRole, PortalNavConfig> = {
       { id: "departments", label: "Departments", href: "/admin/departments", icon: Building2 },
       { id: "routine", label: "Routine", href: "/admin/routine", icon: Calendar },
       { id: "results", label: "Results", href: "/admin/results", icon: Award },
-      { id: "promotion", label: "Promotion", href: "/admin/promotion", icon: GraduationCap, superAdminOnly: true },
+      { id: "promotion", label: "Promotion", href: "/admin/promotion", icon: GraduationCap },
       { id: "certificates", label: "Certificates", href: "/admin/certificates", icon: FileBadge2 },
       { id: "notices", label: "Notices", href: "/admin/notices", icon: Megaphone },
       { id: "finance", label: "Finance", href: "/admin/finance", icon: CreditCard },
       { id: "analytics", label: "Analytics", href: "/admin/analytics", icon: BarChart3 },
+      {
+        id: "messages",
+        label: "Messages",
+        href: "/messages",
+        icon: MessageSquare,
+        badgeKey: "messages",
+        badgeTone: "brand",
+      },
       {
         id: "settings",
         label: "Settings",
@@ -251,11 +259,16 @@ export const PORTAL_NAV: Record<PortalRole, PortalNavConfig> = {
         superAdminOnly: true,
       },
       { id: "departments", label: "Departments", href: "/admin/departments", icon: Building2 },
+      { id: "results", label: "Results", href: "/admin/results", icon: Award },
+      { id: "promotion", label: "Promotion", href: "/admin/promotion", icon: GraduationCap },
+      { id: "certificates", label: "Certificates", href: "/admin/certificates", icon: FileBadge2 },
       { id: "finance", label: "Finance", href: "/admin/finance", icon: CreditCard },
       { id: "analytics", label: "Analytics", href: "/admin/analytics", icon: BarChart3 },
+      { id: "messages", label: "Messages", href: "/messages", icon: MessageSquare },
+      { id: "account-settings", label: "Account Settings", href: "/settings", icon: User },
       {
         id: "settings",
-        label: "Settings",
+        label: "Global Settings",
         href: "/admin/settings",
         icon: Settings,
         superAdminOnly: true,
@@ -273,21 +286,35 @@ export function isNavItemActive(pathname: string, href: string, exact = false): 
   return pathname.startsWith(`${href}/`);
 }
 
+export interface LiveNavBadgeCounts {
+  pendingApprovals?: number;
+  unreadMessages?: number;
+  unreadNotices?: number;
+  hasLiveAttendance?: boolean;
+}
+
 export function resolveNavBadge(
   badgeKey: NavBadgeKey | undefined,
-  role: PortalRole,
-  pendingCount: number
+  _role: PortalRole,
+  pendingCount: number,
+  liveCounts?: LiveNavBadgeCounts
 ): string | null {
   if (!badgeKey) return null;
   switch (badgeKey) {
     case "notices":
-      return "3";
+      return liveCounts?.unreadNotices && liveCounts.unreadNotices > 0
+        ? String(liveCounts.unreadNotices)
+        : null;
     case "messages":
-      return role === "teacher" ? "4" : "2";
+      return liveCounts?.unreadMessages && liveCounts.unreadMessages > 0
+        ? String(liveCounts.unreadMessages)
+        : null;
     case "liveAttendance":
-      return "Live";
-    case "pendingApprovals":
-      return pendingCount > 0 ? String(pendingCount) : null;
+      return liveCounts?.hasLiveAttendance ? "Live" : null;
+    case "pendingApprovals": {
+      const count = liveCounts?.pendingApprovals ?? pendingCount;
+      return count > 0 ? String(count) : null;
+    }
     default:
       return null;
   }
@@ -334,6 +361,21 @@ export function getPortalTitle(
     }
     if (pathname.startsWith("/admin/settings")) {
       return { section: "Admin", title: "Settings", homeHref };
+    }
+    if (pathname === "/messages") {
+      return { section: "Admin", title: "Messages", homeHref };
+    }
+    if (pathname === "/settings") {
+      return { section: "Admin", title: "Account Settings", homeHref };
+    }
+    if (pathname === "/teachers") {
+      return { section: "Admin", title: "Faculty Directory", homeHref };
+    }
+    if (pathname.startsWith("/teachers/")) {
+      return { section: "Admin", title: "Faculty Profile", homeHref };
+    }
+    if (pathname === "/students" || pathname.startsWith("/students/")) {
+      return { section: "Admin", title: "Student Directory", homeHref };
     }
     const seg = pathname.split("/").filter(Boolean)[1] || "Overview";
     return {
@@ -386,6 +428,9 @@ export function getPortalTitle(
     }
     if (pathname.startsWith("/teachers/")) {
       return { section: "Faculty", title: "Faculty Profile", homeHref };
+    }
+    if (pathname === "/students" || pathname.startsWith("/students/")) {
+      return { section: "Faculty", title: "Student Directory", homeHref };
     }
     const segments = pathname.split("/").filter(Boolean);
     const seg = segments.length > 1 ? segments[1] : segments[0] || "Home";

@@ -82,6 +82,9 @@ export default function AdminCertificatesPage() {
       .filter(
         (p) =>
           p.role === "student" &&
+          p.is_approved &&
+          p.account_status !== "rejected" &&
+          p.account_status !== "suspended" &&
           (!scopedDeptId || p.department_id === scopedDeptId)
       );
   }, [isDeptAdmin, scopedDeptId, tick]);
@@ -117,7 +120,7 @@ export default function AdminCertificatesPage() {
     if (!activeStudent) return;
     const issued = bdEducationService.issueCertificate({
       studentProfileId: activeStudent.id,
-      studentId: activeStudent.student_id || "STU-0001",
+      studentId: activeStudent.student_id || "Pending ID",
       studentName: activeStudent.full_name,
       type: certType,
       remarks: remarks.trim(),
@@ -357,6 +360,7 @@ export default function AdminCertificatesPage() {
                       </td>
                       <td className="py-3 px-4">
                         <input
+                          key={`${st.id}-roll-${st.board_roll ?? ""}`}
                           type="text"
                           defaultValue={st.board_roll || ""}
                           placeholder="Enter Roll"
@@ -371,6 +375,7 @@ export default function AdminCertificatesPage() {
                       </td>
                       <td className="py-3 px-4">
                         <input
+                          key={`${st.id}-reg-${st.board_registration_no ?? ""}`}
                           type="text"
                           defaultValue={st.board_registration_no || ""}
                           placeholder="Enter Reg No."

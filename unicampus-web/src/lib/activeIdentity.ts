@@ -1,4 +1,3 @@
-import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import {
   BUILT_IN_ACADEMIC_PROGRAMS,
   resolveEffectiveAdvisingState,
@@ -113,8 +112,8 @@ function matchProgram(
 }
 
 /**
- * Resolves the active Student identity strictly from the live signed-in Profile
- * when Supabase is connected, reserving CANONICAL_STUDENT exclusively for Demo Mode.
+ * Resolves the active Student identity from the active Profile, using neutral
+ * non-PII defaults whenever profile or department metadata is absent.
  */
 export function resolveStudentIdentity(
   currentUser: Profile | null,
@@ -128,7 +127,7 @@ export function resolveStudentIdentity(
 
   const deptSubjects = dept
     ? subjects.filter((s) => s.department_id === dept.id)
-    : subjects.filter((s) => s.department_id === (currentUser?.department_id || CANONICAL_STUDENT.departmentId));
+    : subjects.filter((s) => s.department_id === (currentUser?.department_id || ""));
 
   const termSubjects = currentUser?.semester_id
     ? deptSubjects.filter((s) => s.semester_id === currentUser.semester_id)
@@ -142,20 +141,27 @@ export function resolveStudentIdentity(
   const gradingScale = resolveEffectiveGradingScale(program);
   const billingModel = resolveEffectiveBillingModel(program, dept ?? null);
 
+  const deptName = currentUser?.department_name || dept?.name || "Academic Department";
+  const deptCode =
+    dept?.code ||
+    (currentUser?.student_id?.split("-")[1] || "").toUpperCase() ||
+    "GEN";
+
   if (isDemoMode) {
     return {
-      id: currentUser?.id || CANONICAL_STUDENT.id,
-      name: currentUser?.full_name || CANONICAL_STUDENT.name,
-      studentId: currentUser?.student_id || CANONICAL_STUDENT.studentId,
-      email: currentUser?.email || CANONICAL_STUDENT.email,
-      phone: currentUser?.phone || CANONICAL_STUDENT.phone,
-      emergencyPhone: currentUser?.emergency_phone || CANONICAL_STUDENT.emergencyPhone,
-      departmentId: currentUser?.department_id || CANONICAL_STUDENT.departmentId,
-      departmentCode: dept?.code || CANONICAL_STUDENT.departmentCode,
-      departmentName: currentUser?.department_name || CANONICAL_STUDENT.departmentName,
-      semester: currentUser?.semester_name || CANONICAL_STUDENT.semester,
-      batch: currentUser?.academic_year || CANONICAL_STUDENT.batch,
-      programName: currentUser?.program_name || program.name || "B.Sc. in Computer Science & Engineering",
+      id: currentUser?.id || "",
+      name: currentUser?.full_name || "Demo Student",
+      studentId: currentUser?.student_id || "Demo ID",
+      email: currentUser?.email || "",
+      phone: currentUser?.phone || "Not provided",
+      emergencyPhone:
+        currentUser?.emergency_phone || currentUser?.father_phone || "Not provided",
+      departmentId: currentUser?.department_id || dept?.id || "",
+      departmentCode: deptCode,
+      departmentName: deptName,
+      semester: currentUser?.semester_name || program.term_labels[0] || "1st Semester",
+      batch: currentUser?.academic_year || `${new Date().getFullYear()} Cohort`,
+      programName: currentUser?.program_name || program.name || "",
       programId: program.id,
       programSlug: program.slug,
       programTier: program.tier_category,
@@ -165,20 +171,14 @@ export function resolveStudentIdentity(
       sectionName: currentUser?.section_name || "Section A",
       shiftName: currentUser?.shift_name || "Morning",
       effectiveAdvisingState,
-      advisorName: CANONICAL_FACULTY.name,
-      advisorOffice: CANONICAL_FACULTY.office,
-      advisorHours: CANONICAL_FACULTY.officeHours,
-      cgpa: CANONICAL_STUDENT.cgpa,
-      rank: CANONICAL_STUDENT.rank,
+      advisorName: dept?.head_teacher_name || "Department Advisor",
+      advisorOffice: "Department Office",
+      advisorHours: "Sun–Thu · By appointment",
+      cgpa: null,
+      rank: null,
       isDemo: true,
     };
   }
-
-  const deptName = currentUser?.department_name || dept?.name || "Academic Department";
-  const deptCode =
-    dept?.code ||
-    (currentUser?.student_id?.split("-")[1] || "").toUpperCase() ||
-    "GEN";
 
   return {
     id: currentUser?.id || "",
@@ -192,7 +192,7 @@ export function resolveStudentIdentity(
     departmentCode: deptCode,
     departmentName: deptName,
     semester: currentUser?.semester_name || program.term_labels[0] || "1st Semester",
-    batch: currentUser?.academic_year || "2026 Cohort",
+    batch: currentUser?.academic_year || `${new Date().getFullYear()} Cohort`,
     programName: currentUser?.program_name || program.name || "",
     programId: program.id,
     programSlug: program.slug,
@@ -213,8 +213,8 @@ export function resolveStudentIdentity(
 }
 
 /**
- * Resolves the active Faculty identity strictly from the live signed-in Profile
- * when Supabase is connected, reserving CANONICAL_FACULTY exclusively for Demo Mode.
+ * Resolves the active Faculty identity from the active Profile, using neutral
+ * non-PII defaults whenever profile or department metadata is absent.
  */
 export function resolveFacultyIdentity(
   currentUser: Profile | null,
@@ -228,7 +228,7 @@ export function resolveFacultyIdentity(
 
   const deptSubjects = dept
     ? subjects.filter((s) => s.department_id === dept.id)
-    : subjects.filter((s) => s.department_id === (currentUser?.department_id || "dept-cse"));
+    : subjects.filter((s) => s.department_id === (currentUser?.department_id || ""));
 
   const effectiveAdvisingState = resolveEffectiveAdvisingState(
     program,
@@ -236,33 +236,6 @@ export function resolveFacultyIdentity(
     deptSubjects
   );
   const gradingScale = resolveEffectiveGradingScale(program);
-
-  if (isDemoMode) {
-    return {
-      id: currentUser?.id || CANONICAL_FACULTY.id,
-      name: currentUser?.full_name || CANONICAL_FACULTY.name,
-      facultyCode: currentUser?.teacher_code || CANONICAL_FACULTY.facultyCode,
-      email: currentUser?.email || CANONICAL_FACULTY.email,
-      phone: currentUser?.phone || CANONICAL_FACULTY.phone,
-      designation:
-        currentUser?.teacher_qualifications?.designation || CANONICAL_FACULTY.designation,
-      departmentId: currentUser?.department_id || "dept-cse",
-      departmentCode: dept?.code || CANONICAL_FACULTY.departmentCode,
-      departmentName: currentUser?.department_name || CANONICAL_FACULTY.departmentName,
-      programId: program.id,
-      programSlug: program.slug,
-      programTier: program.tier_category,
-      gradingScale,
-      effectiveAdvisingState,
-      office: CANONICAL_FACULTY.office,
-      officeHours: CANONICAL_FACULTY.officeHours,
-      courses:
-        currentUser?.assigned_courses && currentUser.assigned_courses.length > 0
-          ? currentUser.assigned_courses
-          : [...CANONICAL_FACULTY.courses],
-      isDemo: true,
-    };
-  }
 
   const deptName = currentUser?.department_name || dept?.name || "Academic Department";
   const deptCode =
@@ -283,6 +256,30 @@ export function resolveFacultyIdentity(
     assignedSubjectCodes.length > 0
       ? assignedSubjectCodes
       : currentUser?.assigned_courses || [];
+
+  if (isDemoMode) {
+    return {
+      id: currentUser?.id || "",
+      name: currentUser?.full_name || "Demo Faculty",
+      facultyCode: currentUser?.teacher_code || "Demo ID",
+      email: currentUser?.email || "",
+      phone: currentUser?.phone || "Not provided",
+      designation:
+        currentUser?.teacher_qualifications?.designation || "Faculty Member",
+      departmentId: currentUser?.department_id || dept?.id || "",
+      departmentCode: deptCode,
+      departmentName: deptName,
+      programId: program.id,
+      programSlug: program.slug,
+      programTier: program.tier_category,
+      gradingScale,
+      effectiveAdvisingState,
+      office: "Faculty Office",
+      officeHours: "Sun–Thu · By appointment",
+      courses,
+      isDemo: true,
+    };
+  }
 
   return {
     id: currentUser?.id || "",

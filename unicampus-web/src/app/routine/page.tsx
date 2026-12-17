@@ -6,9 +6,10 @@ import { useAdminAuth } from "@/context/AdminAuthContext";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
+  getActiveWorkingDayFullNames,
   readAdminSettings,
 } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { advisingService } from "@/lib/services/advisingService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { matchesSectionName, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
@@ -18,6 +19,7 @@ import { Toast, type ToastTone } from "@/components/ui/Toast";
 import type { ClassRoutine, SectionSwapRequest } from "@/types/admin";
 import {
   DAYS_LIST,
+  resolveClassroomLink,
   WEEKLY_ROUTINE_DATA,
   type ScheduleSlot,
 } from "@/components/routine/routineData";
@@ -30,6 +32,17 @@ import {
   SwapRequestModal,
   type SwapCourseOption,
 } from "@/components/routine/RoutineModals";
+
+function parseTimeMinutes(raw: string): number {
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if (!m) return Number.MAX_SAFE_INTEGER;
+  let h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  const mer = m[3]?.toUpperCase();
+  if (mer === "PM" && h < 12) h += 12;
+  if (mer === "AM" && h === 12) h = 0;
+  return h * 60 + min;
+}
 
 const DAYS_OF_WEEK = [
   "Sunday",
@@ -86,6 +99,7 @@ function mapAdminSlotToScheduleSlot(r: ClassRoutine, idx: number): ScheduleSlot 
     r.room.toLowerCase().includes("lab") ||
     r.subject_code.toLowerCase().includes("lab");
   const materialsHref = `/materials?course=${encodeURIComponent(r.subject_code)}`;
+  const classroomLink = resolveClassroomLink(r.subject_code, r.meeting_url);
   return {
     id: r.id || `admin-slot-${idx}`,
     startTime: r.start_time,
@@ -101,9 +115,9 @@ function mapAdminSlotToScheduleSlot(r: ClassRoutine, idx: number): ScheduleSlot 
     meetingUrl: r.meeting_url ?? null,
     secondaryAction: { label: "Course Materials", icon: FolderOpen, href: materialsHref },
     primaryAction: {
-      label: "Classroom Link",
+      label: classroomLink.isExternal ? "Join Class" : "View Materials",
       icon: ExternalLink,
-      href: r.meeting_url || materialsHref,
+      href: classroomLink.href,
     },
   };
 }
@@ -119,12 +133,34 @@ export default function RoutinePage() {
     void syncTick;
     return adminService.getDepartments();
   }, [syncTick]);
+  const programs = useMemo(() => {
+    void syncTick;
+    return adminService.getPrograms();
+  }, [syncTick]);
+  const subjects = useMemo(() => {
+    void syncTick;
+    return adminService.getSubjects();
+  }, [syncTick]);
   const student = useMemo(
-    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
-    [currentUser, isDemoMode, departments]
+    () =>
+      resolveStudentIdentity(
+        currentUser,
+        isDemoMode,
+        departments,
+        programs,
+        subjects
+      ),
+    [currentUser, departments, isDemoMode, programs, subjects]
   );
 
-  const [selectedDay, setSelectedDay] = useState<string>("Monday");
+  const [activeWorkingDays, setActiveWorkingDays] = useState<string[]>(() =>
+    getActiveWorkingDayFullNames()
+  );
+  const [selectedDay, setSelectedDay] = useState<string>(() => {
+    const working = getActiveWorkingDayFullNames();
+    const todayName = DAYS_OF_WEEK[new Date().getDay()];
+    return working.includes(todayName) ? todayName : working[0] || "Sunday";
+  });
   const [viewMode, setViewMode] = useState<"daily" | "weekly">("daily");
   const [filterType, setFilterType] = useState<"all" | "theory" | "lab">("all");
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
@@ -173,11 +209,17 @@ export default function RoutinePage() {
       setMaintenanceLocked(
         readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
       );
+      const nextWorking = getActiveWorkingDayFullNames();
+      setActiveWorkingDays(nextWorking);
+      setSelectedDay((prev) =>
+        nextWorking.includes(prev) ? prev : nextWorking[0] || "Sunday"
+      );
     };
     syncMaintenance();
     window.addEventListener("unicampus:routines-updated", handleUpdate);
     window.addEventListener("unicampus:departments-updated", handleUpdate);
     window.addEventListener("unicampus:advising-updated", handleUpdate);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, handleUpdate);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", handleUpdate);
     window.addEventListener("storage", syncMaintenance);
@@ -185,6 +227,7 @@ export default function RoutinePage() {
       window.removeEventListener("unicampus:routines-updated", handleUpdate);
       window.removeEventListener("unicampus:departments-updated", handleUpdate);
       window.removeEventListener("unicampus:advising-updated", handleUpdate);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, handleUpdate);
       window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", handleUpdate);
       window.removeEventListener("storage", syncMaintenance);
@@ -315,13 +358,15 @@ export default function RoutinePage() {
     if (isLive) {
       rawSlots = dayAdminSlots
         .map(mapAdminSlotToScheduleSlot)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+        .sort((a, b) => parseTimeMinutes(a.startTime) - parseTimeMinutes(b.startTime));
     } else if (dayAdminSlots.length > 0) {
       const mapped = dayAdminSlots.map(mapAdminSlotToScheduleSlot);
       const defaultSlots = WEEKLY_ROUTINE_DATA[selectedDay] || [];
       const breakSlot = defaultSlots.find((s) => s.isBreak);
       rawSlots = breakSlot
-        ? [...mapped, breakSlot].sort((a, b) => a.startTime.localeCompare(b.startTime))
+        ? [...mapped, breakSlot].sort(
+            (a, b) => parseTimeMinutes(a.startTime) - parseTimeMinutes(b.startTime)
+          )
         : mapped;
     } else {
       rawSlots = WEEKLY_ROUTINE_DATA[selectedDay] || [];
@@ -645,6 +690,7 @@ export default function RoutinePage() {
         sectionName={student.sectionName}
         semesterLabel={student.semester}
         dayCounts={dayCounts}
+        activeDays={activeWorkingDays}
       />
 
       {/* 2. Main Content View Area */}
@@ -675,9 +721,10 @@ export default function RoutinePage() {
       ) : (
         <WeeklyMatrixView
           selectedDay={selectedDay}
-          routines={isLive ? studentRoutines : undefined}
+          routines={studentRoutines}
           departmentLabel={student.departmentCode}
           semesterLabel={student.semester}
+          activeDays={activeWorkingDays}
         />
       )}
 

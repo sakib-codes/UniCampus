@@ -21,10 +21,12 @@ import {
   Toast,
 } from "@/components/ui";
 import {
-  ADVISING_OFFERINGS,
   buildLiveAdvisingOfferings,
   detectScheduleClashes,
+  evaluatePrerequisites,
+  normalizeCourseCode,
 } from "@/components/advising/advisingData";
+import { filterStudentPublishedGrades } from "@/components/progress/progressHelpers";
 import {
   advisingService,
   calculateSubmissionCredits,
@@ -37,6 +39,10 @@ import {
   PROGRAMS_UPDATED_EVENT,
 } from "@/lib/services/adminService";
 import {
+  bdEducationService,
+  BD_ERP_UPDATED_EVENT,
+} from "@/lib/services/bdEducationService";
+import {
   supabaseSyncBridge,
   type SyncStudentGradeRow,
 } from "@/lib/supabase/syncBridge";
@@ -44,6 +50,7 @@ import {
   BUILT_IN_ACADEMIC_PROGRAMS,
   resolveEffectiveAdvisingState,
   resolveEffectiveBillingModel,
+  resolveEffectiveGradingScale,
 } from "@/lib/academicPrograms";
 import { studentPaymentService } from "@/lib/services/studentPaymentService";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
@@ -77,11 +84,30 @@ export default function TeacherAdvisingPage() {
       if (hydrated) setCatalogTick((t) => t + 1);
     });
     void advisingService.hydrateFromSupabase();
-    if (!isDemoMode && supabaseSyncBridge.isLive()) {
-      void supabaseSyncBridge.fetchStudentGrades({}).then((rows) => {
-        setAllStudentGrades(rows);
-      });
-    }
+    void bdEducationService.hydrateFromSupabase().then(() => {
+      setCatalogTick((t) => t + 1);
+    });
+
+    const syncGrades = () => {
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        void supabaseSyncBridge.fetchStudentGrades({}).then((rows) => {
+          setAllStudentGrades(rows);
+        });
+        return;
+      }
+      try {
+        const raw = localStorage.getItem("unicampus:all-student-grades");
+        if (!raw) {
+          setAllStudentGrades([]);
+          return;
+        }
+        const parsed = JSON.parse(raw) as SyncStudentGradeRow[];
+        setAllStudentGrades(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        setAllStudentGrades([]);
+      }
+    };
+
     const syncSubmissions = () => {
       queueMicrotask(() => {
         setSubmissions(advisingService.getSubmissions());
@@ -91,17 +117,22 @@ export default function TeacherAdvisingPage() {
     const bumpCatalog = () => setCatalogTick((t) => t + 1);
 
     syncSubmissions();
+    syncGrades();
     window.addEventListener("unicampus:advising-updated", syncSubmissions);
     window.addEventListener("storage", syncSubmissions);
+    window.addEventListener("unicampus:grades-updated", syncGrades);
     window.addEventListener("unicampus:departments-updated", bumpCatalog);
     window.addEventListener("unicampus:routines-updated", bumpCatalog);
     window.addEventListener(PROGRAMS_UPDATED_EVENT, bumpCatalog);
+    window.addEventListener(BD_ERP_UPDATED_EVENT, bumpCatalog);
     return () => {
       window.removeEventListener("unicampus:advising-updated", syncSubmissions);
       window.removeEventListener("storage", syncSubmissions);
+      window.removeEventListener("unicampus:grades-updated", syncGrades);
       window.removeEventListener("unicampus:departments-updated", bumpCatalog);
       window.removeEventListener("unicampus:routines-updated", bumpCatalog);
       window.removeEventListener(PROGRAMS_UPDATED_EVENT, bumpCatalog);
+      window.removeEventListener(BD_ERP_UPDATED_EVENT, bumpCatalog);
     };
   }, [isDemoMode]);
 
@@ -112,6 +143,8 @@ export default function TeacherAdvisingPage() {
     const programs = adminService.getPrograms();
     const routines = adminService.getRoutines();
     const semesters = adminService.getSemesters();
+    const profiles = adminService.getProfiles();
+    const examTerms = bdEducationService.getExamTerms();
 
     const faculty = resolveFacultyIdentity(
       currentUser,
@@ -140,19 +173,17 @@ export default function TeacherAdvisingPage() {
       if (prog && !prog.is_enabled) continue;
 
       const deptSubjects = subjects.filter((s) => s.department_id === dept.id);
-      const state = isDemoMode && deptSubjects.every((s) => !s.credit_mode) && prog?.default_credit_mode !== "closed" && dept.credit_mode !== "closed"
-        ? resolveEffectiveAdvisingState(
-            prog,
-            dept,
-            ADVISING_OFFERINGS.map((c) => ({ code: c.code, credit_mode: c.creditMode }))
-          )
-        : resolveEffectiveAdvisingState(prog, dept, deptSubjects);
+      const state = resolveEffectiveAdvisingState(prog, dept, deptSubjects);
 
       if (state.advisingEnabled) {
         openHybridDeptCodes.add(dept.code.toUpperCase());
         lockedCourseCodesByDept.set(
           dept.code.toUpperCase(),
-          new Set(state.lockedCourseCodes)
+          new Set(
+            state.lockedCourseCodes.map(
+              (c) => normalizeCourseCode(c) || c.trim().toUpperCase()
+            )
+          )
         );
       }
     }
@@ -160,34 +191,50 @@ export default function TeacherAdvisingPage() {
     const facultyDeptCode = faculty.departmentCode.toUpperCase();
     const facultyDeptSupportsAdvising =
       openHybridDeptCodes.has(facultyDeptCode) ||
-      (!isDemoMode && faculty.effectiveAdvisingState.advisingEnabled);
+      faculty.effectiveAdvisingState.advisingEnabled;
 
     const institutionHasOpenOrHybrid = openHybridDeptCodes.size > 0;
-    const isStrictlyClosed = !institutionHasOpenOrHybrid || (!facultyDeptSupportsAdvising && departments.some((d) => d.code.toUpperCase() === facultyDeptCode));
+    const isStrictlyClosed =
+      !institutionHasOpenOrHybrid ||
+      (currentUser?.role !== "admin" &&
+        !facultyDeptSupportsAdvising &&
+        departments.some((d) => d.code.toUpperCase() === facultyDeptCode));
 
-    const activeOfferings = isDemoMode
-      ? ADVISING_OFFERINGS
-      : buildLiveAdvisingOfferings({
-          subjects,
-          routines,
-          departments,
-          semesters,
-          approvedSubmissions: advisingService.getSubmissions(),
-          studentGrades: allStudentGrades,
-        });
+    const activeOfferings = buildLiveAdvisingOfferings({
+      subjects,
+      routines,
+      departments,
+      semesters,
+      approvedSubmissions: advisingService.getSubmissions(),
+      studentGrades: [],
+    });
+
+    const publishedGrades = filterStudentPublishedGrades(
+      allStudentGrades,
+      examTerms
+    );
 
     const subjectModeMap = new Map<string, "closed" | "open">();
+    const subjectByNormCode = new Map<string, (typeof subjects)[number]>();
     for (const sub of subjects) {
-      subjectModeMap.set(sub.code.toUpperCase(), sub.credit_mode ?? "closed");
+      const norm = normalizeCourseCode(sub.code) || sub.code.trim().toUpperCase();
+      subjectModeMap.set(norm, sub.credit_mode ?? "closed");
+      subjectByNormCode.set(norm, sub);
     }
     for (const offering of activeOfferings) {
-      if (!subjectModeMap.has(offering.code.toUpperCase())) {
-        subjectModeMap.set(offering.code.toUpperCase(), offering.creditMode);
+      const norm = normalizeCourseCode(offering.code) || offering.code.trim().toUpperCase();
+      if (!subjectModeMap.has(norm)) {
+        subjectModeMap.set(norm, offering.creditMode);
       }
     }
 
     return {
       faculty,
+      departments,
+      programPool,
+      profiles,
+      publishedGrades,
+      subjectByNormCode,
       openHybridDeptCodes,
       lockedCourseCodesByDept,
       isStrictlyClosed,
@@ -198,6 +245,11 @@ export default function TeacherAdvisingPage() {
 
   const {
     faculty,
+    departments,
+    programPool,
+    profiles,
+    publishedGrades,
+    subjectByNormCode,
     openHybridDeptCodes,
     lockedCourseCodesByDept,
     isStrictlyClosed,
@@ -205,14 +257,32 @@ export default function TeacherAdvisingPage() {
     subjectModeMap,
   } = advisingContext;
 
-  // Filter queue strictly to Open/Hybrid departments
+  // Filter queue strictly to Open/Hybrid departments AND faculty's own department (when non-admin)
   const eligibleSubmissions = useMemo(() => {
     if (isStrictlyClosed) return [];
-    if (openHybridDeptCodes.size === 0) return submissions;
-    return submissions.filter((sub) =>
-      openHybridDeptCodes.has(sub.departmentCode.toUpperCase())
-    );
-  }, [submissions, openHybridDeptCodes, isStrictlyClosed]);
+    const facultyDept = faculty.departmentId
+      ? (faculty.departmentCode || "").trim().toUpperCase()
+      : "";
+    const isAdminUser = currentUser?.role === "admin";
+    return submissions.filter((sub) => {
+      const subDept = sub.departmentCode.trim().toUpperCase();
+      if (openHybridDeptCodes.size > 0 && !openHybridDeptCodes.has(subDept)) {
+        return false;
+      }
+      if (!isDemoMode && !isAdminUser && facultyDept && subDept !== facultyDept) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    submissions,
+    openHybridDeptCodes,
+    isStrictlyClosed,
+    faculty.departmentId,
+    faculty.departmentCode,
+    currentUser?.role,
+    isDemoMode,
+  ]);
 
   const counts = useMemo(() => {
     const pending = eligibleSubmissions.filter((s) => s.status === "submitted").length;
@@ -236,27 +306,12 @@ export default function TeacherAdvisingPage() {
     });
   }, [eligibleSubmissions, filter, searchQuery]);
 
-  const handleApprove = (sub: AdvisingSubmissionRecord) => {
-    if (isMaintenanceLocked) {
-      setToast({ open: true, tone: "danger", message: maintenanceReason });
-      return;
-    }
-    const updated = advisingService.approveSubmission(
-      sub.id,
-      faculty.name,
-      undefined,
-      currentUser?.id
-    );
-    setSubmissions(updated);
-
-    const profiles = adminService.getProfiles();
-    const departments = adminService.getDepartments();
-    const programs = adminService.getPrograms();
-    const programPool =
-      programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
-
+  const getSubmissionEvaluation = (sub: AdvisingSubmissionRecord) => {
+    const normalizedSubStudentId = sub.studentId.trim().toLowerCase();
     const studentProfile = profiles.find(
-      (p) => p.student_id === sub.studentId
+      (p) =>
+        (sub.studentProfileId && p.id === sub.studentProfileId) ||
+        (p.student_id || "").trim().toLowerCase() === normalizedSubStudentId
     );
     const studentDept =
       departments.find(
@@ -270,6 +325,75 @@ export default function TeacherAdvisingPage() {
         (p) =>
           p.id === (studentProfile?.program_id || studentDept?.program_id)
       ) ?? null;
+    const studentScale = resolveEffectiveGradingScale(studentProg);
+
+    const targetProfileId = sub.studentProfileId || studentProfile?.id || "";
+    const studentPublishedGrades = publishedGrades.filter(
+      (g) =>
+        (targetProfileId && g.studentProfileId === targetProfileId) ||
+        (g.studentId &&
+          g.studentId.trim().toLowerCase() === normalizedSubStudentId)
+    );
+
+    const itemPrereqs = new Map<string, ReturnType<typeof evaluatePrerequisites>>();
+    let hasMissingPrereqs = false;
+    for (const item of sub.items) {
+      const normItemCode =
+        normalizeCourseCode(item.courseCode) ||
+        item.courseCode.trim().toUpperCase();
+      const offering = activeOfferings.find(
+        (c) =>
+          (normalizeCourseCode(c.code) || c.code.trim().toUpperCase()) ===
+          normItemCode
+      );
+      const catalogSubject = subjectByNormCode.get(normItemCode);
+      const prereqList =
+        offering?.prerequisites ?? catalogSubject?.prerequisites ?? [];
+      const evalRes = evaluatePrerequisites(prereqList, studentPublishedGrades);
+      itemPrereqs.set(normItemCode, evalRes);
+      if (!evalRes.prereqMet) {
+        hasMissingPrereqs = true;
+      }
+    }
+
+    return {
+      studentProfile,
+      studentDept,
+      studentProg,
+      studentScale,
+      itemPrereqs,
+      hasMissingPrereqs,
+    };
+  };
+
+  const handleApprove = (sub: AdvisingSubmissionRecord) => {
+    if (isMaintenanceLocked) {
+      setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
+    const {
+      studentProfile,
+      studentDept,
+      studentProg,
+      hasMissingPrereqs,
+    } = getSubmissionEvaluation(sub);
+
+    if (hasMissingPrereqs) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: `Cannot approve ${sub.studentName}'s plan: unmet course prerequisites.`,
+      });
+      return;
+    }
+
+    const updated = advisingService.approveSubmission(
+      sub.id,
+      faculty.name,
+      undefined,
+      currentUser?.id
+    );
+    setSubmissions(updated);
 
     const billingModel = resolveEffectiveBillingModel(studentProg, studentDept);
     let syncedInvoice = false;
@@ -452,6 +576,8 @@ export default function TeacherAdvisingPage() {
                 const deptLockedSet = lockedCourseCodesByDept.get(
                   sub.departmentCode.toUpperCase()
                 );
+                const { studentScale, itemPrereqs, hasMissingPrereqs } =
+                  getSubmissionEvaluation(sub);
 
                 return (
                   <div
@@ -479,13 +605,14 @@ export default function TeacherAdvisingPage() {
                           )}
                         </div>
                         <p className="text-xs text-fg-muted">
-                          {sub.departmentCode} • {formatYearSemester(sub.semesterName)} • CGPA{" "}
+                          {sub.departmentCode} • {formatYearSemester(sub.semesterName)} •{" "}
+                          {studentScale === "gpa_5" ? "GPA" : "CGPA"}{" "}
                           <strong className="text-fg font-mono">{sub.cgpa.toFixed(2)}</strong> (Max{" "}
                           {sub.maxCredits.toFixed(1)} Cr)
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2 text-xs shrink-0">
+                      <div className="flex items-center gap-2 text-xs shrink-0 flex-wrap">
                         <span
                           className={`px-2.5 py-1 rounded-lg font-mono font-semibold border tabular-nums ${
                             isOverCap
@@ -495,6 +622,12 @@ export default function TeacherAdvisingPage() {
                         >
                           {totalCredits.toFixed(1)} / {sub.maxCredits.toFixed(1)} Cr
                         </span>
+                        {hasMissingPrereqs && (
+                          <Badge variant="danger">
+                            <AlertTriangle className="w-3 h-3" />
+                            <span>Unmet Prereq</span>
+                          </Badge>
+                        )}
                         {clashes.length > 0 ? (
                           <Badge variant="danger">
                             <AlertTriangle className="w-3 h-3" />
@@ -509,17 +642,21 @@ export default function TeacherAdvisingPage() {
                     {/* Course Chips */}
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {sub.items.map((item) => {
-                        const course =
-                          activeOfferings.find((c) => c.code === item.courseCode) ||
-                          (isDemoMode
-                            ? ADVISING_OFFERINGS.find((c) => c.code === item.courseCode)
-                            : undefined);
+                        const normItemCode =
+                          normalizeCourseCode(item.courseCode) ||
+                          item.courseCode.trim().toUpperCase();
+                        const course = activeOfferings.find(
+                          (c) =>
+                            (normalizeCourseCode(c.code) ||
+                              c.code.trim().toUpperCase()) === normItemCode
+                        );
                         const section = course?.sections.find((s) => s.id === item.sectionId);
                         const isLockedCourse = deptLockedSet
-                          ? deptLockedSet.has(item.courseCode)
-                          : (subjectModeMap.get(item.courseCode.toUpperCase()) ??
+                          ? deptLockedSet.has(normItemCode)
+                          : (subjectModeMap.get(normItemCode) ??
                               course?.creditMode ??
                               "open") === "closed";
+                        const prereqEval = itemPrereqs.get(normItemCode);
 
                         return (
                           <div
@@ -527,7 +664,7 @@ export default function TeacherAdvisingPage() {
                             className="p-3 rounded-xl bg-surface-2 border border-line text-xs space-y-1.5"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                                 <span className="font-mono font-semibold text-brand">
                                   {item.courseCode}
                                 </span>
@@ -539,9 +676,23 @@ export default function TeacherAdvisingPage() {
                                 ) : (
                                   <Badge variant="brand">Open</Badge>
                                 )}
+                                {prereqEval && !prereqEval.prereqMet && (
+                                  <Badge variant="danger">
+                                    Missing: {prereqEval.missingPrerequisites.join(", ")}
+                                  </Badge>
+                                )}
                               </div>
                               <span className="font-mono text-fg-muted tabular-nums shrink-0">
-                                {(course?.credits || 3).toFixed(1)} Cr
+                                {(
+                                  typeof course?.credits === "number" &&
+                                  Number.isFinite(course.credits) &&
+                                  course.credits >= 0
+                                    ? course.credits
+                                    : studentScale === "gpa_5"
+                                    ? 0
+                                    : 3
+                                ).toFixed(1)}{" "}
+                                Cr
                               </span>
                             </div>
                             <div className="font-semibold text-fg truncate">
@@ -636,7 +787,12 @@ export default function TeacherAdvisingPage() {
                             type="button"
                             variant="primary"
                             size="sm"
-                            disabled={clashes.length > 0 || isOverCap || isMaintenanceLocked}
+                            disabled={
+                              clashes.length > 0 ||
+                              isOverCap ||
+                              hasMissingPrereqs ||
+                              isMaintenanceLocked
+                            }
                             onClick={() => handleApprove(sub)}
                             leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
                             className="min-h-[44px]"

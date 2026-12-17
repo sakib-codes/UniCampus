@@ -19,25 +19,7 @@ interface SectionSwapRequestsPanelProps {
   onNotify?: (message: string, tone?: ToastTone) => void;
 }
 
-const DEMO_SWAP_REQUESTS: SectionSwapRequest[] = [
-  {
-    id: "demo-swap-1",
-    student_profile_id: "demo-student-1",
-    student_id: "211-15-4424",
-    student_name: "Sakib Ahmed",
-    department_id: "dept-cse",
-    course_code: "CSE-3101",
-    current_section: "Section A",
-    requested_slot: "Tuesday 10:45 AM – 12:15 PM (Section B)",
-    reason: "Overlaps with compulsory Software Engineering Lab briefing.",
-    status: "pending",
-    reviewed_by: null,
-    reviewer_note: null,
-    reviewed_at: null,
-    created_at: new Date(Date.now() - 3600 * 1000 * 3).toISOString(),
-    updated_at: new Date(Date.now() - 3600 * 1000 * 3).toISOString(),
-  },
-];
+const DEMO_SWAP_REQUESTS: SectionSwapRequest[] = [];
 
 export function SectionSwapRequestsPanel({
   mode,
@@ -288,7 +270,7 @@ export function SectionSwapRequestsPanel({
                 </p>
 
                 {isPending ? (
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
                     <input
                       type="text"
                       aria-label={`Reviewer note for ${req.student_name}`}
@@ -298,14 +280,14 @@ export function SectionSwapRequestsPanel({
                       onChange={(e) =>
                         setNotesById((prev) => ({ ...prev, [req.id]: e.target.value }))
                       }
-                      className="flex-1 min-h-[44px] px-3 py-2 rounded-xl bg-surface border border-line text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 disabled:opacity-50"
+                      className="flex-1 h-11 px-3.5 rounded-xl bg-surface border border-line text-xs text-fg placeholder:text-fg-muted focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 disabled:opacity-50"
                     />
                     <div className="flex items-center gap-2 shrink-0">
                       <Button
                         type="button"
                         variant="secondary"
                         size="sm"
-                        className="min-h-[44px]"
+                        className="h-11 rounded-xl shrink-0"
                         disabled={maintenanceLocked || isBusy}
                         onClick={() => void handleDecision(req, "rejected")}
                         leftIcon={<XCircle className="w-3.5 h-3.5 text-danger" />}
@@ -316,7 +298,7 @@ export function SectionSwapRequestsPanel({
                         type="button"
                         variant="primary"
                         size="sm"
-                        className="min-h-[44px]"
+                        className="h-11 rounded-xl shrink-0"
                         disabled={maintenanceLocked || isBusy}
                         onClick={() => void handleDecision(req, "approved")}
                         leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}

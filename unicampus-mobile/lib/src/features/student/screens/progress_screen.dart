@@ -15,16 +15,328 @@ class ProgressScreen extends StatefulWidget {
 
   const ProgressScreen({super.key, this.embedded = false});
 
+  @visibleForTesting
+  static List<Map<String, dynamic>> resolveLiveSimulatedCourses({
+    required List<Map<String, dynamic>> submissions,
+    required List<Map<String, dynamic>> subjects,
+    String? semesterId,
+    String? semesterName,
+  }) {
+    final subjectByCode = <String, Map<String, dynamic>>{};
+    for (final s in subjects) {
+      final norm = AdvisingEngine.normalizeCourseCode(
+        (s['code'] ?? '').toString(),
+      );
+      if (norm.isNotEmpty) subjectByCode[norm] = s;
+    }
+
+    final simList = <Map<String, dynamic>>[];
+    final seenSim = <String>{};
+    if (submissions.isNotEmpty) {
+      final preferred = submissions.cast<Map<String, dynamic>?>().firstWhere(
+            (r) => r?['status'] == 'approved',
+            orElse: () => submissions.first,
+          );
+      if (preferred != null) {
+        final parsed = AdvisingSubmission.fromSupabase(preferred);
+        for (final item in parsed.items) {
+          final norm = AdvisingEngine.normalizeCourseCode(item.courseCode);
+          if (norm.isEmpty || !seenSim.add(norm)) continue;
+          final subj = subjectByCode[norm];
+          final cr = SchemaNormalizer.credit(
+            subj ?? const <String, dynamic>{},
+            fallback: 3.0,
+          );
+          simList.add(<String, dynamic>{
+            'code': (subj?['code'] ?? item.courseCode).toString(),
+            'title': (subj?['title'] ?? subj?['name'] ?? item.courseCode)
+                .toString(),
+            'credits': cr,
+            'isOptionalSubject': subj?['is_optional_subject'] == true,
+          });
+        }
+      }
+    }
+
+    if (simList.isEmpty && subjects.isNotEmpty) {
+      final semSubjects = subjects.where((s) {
+        final sid = s['semester_id']?.toString();
+        if (semesterId != null && sid != null && sid == semesterId) {
+          return true;
+        }
+        final sName = (s['semester_name'] ?? '').toString();
+        return semesterName != null && sName == semesterName;
+      }).toList();
+      final pool = semSubjects.isNotEmpty ? semSubjects : subjects;
+      for (final subj in pool) {
+        final code = (subj['code'] ?? '').toString().trim();
+        final norm = AdvisingEngine.normalizeCourseCode(code);
+        if (norm.isEmpty || !seenSim.add(norm)) continue;
+        final cr = SchemaNormalizer.credit(subj, fallback: 3.0);
+        simList.add(<String, dynamic>{
+          'code': code,
+          'title': (subj['title'] ?? subj['name'] ?? code).toString(),
+          'credits': cr,
+          'isOptionalSubject': subj['is_optional_subject'] == true,
+        });
+      }
+    }
+
+    return simList;
+  }
+
+  @visibleForTesting
+  static ProgressSummary computeProgressSummary({
+    required List<Map<String, dynamic>> rows,
+    List<Map<String, dynamic>> examTerms = const [],
+    String gradingScale = 'cgpa_4',
+    double fallbackCgpa = 0.0,
+  }) {
+    final unpublishedTermIds = <String>{};
+    final unpublishedTermNames = <String>{};
+    final idsByLowerName = <String, Set<String>>{};
+    final displayTermNameById = <String, String>{};
+    for (final t in examTerms) {
+      final id = SchemaNormalizer.normalizeExamTermId(t['id']);
+      final rawName = (t['name'] ?? '').toString().trim();
+      final lowerName = rawName.toLowerCase();
+      if (t['is_published'] == false) {
+        if (id != null) unpublishedTermIds.add(id);
+        if (lowerName.isNotEmpty) unpublishedTermNames.add(lowerName);
+      }
+      if (id != null && id.isNotEmpty) {
+        if (rawName.isNotEmpty) {
+          displayTermNameById[id] = rawName;
+        }
+        if (lowerName.isNotEmpty) {
+          idsByLowerName.putIfAbsent(lowerName, () => <String>{}).add(id);
+        }
+      }
+    }
+    final uniqueTermIdByName = <String, String>{
+      for (final entry in idsByLowerName.entries)
+        if (entry.value.length == 1) entry.key: entry.value.first,
+    };
+
+    final grouped = <String, List<CourseProgress>>{};
+    final displaySemByKey = <String, String>{};
+    final displayTermByKey = <String, String>{};
+    final displayLabelByKey = <String, String>{};
+    final allGraded = <BdSubjectScoreEntry>[];
+    final semGraded = <String, List<BdSubjectScoreEntry>>{};
+    var completedCredits = 0.0;
+    var gradedCredits = 0.0;
+    var activeCredits = 0.0;
+
+    for (final r in rows) {
+      final nestedTerm = r['exam_terms'];
+      if (nestedTerm is Map && nestedTerm['is_published'] == false) {
+        continue;
+      }
+      final termId = SchemaNormalizer.normalizeExamTermId(r);
+      final rawTermName =
+          (r['exam_term_name'] ?? r['examTermName'] ?? '').toString().trim();
+      final lowerTermName = rawTermName.toLowerCase();
+      if (termId != null && unpublishedTermIds.contains(termId)) {
+        continue;
+      }
+      if (termId == null &&
+          lowerTermName.isNotEmpty &&
+          unpublishedTermNames.contains(lowerTermName)) {
+        continue;
+      }
+
+      final rawSem =
+          (r['semester_name'] ?? r['semesterName'] ?? '').toString().trim();
+      final semPart = rawSem.isEmpty ? 'default-sem' : rawSem.toLowerCase();
+      final displaySem = rawSem.isNotEmpty
+          ? rawSem
+          : (gradingScale == 'gpa_5' ? 'Current Term' : 'Current Semester');
+
+      final String termPart;
+      if (termId != null && termId.isNotEmpty) {
+        termPart = termId;
+      } else if (lowerTermName.isNotEmpty &&
+          uniqueTermIdByName.containsKey(lowerTermName)) {
+        termPart = uniqueTermIdByName[lowerTermName]!;
+      } else if (lowerTermName.isNotEmpty) {
+        termPart = 'name:$lowerTermName';
+      } else {
+        termPart = 'default-term';
+      }
+      final groupKey = '$semPart::$termPart';
+
+      final firstSem = displaySemByKey.putIfAbsent(groupKey, () => displaySem);
+      final lookupTermId = termId ?? uniqueTermIdByName[lowerTermName];
+      final canonicalTermName = lookupTermId != null
+          ? (displayTermNameById[lookupTermId] ?? '').trim()
+          : '';
+      if (canonicalTermName.isNotEmpty) {
+        displayTermByKey[groupKey] = canonicalTermName;
+      } else if (rawTermName.isNotEmpty) {
+        displayTermByKey.putIfAbsent(groupKey, () => rawTermName);
+      }
+      final effectiveTermLabel = displayTermByKey[groupKey] ?? '';
+      final displayLabel = (effectiveTermLabel.isNotEmpty &&
+              effectiveTermLabel.toLowerCase() != firstSem.toLowerCase())
+          ? '$firstSem • $effectiveTermLabel'
+          : firstSem;
+      displayLabelByKey[groupKey] = displayLabel;
+
+      final cr = SchemaNormalizer.credit(
+        r,
+        fallback: gradingScale == 'gpa_5' ? 0.0 : 3.0,
+      );
+
+      final rawGp = r['gpa'] ?? r['grade_point'];
+      final gp = rawGp is num
+          ? rawGp.toDouble()
+          : double.tryParse(rawGp?.toString() ?? '') ?? 0.0;
+
+      final rawLetter =
+          (r['letter_grade'] ?? r['letterGrade'] ?? r['grade'] ?? '')
+              .toString()
+              .trim();
+      final upperLetter = rawLetter.toUpperCase();
+      final submittedVal = r['is_submitted'] ?? r['isSubmitted'];
+      final isDraft = submittedVal != true ||
+          upperLetter == 'IP' ||
+          upperLetter == 'NOT GRADED';
+      final isGraded = !isDraft;
+      final displayGrade = isDraft
+          ? 'IP'
+          : (rawLetter.isNotEmpty ? rawLetter : (gp > 0 ? 'A' : 'F'));
+
+      grouped.putIfAbsent(groupKey, () => <CourseProgress>[]).add(
+            CourseProgress(
+              code: SchemaNormalizer.subjectCode(r, normalize: false)
+                      .isNotEmpty
+                  ? SchemaNormalizer.subjectCode(r, normalize: false)
+                  : 'COURSE',
+              title: SchemaNormalizer.subjectTitle(
+                r,
+                fallback: (r['course_code'] ?? 'Course').toString(),
+              ),
+              credits: cr,
+              grade: displayGrade,
+              point: isGraded ? gp : 0.0,
+            ),
+          );
+
+      if (isGraded) {
+        final totalMarks = SchemaNormalizer.finiteDouble(
+          r['total'] ?? r['total_marks'] ?? r['marks'],
+        );
+        final passedComponents = r['passed_components'] != false &&
+            r['cq_passed'] != false &&
+            r['mcq_passed'] != false &&
+            r['practical_passed'] != false;
+        final entry = BdSubjectScoreEntry(
+          courseCode: (r['course_code'] ?? 'COURSE').toString(),
+          courseTitle:
+              (r['course_title'] ?? r['course_code'] ?? 'Course').toString(),
+          totalMarks: totalMarks,
+          gpa: gp,
+          letterGrade:
+              upperLetter.isNotEmpty ? upperLetter : (gp > 0 ? 'A' : 'F'),
+          isOptionalSubject: r['is_optional_subject'] == true,
+          passedComponents: passedComponents,
+          credits: cr,
+        );
+        allGraded.add(entry);
+        semGraded
+            .putIfAbsent(groupKey, () => <BdSubjectScoreEntry>[])
+            .add(entry);
+        gradedCredits += cr;
+        if (gp > 0 && upperLetter != 'F' && passedComponents) {
+          completedCredits += cr;
+        }
+      } else {
+        activeCredits += cr;
+      }
+    }
+
+    final records = <SemesterRecord>[];
+    final termGpas = <double>[];
+    grouped.forEach((groupKey, courses) {
+      final semCr = courses.fold<double>(0.0, (s, c) => s + c.credits);
+      final entries = semGraded[groupKey] ?? const <BdSubjectScoreEntry>[];
+      final sgpa = entries.isEmpty
+          ? 0.0
+          : (gradingScale == 'gpa_5'
+              ? GradingEngine.calculateBdCombinedGpa(entries).finalGpa
+              : GradingEngine.calculateUgcCgpa(entries).finalGpa);
+      if (entries.isNotEmpty) {
+        termGpas.add(sgpa);
+      }
+      records.add(
+        SemesterRecord(
+          semester: displayLabelByKey[groupKey] ?? groupKey,
+          gpa: double.parse(sgpa.toStringAsFixed(2)),
+          credits: semCr,
+          courses: courses,
+        ),
+      );
+    });
+
+    final double overallCgpa;
+    if (allGraded.isEmpty) {
+      overallCgpa = fallbackCgpa;
+    } else if (gradingScale == 'gpa_5') {
+      if (termGpas.length > 1) {
+        final avg = termGpas.reduce((a, b) => a + b) / termGpas.length;
+        overallCgpa = double.parse(avg.toStringAsFixed(2));
+      } else {
+        overallCgpa = GradingEngine.calculateBdCombinedGpa(allGraded).finalGpa;
+      }
+    } else {
+      overallCgpa = GradingEngine.calculateUgcCgpa(allGraded).finalGpa;
+    }
+
+    return ProgressSummary(
+      history: records,
+      cgpa: overallCgpa,
+      completedCredits: completedCredits,
+      gradedCredits: gradedCredits,
+      activeCredits: activeCredits,
+    );
+  }
+
   @override
   State<ProgressScreen> createState() => _ProgressScreenState();
 }
 
+class ProgressSummary {
+  final List<SemesterRecord> history;
+  final double cgpa;
+  final double completedCredits;
+  final double gradedCredits;
+  final double activeCredits;
+
+  const ProgressSummary({
+    required this.history,
+    required this.cgpa,
+    required this.completedCredits,
+    required this.gradedCredits,
+    required this.activeCredits,
+  });
+}
+
 class _ProgressScreenState extends State<ProgressScreen> {
-  int _selectedSplineIndex = 4; // Sem 5 selected by default
+  int _selectedSplineIndex = 0;
   List<SemesterRecord> _history = List.from(MockData.academicHistory);
-  double _cgpa = 3.84;
-  double _completedCredits = 98.5;
-  double _activeCredits = 15.0;
+  double _cgpa = 0.0;
+  double _completedCredits = 0.0;
+  double _gradedCredits = 0.0;
+  double _activeCredits = 0.0;
+  double _totalDegreeCredits = 0.0;
+  String _gradingScale = 'cgpa_4';
+  String _termLabelPlural = 'Semesters';
+  double _maxGpa = 4.0;
+  List<Map<String, dynamic>> _examTerms = const [];
+  bool _isLoading = false;
+  String? _loadError;
+  List<_SimulatedCourse> _simCourses = const [];
   StreamSubscription<List<Map<String, dynamic>>>? _gradesSub;
 
   @override
@@ -34,6 +346,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
       _history = const [];
       _cgpa = AuthController.instance.user.cgpa ?? 0.0;
       _completedCredits = 0.0;
+      _gradedCredits = 0.0;
       _activeCredits = 0.0;
       _selectedSplineIndex = 0;
       _initLiveGrades();
@@ -43,11 +356,129 @@ class _ProgressScreenState extends State<ProgressScreen> {
   Future<void> _initLiveGrades() async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
-    final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
+    final user = AuthController.instance.user;
+    final uid = supabase.currentUser?.id ?? user.id;
+
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _loadError = null;
+      });
+    }
 
     try {
-      final rows = await supabase.fetchStudentGrades(studentProfileId: uid);
+      final results = await Future.wait([
+        supabase.fetchStudentGrades(studentProfileId: uid),
+        supabase.fetchAdvisingSubmissions(studentProfileId: uid),
+        supabase.fetchSubjects(departmentId: user.departmentId),
+        supabase.fetchDepartments(),
+        supabase.fetchAcademicPrograms(activeOnly: false),
+        supabase.fetchSemesters(departmentId: user.departmentId),
+        supabase.fetchExamTerms(),
+      ]);
       if (!mounted) return;
+      final rows = results[0];
+      final submissions = results[1];
+      final subjects = results[2];
+      final departments = results[3];
+      final programs = results[4];
+      final semesters = results[5];
+      final examTerms = results[6];
+
+      Map<String, dynamic>? dept;
+      for (final d in departments) {
+        final dId = (d['id'] ?? '').toString().trim();
+        final dCode = (d['code'] ?? '').toString().trim().toLowerCase();
+        final dName = (d['name'] ?? '').toString().trim().toLowerCase();
+        if ((user.departmentId ?? '').trim().isNotEmpty &&
+            dId == user.departmentId!.trim()) {
+          dept = d;
+          break;
+        }
+        if ((user.departmentCode ?? '').trim().isNotEmpty &&
+            dCode == user.departmentCode!.trim().toLowerCase()) {
+          dept = d;
+          break;
+        }
+        if (user.department.trim().isNotEmpty &&
+            dName == user.department.trim().toLowerCase()) {
+          dept = d;
+          break;
+        }
+      }
+
+      final program = AdvisingEngine.resolveStudentProgram(
+        programs,
+        userProgramId: user.programId,
+        department: dept,
+      );
+      final scale = resolveEffectiveGradingScaleFromMap(
+        program: program,
+        department: dept,
+        gradeRows: rows,
+      );
+      final maxGpa = GradingEngine.getMaxGpaForScale(scale);
+      final terminology = program?['terminology'];
+      final termPlural = (terminology is Map &&
+              terminology['termLabelPlural'] != null &&
+              terminology['termLabelPlural'].toString().trim().isNotEmpty)
+          ? terminology['termLabelPlural'].toString().trim()
+          : (scale == 'gpa_5' ? 'Terms' : 'Semesters');
+
+      final rawDeptMode = (dept?['credit_mode'] ?? '').toString().trim();
+      final rawProgMode =
+          (program?['default_credit_mode'] ?? '').toString().trim();
+      final effectiveMode =
+          (rawDeptMode.isNotEmpty && rawDeptMode != 'inherit')
+              ? rawDeptMode
+              : rawProgMode;
+      final deptMaxCr = dept?['max_credits'] is num
+          ? (dept!['max_credits'] as num).toDouble()
+          : double.tryParse(dept?['max_credits']?.toString() ?? '');
+      final progMaxCr = program?['max_credits'] is num
+          ? (program!['max_credits'] as num).toDouble()
+          : double.tryParse(program?['max_credits']?.toString() ?? '');
+      final creditsPerTerm = deptMaxCr ?? progMaxCr ?? 18.0;
+
+      double totalDegreeCredits = 0.0;
+      if (scale != 'gpa_5' && !(effectiveMode == 'closed' && creditsPerTerm <= 0)) {
+        final deptSemCount = dept?['total_semesters'] is num
+            ? (dept!['total_semesters'] as num).toInt()
+            : int.tryParse(dept?['total_semesters']?.toString() ?? '');
+        final progTerms = program?['term_labels'] is List
+            ? (program!['term_labels'] as List).length
+            : 0;
+        final semCount = deptSemCount ??
+            (semesters.isNotEmpty
+                ? semesters.length
+                : (progTerms > 0 ? progTerms : 8));
+        if (creditsPerTerm > 0) {
+          totalDegreeCredits = semCount * creditsPerTerm;
+        }
+      }
+
+      final resolved = ProgressScreen.resolveLiveSimulatedCourses(
+        submissions: submissions,
+        subjects: subjects,
+        semesterId: user.semesterId,
+        semesterName: user.semesterName,
+      );
+      _gradingScale = scale;
+      _termLabelPlural = termPlural;
+      _maxGpa = maxGpa;
+      _totalDegreeCredits = totalDegreeCredits;
+      _examTerms = examTerms;
+      _simCourses = resolved
+          .map(
+            (c) => _SimulatedCourse(
+              code: c['code'] as String,
+              title: c['title'] as String,
+              credits: c['credits'] as double,
+              gradePoint: maxGpa >= 5.0 ? 4.0 : 3.75,
+              isOptionalSubject: c['isOptionalSubject'] == true,
+            ),
+          )
+          .toList();
       _applyGradeRows(rows);
 
       _gradesSub?.cancel();
@@ -56,70 +487,35 @@ class _ProgressScreenState extends State<ProgressScreen> {
           .listen((rows) {
         if (!mounted) return;
         _applyGradeRows(rows);
-      }, onError: (_) {});
-    } catch (_) {}
+      }, onError: (e) {
+        if (!mounted) return;
+        setState(() => _loadError = 'Grades sync error: $e');
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = 'Could not load academic progress: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
   }
 
   void _applyGradeRows(List<Map<String, dynamic>> rows) {
-    final grouped = <String, List<CourseProgress>>{};
-    double totalWeighted = 0.0;
-    double totalCompletedCr = 0.0;
-    double activeCr = 0.0;
-
-    for (final r in rows) {
-      final sem = (r['semester_name'] ?? 'Current Semester').toString();
-      final cr = (r['credits'] is num)
-          ? (r['credits'] as num).toDouble()
-          : double.tryParse(r['credits']?.toString() ?? '') ?? 3.0;
-      final rawGp = r['gpa'] ?? r['grade_point'];
-      final gp = (rawGp is num)
-          ? rawGp.toDouble()
-          : double.tryParse(rawGp?.toString() ?? '') ?? 0.0;
-      final grade = (r['letter_grade'] ?? r['grade'] ?? (gp > 0 ? 'A' : 'IP'))
-          .toString();
-
-      grouped.putIfAbsent(sem, () => <CourseProgress>[]).add(
-            CourseProgress(
-              code: (r['course_code'] ?? 'COURSE').toString(),
-              title: (r['course_title'] ?? r['course_code'] ?? 'Course')
-                  .toString(),
-              credits: cr,
-              grade: grade,
-              point: gp,
-            ),
-          );
-
-      if (gp > 0) {
-        totalWeighted += gp * cr;
-        totalCompletedCr += cr;
-      } else {
-        activeCr += cr;
-      }
-    }
-
-    final records = <SemesterRecord>[];
-    grouped.forEach((sem, courses) {
-      final semCr = courses.fold<double>(0.0, (s, c) => s + c.credits);
-      final semWeighted =
-          courses.fold<double>(0.0, (s, c) => s + (c.point * c.credits));
-      final sgpa = semCr > 0 ? semWeighted / semCr : 0.0;
-      records.add(
-        SemesterRecord(
-          semester: sem,
-          gpa: double.parse(sgpa.toStringAsFixed(2)),
-          credits: semCr,
-          courses: courses,
-        ),
-      );
-    });
+    final summary = ProgressScreen.computeProgressSummary(
+      rows: rows,
+      examTerms: _examTerms,
+      gradingScale: _gradingScale,
+      fallbackCgpa: AuthController.instance.user.cgpa ?? 0.0,
+    );
 
     setState(() {
-      _history = records;
-      _completedCredits = totalCompletedCr;
-      _activeCredits = activeCr;
-      _cgpa = totalCompletedCr > 0
-          ? totalWeighted / totalCompletedCr
-          : (AuthController.instance.user.cgpa ?? 0.0);
+      _history = summary.history;
+      _completedCredits = summary.completedCredits;
+      _gradedCredits = summary.gradedCredits;
+      _activeCredits = summary.activeCredits;
+      _cgpa = summary.cgpa;
+      _loadError = null;
       if (_history.isNotEmpty) {
         _selectedSplineIndex =
             _selectedSplineIndex.clamp(0, _history.length - 1);
@@ -214,6 +610,38 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     ),
                     const SizedBox(height: AppSpacing.md),
                   ],
+                  if (_loadError != null && _history.isNotEmpty) ...[
+                    UcCard(
+                      backgroundColor: colors.dangerSoft,
+                      borderColor: colors.danger,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.sm,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.error_outline,
+                              size: 18, color: colors.danger),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              _loadError!,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.danger,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _initLiveGrades,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
                   // 1. CGPA 240° Radial Gauge & Degree Progress Card
                   _buildCgpaGaugeCard(context, colors),
 
@@ -230,7 +658,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     children: [
                       Expanded(
                         child: Text(
-                          'Semester History & Courses',
+                          _gradingScale == 'gpa_5'
+                              ? 'Term History & Subjects'
+                              : 'Semester History & Courses',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -243,9 +673,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                       const SizedBox(width: AppSpacing.sm),
                       Flexible(
                         child: Text(
-                          SupabaseService.instance.isLiveMode
-                              ? '${_history.length} Semesters Recorded'
-                              : '5 Semesters Completed',
+                          '${_history.length} $_termLabelPlural Recorded',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -260,7 +688,20 @@ class _ProgressScreenState extends State<ProgressScreen> {
                   const SizedBox(height: AppSpacing.md),
 
                   // Semester list items
-                  if (_history.isEmpty)
+                  if (_isLoading && _history.isEmpty)
+                    const UcCard(
+                      padding: EdgeInsets.all(AppSpacing.xl),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (_loadError != null && _history.isEmpty)
+                    UcEmptyState.card(
+                      icon: Icons.error_outline,
+                      title: 'Could Not Load Progress',
+                      subtitle: _loadError!,
+                      actionLabel: 'Retry',
+                      onAction: _initLiveGrades,
+                    )
+                  else if (_history.isEmpty)
                     const UcEmptyState.card(
                       icon: Icons.school_outlined,
                       title: 'No published semester grades recorded yet.',
@@ -302,7 +743,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                                         BorderRadius.circular(AppRadius.xs),
                                   ),
                                   child: Text(
-                                    'GPA ${semester.gpa}',
+                                    'GPA ${semester.gpa.toStringAsFixed(2)}',
                                     style: TextStyle(
                                       fontFamily: 'monospace',
                                       fontSize: 12,
@@ -331,7 +772,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                                             course.code,
                                             style: TextStyle(
                                               fontFamily: 'monospace',
-                                              fontSize: 11,
+                                              fontSize: 12,
                                               fontWeight: FontWeight.w700,
                                               color: colors.brand,
                                             ),
@@ -398,15 +839,22 @@ class _ProgressScreenState extends State<ProgressScreen> {
   }
 
   Widget _buildCgpaGaugeCard(BuildContext context, AppColors colors) {
-    final isLive = SupabaseService.instance.isLiveMode;
-    final cgpa = isLive ? _cgpa : 3.84;
-    final completed = isLive ? _completedCredits : 98.5;
-    final active = isLive ? _activeCredits : 15.0;
-    final remaining = max(0.0, 144.0 - completed - active);
-    final pct = ((completed / 144.0) * 100).clamp(0.0, 100.0);
+    final cgpa = _cgpa;
+    final completed = _completedCredits;
+    final active = _activeCredits;
+    final totalDegreeCredits = _totalDegreeCredits;
+    final hasDegreeTarget = totalDegreeCredits > 0;
+    final remaining = hasDegreeTarget
+        ? max(0.0, totalDegreeCredits - completed - active)
+        : 0.0;
+    final pct = hasDegreeTarget
+        ? ((completed / totalDegreeCredits) * 100).clamp(0.0, 100.0)
+        : 0.0;
     final completedFlex = max(1, (completed * 10).round());
     final activeFlex = max(1, (active * 10).round());
     final remainingFlex = max(1, (remaining * 10).round());
+    final honorsThreshold = _maxGpa >= 5.0 ? 4.50 : 3.75;
+    final scaleLabel = _gradingScale == 'gpa_5' ? 'Cumulative GPA' : 'Cumulative CGPA';
 
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.xl),
@@ -419,7 +867,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'Cumulative GPA',
+                  scaleLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -431,8 +879,10 @@ class _ProgressScreenState extends State<ProgressScreen> {
               ),
               const SizedBox(width: AppSpacing.sm),
               UcBadge(
-                label: cgpa >= 3.75 ? 'HONORS STANDING' : 'GOOD STANDING',
-                variant: UcBadgeVariant.brand,
+                label: cgpa >= honorsThreshold
+                    ? 'HONORS STANDING'
+                    : (cgpa > 0 ? 'GOOD STANDING' : 'NO GRADES'),
+                variant: cgpa > 0 ? UcBadgeVariant.brand : UcBadgeVariant.neutral,
               ),
             ],
           ),
@@ -449,7 +899,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                   size: const Size(220, 176),
                   painter: _CgpaRadialGaugePainter(
                     cgpa: cgpa,
-                    maxGpa: 4.0,
+                    maxGpa: _maxGpa,
                     trackColor: colors.surface2,
                     activeColor: colors.brand,
                   ),
@@ -468,7 +918,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                             cgpa.toStringAsFixed(2),
                             style: TextStyle(
                               fontSize: 36,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w700,
                               color: colors.fg,
                               letterSpacing: -1.0,
                               fontFeatures: const [
@@ -478,7 +928,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            '/ 4.00',
+                            '/ ${_maxGpa.toStringAsFixed(2)}',
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
@@ -488,9 +938,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
                         ],
                       ),
                       Text(
-                        'Cumulative CGPA',
+                        scaleLabel,
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.w600,
                           color: colors.fgMuted,
                           letterSpacing: 0.2,
@@ -512,7 +962,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'Degree Completion',
+                  hasDegreeTarget ? 'Degree Completion' : 'Credits Summary',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -525,7 +975,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
               const SizedBox(width: AppSpacing.sm),
               Flexible(
                 child: Text(
-                  '${completed.toStringAsFixed(1)} / 144 Cr (${pct.toStringAsFixed(0)}%)',
+                  hasDegreeTarget
+                      ? '${completed.toStringAsFixed(1)} / ${totalDegreeCredits.toStringAsFixed(0)} Cr (${pct.toStringAsFixed(0)}%)'
+                      : '${completed.toStringAsFixed(1)} Cr Completed',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -538,48 +990,50 @@ class _ProgressScreenState extends State<ProgressScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          if (hasDegreeTarget) ...[
+            const SizedBox(height: 8),
 
-          // Segmented Bar
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: SizedBox(
-              height: 10,
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: completedFlex,
-                    child: Container(color: colors.brand),
-                  ),
-                  const SizedBox(width: 2),
-                  Expanded(
-                    flex: activeFlex,
-                    child: Container(color: colors.warning),
-                  ),
-                  const SizedBox(width: 2),
-                  Expanded(
-                    flex: remainingFlex,
-                    child: Container(color: colors.surface2),
-                  ),
-                ],
+            // Segmented Bar
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: SizedBox(
+                height: 10,
+                child: Row(
+                  children: [
+                    Expanded(
+                      flex: completedFlex,
+                      child: Container(color: colors.brand),
+                    ),
+                    const SizedBox(width: 2),
+                    Expanded(
+                      flex: activeFlex,
+                      child: Container(color: colors.warning),
+                    ),
+                    const SizedBox(width: 2),
+                    Expanded(
+                      flex: remainingFlex,
+                      child: Container(color: colors.surface2),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
+            const SizedBox(height: AppSpacing.sm),
 
-          // Legend Row
-          Wrap(
-            spacing: 12,
-            runSpacing: 4,
-            children: [
-              _buildLegendDot(colors.brand,
-                  'Completed ${completed.toStringAsFixed(1)} Cr', colors),
-              _buildLegendDot(colors.warning,
-                  'Active ${active.toStringAsFixed(1)} Cr', colors),
-              _buildLegendDot(colors.fgSubtle,
-                  'Remaining ${remaining.toStringAsFixed(1)} Cr', colors),
-            ],
-          ),
+            // Legend Row
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                _buildLegendDot(colors.brand,
+                    'Completed ${completed.toStringAsFixed(1)} Cr', colors),
+                _buildLegendDot(colors.warning,
+                    'Active ${active.toStringAsFixed(1)} Cr', colors),
+                _buildLegendDot(colors.fgSubtle,
+                    'Remaining ${remaining.toStringAsFixed(1)} Cr', colors),
+              ],
+            ),
+          ],
 
           const SizedBox(height: AppSpacing.lg),
           UcButton(
@@ -610,7 +1064,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
         Text(
           label,
           style: TextStyle(
-            fontSize: 11,
+            fontSize: 12,
             color: colors.fgMuted,
           ),
         ),
@@ -619,20 +1073,11 @@ class _ProgressScreenState extends State<ProgressScreen> {
   }
 
   Widget _buildSgpaTrajectoryCard(BuildContext context, AppColors colors) {
-    final isLive = SupabaseService.instance.isLiveMode;
-    final trajectoryData = isLive
-        ? (_history.isNotEmpty
-            ? _history
-                .map((s) => _SgpaPoint(s.semester, s.gpa, s.credits))
-                .toList()
-            : [ _SgpaPoint('Current', _cgpa, _completedCredits) ])
-        : const [
-            _SgpaPoint('Sem 1', 3.75, 19.5),
-            _SgpaPoint('Sem 2', 3.80, 20.0),
-            _SgpaPoint('Sem 3', 3.78, 19.5),
-            _SgpaPoint('Sem 4', 3.85, 20.0),
-            _SgpaPoint('Sem 5', 3.88, 19.5),
-          ];
+    final trajectoryData = _history.isNotEmpty
+        ? _history
+            .map((s) => _SgpaPoint(s.semester, s.gpa, s.credits))
+            .toList()
+        : [_SgpaPoint('Current', _cgpa, _completedCredits)];
 
     final safeIdx = _selectedSplineIndex.clamp(0, trajectoryData.length - 1);
     final currentPoint = trajectoryData[safeIdx];
@@ -688,7 +1133,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                     Text(
                       'Peak: ${peakGpa.toStringAsFixed(2)}',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: colors.success,
                       ),
@@ -715,12 +1160,12 @@ class _ProgressScreenState extends State<ProgressScreen> {
                 const SizedBox(width: 5),
                 Flexible(
                   child: Text(
-                    '${currentPoint.semester} • SGPA ${currentPoint.sgpa.toStringAsFixed(2)} • ${currentPoint.credits} Credits',
+                    '${currentPoint.semester} • ${_gradingScale == 'gpa_5' ? 'GPA' : 'SGPA'} ${currentPoint.sgpa.toStringAsFixed(2)}${(_gradingScale == 'gpa_5' && currentPoint.credits <= 0) ? '' : ' • ${currentPoint.credits} Credits'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: 'monospace',
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w600,
                       color: colors.fg,
                     ),
@@ -750,6 +1195,7 @@ class _ProgressScreenState extends State<ProgressScreen> {
                 painter: _SgpaSplineChartPainter(
                   points: trajectoryData,
                   selectedIndex: safeIdx,
+                  maxGpa: _maxGpa,
                   lineColor: colors.brand,
                   gridColor: colors.line,
                   textColor: colors.fgMuted,
@@ -763,14 +1209,19 @@ class _ProgressScreenState extends State<ProgressScreen> {
   }
 
   void _showGpaSimulator(BuildContext context, AppColors colors) {
-    final isLive = SupabaseService.instance.isLiveMode;
+    final userSem = AuthController.instance.user.semesterName?.trim();
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => _GpaSimulatorSheetContent(
           colors: colors,
-          initialCompletedCredits: isLive ? _completedCredits : 98.5,
-          initialCgpa: isLive ? _cgpa : 3.84,
+          initialCompletedCredits:
+              _gradedCredits > 0 ? _gradedCredits : _completedCredits,
+          initialCgpa: _cgpa,
+          initialCourses: _simCourses,
+          maxGpa: _maxGpa,
+          semesterLabel:
+              (userSem != null && userSem.isNotEmpty) ? userSem : 'Current Term',
         ),
       ),
     );
@@ -824,7 +1275,8 @@ class _CgpaRadialGaugePainter extends CustomPainter {
     );
 
     // Active sweep
-    final activeSweep = totalSweep * (cgpa / maxGpa).clamp(0.0, 1.0);
+    final safeMax = maxGpa > 0 ? maxGpa : 4.0;
+    final activeSweep = totalSweep * (cgpa / safeMax).clamp(0.0, 1.0);
     final activePaint = Paint()
       ..color = activeColor
       ..style = PaintingStyle.stroke
@@ -843,6 +1295,7 @@ class _CgpaRadialGaugePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _CgpaRadialGaugePainter oldDelegate) {
     return oldDelegate.cgpa != cgpa ||
+        oldDelegate.maxGpa != maxGpa ||
         oldDelegate.trackColor != trackColor ||
         oldDelegate.activeColor != activeColor;
   }
@@ -851,6 +1304,7 @@ class _CgpaRadialGaugePainter extends CustomPainter {
 class _SgpaSplineChartPainter extends CustomPainter {
   final List<_SgpaPoint> points;
   final int selectedIndex;
+  final double maxGpa;
   final Color lineColor;
   final Color gridColor;
   final Color textColor;
@@ -858,6 +1312,7 @@ class _SgpaSplineChartPainter extends CustomPainter {
   _SgpaSplineChartPainter({
     required this.points,
     required this.selectedIndex,
+    this.maxGpa = 4.0,
     required this.lineColor,
     required this.gridColor,
     required this.textColor,
@@ -872,16 +1327,17 @@ class _SgpaSplineChartPainter extends CustomPainter {
     final chartHeight = size.height - topPad - bottomPad;
     final width = size.width;
 
-    const minGpa = 3.0;
-    const maxGpa = 4.0;
+    const minGpa = 0.0;
+    final safeMaxGpa = maxGpa > 0 ? maxGpa : 4.0;
+    final step = safeMaxGpa / 4.0;
 
     // Horizontal Grid Lines
     final gridPaint = Paint()
       ..color = gridColor
       ..strokeWidth = 1.0;
 
-    for (double g = 3.0; g <= 4.0; g += 0.5) {
-      final y = topPad + chartHeight * (1.0 - (g - minGpa) / (maxGpa - minGpa));
+    for (double g = 0.0; g <= safeMaxGpa + 0.001; g += step) {
+      final y = topPad + chartHeight * (1.0 - (g - minGpa) / (safeMaxGpa - minGpa));
       canvas.drawLine(Offset(0, y), Offset(width, y), gridPaint);
     }
 
@@ -891,7 +1347,7 @@ class _SgpaSplineChartPainter extends CustomPainter {
       final x = points.length <= 1 ? width / 2 : (i / (points.length - 1)) * width;
       final y = topPad +
           chartHeight *
-              (1.0 - ((points[i].sgpa - minGpa) / (maxGpa - minGpa)).clamp(0.0, 1.0));
+              (1.0 - ((points[i].sgpa - minGpa) / (safeMaxGpa - minGpa)).clamp(0.0, 1.0));
       nodeCoords.add(Offset(x, y));
     }
 
@@ -953,7 +1409,7 @@ class _SgpaSplineChartPainter extends CustomPainter {
       textPainter.text = TextSpan(
         text: points[i].semester,
         style: TextStyle(
-          fontSize: 10,
+          fontSize: 12,
           fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
           color: isSel ? lineColor : textColor,
         ),
@@ -969,6 +1425,8 @@ class _SgpaSplineChartPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SgpaSplineChartPainter oldDelegate) {
     return oldDelegate.selectedIndex != selectedIndex ||
+        oldDelegate.maxGpa != maxGpa ||
+        oldDelegate.points != points ||
         oldDelegate.lineColor != lineColor;
   }
 }
@@ -977,6 +1435,7 @@ class _SimulatedCourse {
   final String code;
   final String title;
   final double credits;
+  final bool isOptionalSubject;
   double gradePoint;
 
   _SimulatedCourse({
@@ -984,6 +1443,7 @@ class _SimulatedCourse {
     required this.title,
     required this.credits,
     required this.gradePoint,
+    this.isOptionalSubject = false,
   });
 }
 
@@ -991,11 +1451,17 @@ class _GpaSimulatorSheetContent extends StatefulWidget {
   final AppColors colors;
   final double initialCompletedCredits;
   final double initialCgpa;
+  final List<_SimulatedCourse>? initialCourses;
+  final double maxGpa;
+  final String semesterLabel;
 
   const _GpaSimulatorSheetContent({
     required this.colors,
-    this.initialCompletedCredits = 98.5,
-    this.initialCgpa = 3.84,
+    this.initialCompletedCredits = 0.0,
+    this.initialCgpa = 0.0,
+    this.initialCourses,
+    this.maxGpa = 4.0,
+    this.semesterLabel = 'Current Term',
   });
 
   @override
@@ -1008,40 +1474,83 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
   late final double _priorCgpa;
 
   late final List<_SimulatedCourse> _courses;
+  late final List<double> _initialGradePoints;
 
   @override
   void initState() {
     super.initState();
     _priorCompletedCredits = widget.initialCompletedCredits;
     _priorCgpa = widget.initialCgpa;
-    _courses = [
-      _SimulatedCourse(
-          code: 'CSE-3101', title: 'Distributed Systems', credits: 3.0, gradePoint: 4.00),
-      _SimulatedCourse(
-          code: 'CSE-3102', title: 'Database Systems', credits: 3.0, gradePoint: 3.75),
-      _SimulatedCourse(
-          code: 'CSE-3205', title: 'Software Engineering', credits: 3.0, gradePoint: 3.50),
-      _SimulatedCourse(
-          code: 'CSE-3103', title: 'Algorithm Theory', credits: 3.0, gradePoint: 4.00),
-      _SimulatedCourse(
-          code: 'CSE-3104', title: 'Operating Systems Lab', credits: 1.5, gradePoint: 3.75),
-    ];
+    if (widget.initialCourses != null) {
+      _courses = widget.initialCourses!
+          .map((c) => _SimulatedCourse(
+                code: c.code,
+                title: c.title,
+                credits: c.credits,
+                gradePoint: c.gradePoint,
+                isOptionalSubject: c.isOptionalSubject,
+              ))
+          .toList();
+    } else {
+      _courses = [];
+    }
+    _initialGradePoints = _courses.map((c) => c.gradePoint).toList();
   }
 
   double get _projectedSgpa {
+    if (_courses.isEmpty) return 0.0;
+    if (widget.maxGpa >= 5.0) {
+      final entries = _courses.map((c) {
+        final gp = c.gradePoint.isFinite ? c.gradePoint.clamp(0.0, 5.0) : 0.0;
+        final letter = gp <= 0
+            ? 'F'
+            : (gp >= 5.0
+                ? 'A+'
+                : (gp >= 4.0
+                    ? 'A'
+                    : (gp >= 3.5
+                        ? 'A-'
+                        : (gp >= 3.0 ? 'B' : (gp >= 2.0 ? 'C' : 'D')))));
+        return BdSubjectScoreEntry(
+          courseCode: c.code,
+          courseTitle: c.title,
+          totalMarks: 0,
+          gpa: gp,
+          letterGrade: letter,
+          credits: c.credits,
+          isOptionalSubject: c.isOptionalSubject,
+          passedComponents: gp > 0,
+        );
+      }).toList();
+      final res = GradingEngine.calculateBdCombinedGpa(entries).finalGpa;
+      return (res.isFinite ? res : 0.0).clamp(0.0, widget.maxGpa);
+    }
+
     final totalCredits = _courses.fold(0.0, (sum, c) => sum + c.credits);
     final totalQualityPoints =
         _courses.fold(0.0, (sum, c) => sum + (c.credits * c.gradePoint));
-    return totalCredits > 0 ? totalQualityPoints / totalCredits : 0.0;
+    final raw = totalCredits > 0 ? totalQualityPoints / totalCredits : 0.0;
+    return (raw.isFinite ? raw : 0.0).clamp(0.0, widget.maxGpa);
   }
 
   double get _projectedCgpa {
+    if (widget.maxGpa >= 5.0) {
+      if (_courses.isEmpty) {
+        return (_priorCgpa.isFinite ? _priorCgpa : 0.0).clamp(0.0, widget.maxGpa);
+      }
+      final termGpa = _projectedSgpa;
+      if (_priorCgpa <= 0) return termGpa;
+      final avg = ((_priorCgpa + termGpa) / 2.0);
+      return (avg.isFinite ? avg : 0.0).clamp(0.0, widget.maxGpa);
+    }
+
     final priorQualityPoints = _priorCompletedCredits * _priorCgpa;
     final newQualityPoints =
         _courses.fold(0.0, (sum, c) => sum + (c.credits * c.gradePoint));
     final newCredits = _courses.fold(0.0, (sum, c) => sum + c.credits);
-    return (priorQualityPoints + newQualityPoints) /
-        (_priorCompletedCredits + newCredits);
+    final denom = _priorCompletedCredits + newCredits;
+    final raw = denom > 0 ? (priorQualityPoints + newQualityPoints) / denom : _priorCgpa;
+    return (raw.isFinite ? raw : 0.0).clamp(0.0, widget.maxGpa);
   }
 
   @override
@@ -1085,7 +1594,9 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                       child: Column(
                         children: [
                           Text(
-                            'Projected SGPA',
+                            widget.maxGpa >= 5.0
+                                ? 'Projected Term GPA'
+                                : 'Projected SGPA',
                             style: TextStyle(fontSize: 12, color: colors.fgMuted),
                           ),
                           const SizedBox(height: 4),
@@ -1094,13 +1605,13 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                             style: TextStyle(
                               fontFamily: 'monospace',
                               fontSize: 22,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w700,
                               color: colors.fg,
                             ),
                           ),
                           Text(
-                            'Semester 6',
-                            style: TextStyle(fontSize: 11, color: colors.fgSubtle),
+                            widget.semesterLabel,
+                            style: TextStyle(fontSize: 12, color: colors.fgSubtle),
                           ),
                         ],
                       ),
@@ -1124,7 +1635,7 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                                 style: TextStyle(
                                   fontFamily: 'monospace',
                                   fontSize: 22,
-                                  fontWeight: FontWeight.w800,
+                                  fontWeight: FontWeight.w700,
                                   color: colors.brand,
                                 ),
                               ),
@@ -1141,7 +1652,7 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                                 child: Text(
                                   '${delta >= 0 ? '+' : ''}${delta.toStringAsFixed(2)}',
                                   style: TextStyle(
-                                    fontSize: 10,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                     color: delta >= 0
                                         ? colors.success
@@ -1153,7 +1664,7 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                           ),
                           Text(
                             'Current: ${_priorCgpa.toStringAsFixed(2)}',
-                            style: TextStyle(fontSize: 11, color: colors.fgSubtle),
+                            style: TextStyle(fontSize: 12, color: colors.fgSubtle),
                           ),
                         ],
                       ),
@@ -1164,7 +1675,7 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
               const SizedBox(height: AppSpacing.lg),
 
               Text(
-                'Enrolled Semester Courses (13.5 Cr)',
+                'Enrolled Semester Courses (${_courses.fold(0.0, (s, c) => s + c.credits).toStringAsFixed(1)} Cr)',
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
@@ -1172,6 +1683,14 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                 ),
               ),
               const SizedBox(height: AppSpacing.sm),
+              if (_courses.isEmpty)
+                UcCard(
+                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  child: Text(
+                    'No enrolled or advised courses found for this semester yet.',
+                    style: TextStyle(fontSize: 13, color: colors.fgMuted),
+                  ),
+                ),
 
               // Course Grade Steppers
               ..._courses.map((course) {
@@ -1216,13 +1735,25 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 6,
-                          children: [
-                            _buildGradeOption('A+ (4.0)', 4.0, course, colors),
-                            _buildGradeOption('A (3.75)', 3.75, course, colors),
-                            _buildGradeOption('A- (3.5)', 3.50, course, colors),
-                            _buildGradeOption('B+ (3.25)', 3.25, course, colors),
-                            _buildGradeOption('B (3.0)', 3.00, course, colors),
-                          ],
+                          runSpacing: 6,
+                          children: widget.maxGpa >= 5.0
+                              ? [
+                                  _buildGradeOption('A+ (5.0)', 5.0, course, colors),
+                                  _buildGradeOption('A (4.0)', 4.0, course, colors),
+                                  _buildGradeOption('A- (3.5)', 3.5, course, colors),
+                                  _buildGradeOption('B (3.0)', 3.0, course, colors),
+                                  _buildGradeOption('C (2.0)', 2.0, course, colors),
+                                  _buildGradeOption('D (1.0)', 1.0, course, colors),
+                                  _buildGradeOption('F (0.0)', 0.0, course, colors),
+                                ]
+                              : [
+                                  _buildGradeOption('A+ (4.0)', 4.0, course, colors),
+                                  _buildGradeOption('A (3.75)', 3.75, course, colors),
+                                  _buildGradeOption('A- (3.5)', 3.50, course, colors),
+                                  _buildGradeOption('B+ (3.25)', 3.25, course, colors),
+                                  _buildGradeOption('B (3.0)', 3.00, course, colors),
+                                  _buildGradeOption('F (0.0)', 0.00, course, colors),
+                                ],
                         ),
                       ],
                     ),
@@ -1237,15 +1768,18 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
                     child: UcButton(
                       label: 'Reset to Actual',
                       variant: UcButtonVariant.secondary,
-                      onPressed: () {
-                        setState(() {
-                          _courses[0].gradePoint = 4.00;
-                          _courses[1].gradePoint = 3.75;
-                          _courses[2].gradePoint = 3.50;
-                          _courses[3].gradePoint = 4.00;
-                          _courses[4].gradePoint = 3.75;
-                        });
-                      },
+                      onPressed: _courses.isEmpty
+                          ? null
+                          : () {
+                              setState(() {
+                                for (int i = 0; i < _courses.length; i++) {
+                                  _courses[i].gradePoint =
+                                      i < _initialGradePoints.length
+                                          ? _initialGradePoints[i]
+                                          : 3.75;
+                                }
+                              });
+                            },
                     ),
                   ),
                   const SizedBox(width: AppSpacing.sm),
@@ -1285,7 +1819,7 @@ class _GpaSimulatorSheetContentState extends State<_GpaSimulatorSheetContent> {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
             color: isSelected ? Colors.white : colors.fg,
           ),

@@ -37,15 +37,12 @@ export const ConversationRow = memo(function ConversationRow({
         aria-current={isSelected ? "true" : undefined}
         className="w-full p-0.5 flex items-center gap-3 cursor-pointer text-left focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none rounded-xl"
       >
-        {/* Avatar with Active Dot */}
+        {/* Clean Avatar */}
         <div className="relative shrink-0">
           <Avatar
             name={conv.nickname || conv.name}
             size="md"
           />
-          {conv.isOnline && (
-            <span className="w-3 h-3 rounded-full bg-success border-2 border-surface absolute bottom-0 right-0" />
-          )}
         </div>
 
         {/* Metadata & Message Preview */}

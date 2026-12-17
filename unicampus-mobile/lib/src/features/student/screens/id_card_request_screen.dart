@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../widgets/common/uc_loading_indicator.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -102,6 +103,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
     });
 
     try {
+      await supabase.fetchSystemSettings().catchError((_) => null);
       final uid = supabase.currentUser?.id ?? _user.id;
       final rows = await supabase.fetchIdCardRequests(
         userId: SupabaseService.isValidUuid(uid) ? uid : null,
@@ -119,7 +121,10 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
           setState(() {
             _requests = rows.map(IdCardRequestItem.fromSupabase).toList();
           });
-        }, onError: (_) {});
+        }, onError: (e) {
+          if (!mounted) return;
+          setState(() => _error = 'ID card request sync error: $e');
+        });
       }
     } catch (e) {
       if (!mounted) return;
@@ -160,18 +165,17 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
           ? trx
           : '${_selectedMethod.toUpperCase()}-DEMO-$idSuffix';
     } else {
-      // Live Mode: never fabricate fake transaction IDs
+      // Live Mode: reissue requests must never self-mark paid/queued_for_print on client.
       paymentMethod = _selectedMethod;
-      if (trx.isNotEmpty) {
-        paymentStatus = 'paid';
-        status = 'queued_for_print';
-        paymentTrxId = trx;
-      } else {
-        paymentStatus = 'pending';
-        status = 'payment_pending';
-        paymentTrxId = null;
-      }
+      paymentStatus = 'pending';
+      status = 'payment_pending';
+      paymentTrxId = null;
     }
+
+    final resolvedDeptCode = (user.departmentCode?.trim().isNotEmpty == true)
+        ? user.departmentCode!.trim()
+        : (user.department.trim().isNotEmpty ? user.department.trim() : 'GEN');
+    final validThroughLabel = 'Dec ${DateTime.now().year + 1}';
 
     if (!isLive) {
       final created = IdCardRequestItem(
@@ -180,7 +184,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
         academicId: user.campusId,
         fullName: user.name,
         role: user.role.dbValue,
-        departmentCode: user.departmentCode ?? 'CSE',
+        departmentCode: resolvedDeptCode,
         departmentName: user.department,
         section: user.sectionName,
         semesterName: user.semesterName,
@@ -189,7 +193,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
         emergencyPhone: user.emergencyPhone,
         bloodGroup: user.bloodGroup,
         photoUrl: user.avatarUrl,
-        validThrough: 'Dec 2027',
+        validThrough: validThroughLabel,
         requestType: isReissue ? 'reissue' : 'initial',
         reason: isReissue ? _selectedReason : 'First-Time Issuance',
         reasonNote:
@@ -233,7 +237,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
         'academic_id': user.campusId,
         'full_name': user.name,
         'role': user.role == UserRole.teacher ? 'teacher' : 'student',
-        'department_code': user.departmentCode ?? 'CSE',
+        'department_code': resolvedDeptCode,
         'department_name': user.department,
         if (user.sectionName != null) 'section': user.sectionName,
         if (user.semesterName != null) 'semester_name': user.semesterName,
@@ -242,7 +246,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
         if (user.emergencyPhone != null) 'emergency_phone': user.emergencyPhone,
         if (user.bloodGroup != null) 'blood_group': user.bloodGroup,
         if (user.avatarUrl.isNotEmpty) 'photo_url': user.avatarUrl,
-        'valid_through': 'Dec 2027',
+        'valid_through': validThroughLabel,
         'request_type': isReissue ? 'reissue' : 'initial',
         'reason': isReissue ? _selectedReason : 'First-Time Issuance',
         if (_noteCtrl.text.trim().isNotEmpty)
@@ -301,7 +305,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
       ),
       body: SafeArea(
         child: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? const UcLoadingIndicator()
             : RefreshIndicator(
                 onRefresh: _loadData,
                 child: SingleChildScrollView(
@@ -314,15 +318,29 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                         UcCard(
                           backgroundColor: colors.dangerSoft,
                           borderColor: colors.danger,
-                          child: Text(
-                            _error!,
-                            style: TextStyle(fontSize: 12, color: colors.danger),
+                          child: Row(
+                            children: [
+                              Icon(Icons.error_outline,
+                                  size: 18, color: colors.danger),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Text(
+                                  _error!,
+                                  style: TextStyle(
+                                      fontSize: 12, color: colors.danger),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _loadData,
+                                child: const Text('Retry'),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: AppSpacing.md),
                       ],
                       // Digital ID Front/Back Card
-                      _buildDigitalIdCard(colors, user),
+                      _buildDigitalIdCard(colors, user, latest),
                       const SizedBox(height: AppSpacing.sm),
                       UcButton(
                         label: _showFront
@@ -368,7 +386,18 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
     );
   }
 
-  Widget _buildDigitalIdCard(AppColors colors, UserProfile user) {
+  Widget _buildDigitalIdCard(
+    AppColors colors,
+    UserProfile user,
+    IdCardRequestItem? latest,
+  ) {
+    final termParts = [
+      if (user.semesterName?.trim().isNotEmpty == true)
+        user.semesterName!.trim(),
+      if (user.sectionName?.trim().isNotEmpty == true) user.sectionName!.trim(),
+    ];
+    final termDisplay = termParts.isNotEmpty ? termParts.join(' • ') : 'Not set';
+
     return UcCard(
       borderRadius: AppRadius.xl,
       borderColor: colors.brand.withValues(alpha: 0.35),
@@ -381,8 +410,9 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                   runSpacing: AppSpacing.xs,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    const UcBadge(
-                      label: 'DHAKA CITY COLLEGE',
+                    UcBadge(
+                      label:
+                          SupabaseService.instance.institutionName.toUpperCase(),
                       variant: UcBadgeVariant.brand,
                     ),
                     UcBadge(
@@ -392,10 +422,15 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                   ],
                 ),
                 const SizedBox(height: AppSpacing.md),
-                Text(user.name, style: AppTypography.screenTitle(context)),
+                Text(
+                  user.name.isNotEmpty ? user.name : 'Campus Member',
+                  style: AppTypography.screenTitle(context),
+                ),
                 const SizedBox(height: 2),
                 Text(
-                  user.department,
+                  user.department.isNotEmpty
+                      ? user.department
+                      : (user.departmentCode ?? '—'),
                   style: AppTypography.metadata(context),
                 ),
                 const SizedBox(height: AppSpacing.sm),
@@ -410,7 +445,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                     border: Border.all(color: colors.line),
                   ),
                   child: Text(
-                    'ID: ${user.campusId}',
+                    'ID: ${user.campusId.isNotEmpty ? user.campusId : '—'}',
                     style: AppTypography.monospace(
                       context,
                       color: colors.brand,
@@ -447,13 +482,15 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                 _detailRow(
                   colors,
                   'Blood Group',
-                  user.bloodGroup ?? 'O+',
+                  (user.bloodGroup?.trim().isNotEmpty == true)
+                      ? user.bloodGroup!.trim()
+                      : 'Not set',
                 ),
                 const SizedBox(height: 6),
                 _detailRow(
                   colors,
                   'Emergency Phone',
-                  user.emergencyPhone ?? user.phone ?? '+880 1711-223344',
+                  user.emergencyPhone ?? user.phone ?? 'Not provided',
                 ),
                 const SizedBox(height: 6),
                 _detailRow(
@@ -463,10 +500,14 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                       : 'Semester / Section',
                   user.role == UserRole.teacher
                       ? (user.designation ?? 'Faculty Member')
-                      : '${user.semesterName ?? 'Enrolled'} • ${user.sectionName ?? 'Section A'}',
+                      : termDisplay,
                 ),
                 const SizedBox(height: 6),
-                _detailRow(colors, 'Valid Through', 'December 2027'),
+                _detailRow(
+                  colors,
+                  'Valid Through',
+                  latest?.validThrough ?? 'Active Enrollment',
+                ),
                 const SizedBox(height: AppSpacing.md),
                 Container(
                   width: double.infinity,
@@ -477,7 +518,7 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                     border: Border.all(color: colors.line),
                   ),
                   child: Text(
-                    '*LIB-${user.campusId}*',
+                    '*LIB-${user.campusId.isNotEmpty ? user.campusId : '—'}*',
                     textAlign: TextAlign.center,
                     style: AppTypography.monospace(context),
                   ),
@@ -678,12 +719,26 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
             ),
             if (isLive) ...[
               const SizedBox(height: AppSpacing.md),
-              TextField(
-                controller: _trxCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Verified Payment TrxID (Optional)',
-                  hintText: 'Leave blank to submit as Payment Pending at Accounts',
-                  border: OutlineInputBorder(),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(AppSpacing.md),
+                decoration: BoxDecoration(
+                  color: colors.surface2,
+                  borderRadius: AppRadius.roundedSm,
+                  border: Border.all(color: colors.line),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.info_outline, size: 18, color: colors.brand),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        'Live Mode reissue requests start as Payment Pending and are queued for print after gateway or Accounts verification.',
+                        style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],

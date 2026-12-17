@@ -6,6 +6,10 @@ import {
 } from "@/lib/scalability/rateLimiter";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
 import { createSupabaseProxyClient } from "@/lib/supabase/server";
+import {
+  ROLE_PREVIEW_COOKIE_NAME,
+  resolveCrossRoleRedirect,
+} from "@/lib/routeAccess";
 
 /**
  * Next.js 16 Request Proxy — Distributed API Rate-Limiting & Server-Side Route Protection
@@ -19,6 +23,7 @@ import { createSupabaseProxyClient } from "@/lib/supabase/server";
 const PROTECTED_PREFIXES = [
   "/admin",
   "/teacher",
+  "/student",
   "/dashboard",
   "/profile",
   "/routine",
@@ -131,23 +136,15 @@ export async function proxy(req: NextRequest) {
       return redirectRes;
     };
 
-    if (
-      (pathname === "/admin" || pathname.startsWith("/admin/")) &&
-      profile.role !== "admin"
-    ) {
-      const fallback =
-        profile.role === "teacher" ? "/teacher/dashboard" : "/dashboard";
+    const isPreviewingStudent =
+      profile.role === "admin" &&
+      req.cookies.get(ROLE_PREVIEW_COOKIE_NAME)?.value === "student";
+    const crossRoleRedirect = resolveCrossRoleRedirect(pathname, profile.role, {
+      isPreviewingStudent,
+    });
+    if (crossRoleRedirect) {
       return copyRefreshedCookies(
-        NextResponse.redirect(new URL(fallback, req.url))
-      );
-    }
-
-    if (
-      (pathname === "/teacher" || pathname.startsWith("/teacher/")) &&
-      profile.role === "student"
-    ) {
-      return copyRefreshedCookies(
-        NextResponse.redirect(new URL("/dashboard", req.url))
+        NextResponse.redirect(new URL(crossRoleRedirect, req.url))
       );
     }
 
@@ -164,6 +161,8 @@ export const config = {
     "/admin",
     "/teacher/:path*",
     "/teacher",
+    "/student/:path*",
+    "/student",
     "/dashboard/:path*",
     "/dashboard",
     "/profile/:path*",

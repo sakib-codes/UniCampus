@@ -4,6 +4,7 @@ import React from "react";
 import { Printer, GraduationCap } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import { 
   CANONICAL_STUDENT, 
   CANONICAL_FACULTY, 
@@ -36,6 +37,7 @@ export function AdvisingSlipModal({
   batch = CANONICAL_STUDENT.batch,
   advisorName = CANONICAL_FACULTY.name,
 }: AdvisingSlipModalProps) {
+  const branding = useInstitutionBranding();
   const items = selectedItems.map((item) => {
     const course = offerings.find((c) => c.code === item.courseCode);
     const section = course?.sections.find((s) => s.id === item.sectionId);
@@ -79,10 +81,10 @@ export function AdvisingSlipModal({
               </div>
               <div>
                 <h2 className="text-lg font-bold text-fg leading-tight">
-                  UniCampus University of Technology
+                  {branding.name}
                 </h2>
                 <p className="text-xs text-fg-muted font-medium">
-                  Office of the Registrar • Directorate of Academic Records
+                  {branding.tagline} • Office of the Registrar
                 </p>
                 <p className="text-[11px] text-fg-subtle">
                   Official Course Registration Slip • {ACTIVE_TERM}
@@ -92,7 +94,7 @@ export function AdvisingSlipModal({
 
             <div className="text-right text-xs space-y-0.5 shrink-0">
               <span className="inline-block px-2 py-0.5 rounded font-mono font-bold bg-surface-2 text-fg border border-line">
-                REF: ADV-2026-0894
+                REF: ADV-{new Date().getFullYear()}-{studentId.slice(-4) || "0001"}
               </span>
               <p className="text-[11px] text-fg-muted">
                 Status:{" "}

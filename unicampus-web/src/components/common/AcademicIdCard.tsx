@@ -493,7 +493,7 @@ export function AcademicIdCard({
                 <div className="flex items-center justify-between gap-2 py-1.5">
                   <span className="text-fg-muted">Emergency</span>
                   <span className="font-medium text-fg tabular-nums">
-                    {emergencyPhone || phone || "+880 9612-800900"}
+                    {emergencyPhone || phone || "Not provided"}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 py-1.5">
@@ -521,7 +521,7 @@ export function AcademicIdCard({
                 <p className="font-semibold text-fg">{branding.name}</p>
                 <p className="leading-snug">{branding.tagline}</p>
                 <p className="tabular-nums">
-                  registrar@unicampus.edu · +880 9612-800900
+                  Office of the Registrar · Academic Registry
                 </p>
               </div>
 
@@ -530,7 +530,7 @@ export function AcademicIdCard({
                 <div className="flex items-end justify-between gap-2">
                   <div className="space-y-0.5">
                     <p className="text-xs italic font-semibold text-fg/80">
-                      Prof. A. K. M. Karim
+                      Registrar
                     </p>
                     <p className="text-[10px] text-fg-muted border-t border-line pt-0.5">
                       Authorized Registrar Signature

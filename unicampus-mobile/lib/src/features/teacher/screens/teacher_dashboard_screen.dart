@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
+import '../../../widgets/common/uc_animated_counter.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
@@ -14,46 +15,94 @@ class TeacherDashboardScreen extends StatefulWidget {
 
   const TeacherDashboardScreen({super.key, this.onNavigate});
 
+  @visibleForTesting
+  static ({
+    List<Map<String, dynamic>> sessions,
+    List<Map<String, dynamic>> grades,
+    List<Map<String, dynamic>> attendance,
+    Set<String> courseCodes,
+  }) scopeTeacherDashboardData({
+    required String teacherUid,
+    required List<RoutineSlot> routines,
+    required List<Map<String, dynamic>> allSessions,
+    required List<Map<String, dynamic>> allGrades,
+    required List<Map<String, dynamic>> allAttendance,
+  }) {
+    final myCourseCodes = routines
+        .map((r) => AdvisingEngine.normalizeCourseCode(r.courseCode))
+        .where((c) => c.isNotEmpty)
+        .toSet();
+    final mySessions = allSessions.where((s) {
+      final iid = (s['instructor_id'] ?? '').toString().trim();
+      final code = AdvisingEngine.normalizeCourseCode(
+        (s['course_code'] ?? '').toString(),
+      );
+      return (SupabaseService.isValidUuid(teacherUid) && iid == teacherUid) ||
+          (code.isNotEmpty && myCourseCodes.contains(code));
+    }).toList();
+    final mySessionIds = mySessions
+        .map((s) => (s['id'] ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+
+    final scopedGrades = myCourseCodes.isEmpty
+        ? const <Map<String, dynamic>>[]
+        : allGrades
+            .where((g) => myCourseCodes.contains(
+                  AdvisingEngine.normalizeCourseCode(
+                    SchemaNormalizer.subjectCode(g, normalize: false),
+                  ),
+                ))
+            .toList();
+    final scopedAttendance = mySessionIds.isEmpty
+        ? const <Map<String, dynamic>>[]
+        : allAttendance
+            .where(
+              (r) => mySessionIds.contains((r['session_id'] ?? '').toString()),
+            )
+            .toList();
+
+    return (
+      sessions: mySessions,
+      grades: scopedGrades,
+      attendance: scopedAttendance,
+      courseCodes: myCourseCodes,
+    );
+  }
+
   @override
   State<TeacherDashboardScreen> createState() => _TeacherDashboardScreenState();
 }
 
 class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
-  List<RoutineSlot> _routines = List.from(MockData.todayRoutine);
-  List<Map<String, dynamic>> _inquiries = [
-    {
-      'id': 'inq_demo_1',
-      'student_name': 'Tanvir Hossain',
-      'student_id': '2023-1-60-042',
-      'course_code': 'CSE-3101',
-      'subject': 'Lab 04 Raft Timeout Question',
-      'message': 'Should heartbeat jitter exceed 150ms during leader failover?',
-      'inquiry_type': 'general',
-      'status': 'open',
-    },
-    {
-      'id': 'inq_demo_2',
-      'student_name': 'Sadia Afrin',
-      'student_id': '2023-1-60-015',
-      'course_code': 'CSE-3101',
-      'subject': 'Medical Leave Request for Lab 05',
-      'message': 'Submitting hospital slip for Thursday morning lab slot.',
-      'inquiry_type': 'medical',
-      'status': 'open',
-    },
-  ];
+  List<RoutineSlot> _routines = const [];
+  List<Map<String, dynamic>> _inquiries = [];
   List<Map<String, dynamic>> _liveSessions = const [];
   List<Map<String, dynamic>> _grades = const [];
   List<Map<String, dynamic>> _attendanceRecords = const [];
+  Set<String> _myCourseCodes = const {};
+  String? _loadError;
   StreamSubscription<List<Map<String, dynamic>>>? _sessionsSub;
   StreamSubscription<List<Map<String, dynamic>>>? _inquiriesSub;
+
+  List<RoutineSlot> get _todaysRoutines {
+    const weekdays = <int, String>{
+      DateTime.monday: 'monday',
+      DateTime.tuesday: 'tuesday',
+      DateTime.wednesday: 'wednesday',
+      DateTime.thursday: 'thursday',
+      DateTime.friday: 'friday',
+      DateTime.saturday: 'saturday',
+      DateTime.sunday: 'sunday',
+    };
+    final todayName = weekdays[DateTime.now().weekday] ?? '';
+    return _routines.where((r) => r.day.trim().toLowerCase() == todayName).toList();
+  }
 
   @override
   void initState() {
     super.initState();
     if (SupabaseService.instance.isLiveMode) {
-      _routines = const [];
-      _inquiries = [];
       _initLiveStreams();
     }
   }
@@ -66,7 +115,15 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
     _sessionsSub?.cancel();
     _sessionsSub = supabase.streamAttendanceSessions().listen((rows) {
       if (!mounted) return;
-      setState(() => _liveSessions = rows);
+      final scoped = rows.where((s) {
+        final iid = (s['instructor_id'] ?? '').toString().trim();
+        final code = AdvisingEngine.normalizeCourseCode(
+          (s['course_code'] ?? '').toString(),
+        );
+        return (SupabaseService.isValidUuid(uid) && iid == uid) ||
+            (code.isNotEmpty && _myCourseCodes.contains(code));
+      }).toList();
+      setState(() => _liveSessions = scoped);
     }, onError: (_) {});
 
     _inquiriesSub?.cancel();
@@ -112,15 +169,29 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
             .toList();
       }
 
+      final loadedRoutines = routineRows.map(RoutineSlot.fromSupabase).toList();
+      final scoped = TeacherDashboardScreen.scopeTeacherDashboardData(
+        teacherUid: uid,
+        routines: loadedRoutines,
+        allSessions: results[4],
+        allGrades: results[2],
+        allAttendance: results[3],
+      );
+
       if (!mounted) return;
       setState(() {
-        _routines = routineRows.map(RoutineSlot.fromSupabase).toList();
+        _loadError = null;
+        _routines = loadedRoutines;
         _inquiries = List<Map<String, dynamic>>.from(results[1]);
-        _grades = results[2];
-        _attendanceRecords = results[3];
-        _liveSessions = results[4];
+        _myCourseCodes = scoped.courseCodes;
+        _grades = scoped.grades;
+        _attendanceRecords = scoped.attendance;
+        _liveSessions = scoped.sessions;
       });
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = e.toString());
+    }
   }
 
   @override
@@ -139,13 +210,10 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
       listenable: AuthController.instance,
       builder: (context, _) {
         final user = AuthController.instance.user;
-        final displayName = isLive ? user.name : 'Dr. Rafiqul Islam';
-        final displaySub = isLive
-            ? (user.designation ?? user.department)
-            : 'Head of CSE • Associate Professor';
-        final availability = isLive
-            ? (user.availabilityStatus ?? 'IN OFFICE').toUpperCase()
-            : 'IN OFFICE';
+        final displayName = user.name.isNotEmpty ? user.name : 'Faculty';
+        final displaySub = user.designation ?? user.department;
+        final availability =
+            (user.availabilityStatus ?? 'IN OFFICE').toUpperCase();
 
         return RefreshIndicator(
           color: colors.brand,
@@ -208,7 +276,30 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                         ],
                       ),
                       const SizedBox(height: AppSpacing.lg),
-
+                      if (_loadError != null) ...[
+                        UcCard(
+                          padding: const EdgeInsets.all(AppSpacing.md),
+                          child: Row(
+                            children: [
+                              Icon(Icons.error_outline, color: colors.danger, size: 18),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Text(
+                                  'Unable to sync faculty dashboard: $_loadError',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 12, color: colors.danger),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _refreshLiveData,
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                      ],
                       // 1. Active Class Command Card
                       _buildActiveClassCard(context, colors, isLive),
 
@@ -248,29 +339,21 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
         _liveSessions.where((s) => s['is_live'] == true).firstOrNull;
     final firstSlot = _routines.isNotEmpty ? _routines.first : null;
 
-    final badgeText = isLive
-        ? (activeSession != null ? 'SESSION ACTIVE' : 'NEXT CLASS')
-        : 'SESSION ACTIVE';
-    final courseMeta = isLive
-        ? (activeSession != null
-            ? '${activeSession['course_code'] ?? 'COURSE'} • ${activeSession['section'] ?? 'Section A'}'
-            : (firstSlot != null
-                ? '${firstSlot.courseCode} • ${firstSlot.section}'
-                : 'No Active Session'))
-        : 'CSE-3101 • Section A';
-    final titleText = isLive
-        ? (activeSession?['course_title'] ??
-                firstSlot?.courseTitle ??
-                'Start an Attendance Session')
-            .toString()
-        : 'Distributed Systems & Consensus';
-    final subText = isLive
-        ? (activeSession != null
-            ? '${activeSession['room'] ?? 'Campus Room'} • ${activeSession['total_enrolled'] ?? 0} Enrolled'
-            : (firstSlot != null
-                ? '${firstSlot.room} • ${firstSlot.startTime} – ${firstSlot.endTime}'
-                : 'Tap below to open Dynamic QR Hub'))
-        : 'Room 502 • 52 Enrolled Students • 09:00 – 10:30 AM';
+    final badgeText = activeSession != null ? 'SESSION ACTIVE' : 'NEXT CLASS';
+    final courseMeta = activeSession != null
+        ? '${activeSession['course_code'] ?? 'COURSE'} • ${activeSession['section'] ?? 'Section A'}'
+        : (firstSlot != null
+            ? '${firstSlot.courseCode} • ${firstSlot.section}'
+            : 'No Active Session');
+    final titleText = (activeSession?['course_title'] ??
+            firstSlot?.courseTitle ??
+            'Start an Attendance Session')
+        .toString();
+    final subText = activeSession != null
+        ? '${activeSession['room'] ?? 'Campus Room'} • ${activeSession['total_enrolled'] ?? 0} Enrolled'
+        : (firstSlot != null
+            ? '${firstSlot.room} • ${firstSlot.startTime} – ${firstSlot.endTime}'
+            : 'Tap below to open Dynamic QR Hub');
 
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.lg),
@@ -347,9 +430,8 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
           const SizedBox(height: AppSpacing.lg),
           LayoutBuilder(
             builder: (context, constraints) {
-              final rosterLabel = isLive
-                  ? 'Roster (${activeSession?['total_enrolled'] ?? _attendanceRecords.length})'
-                  : 'Roster (52)';
+              final rosterLabel =
+                  'Roster (${activeSession?['total_enrolled'] ?? _attendanceRecords.length})';
               if (constraints.maxWidth < 280) {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -466,26 +548,24 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
     AppColors colors,
     bool isLive,
   ) {
-    final classesLabel = isLive ? '${_routines.length} Lectures' : '3 Lectures';
+    final todaysRoutines = _todaysRoutines;
+    final classesCount = todaysRoutines.length;
     final pendingGradesCount =
         _grades.where((g) => g['is_submitted'] != true).length;
-    final pendingGradesLabel =
-        isLive ? '$pendingGradesCount Pending' : '18 Submissions';
+    final pendingGradesLabel = '$pendingGradesCount Pending';
     final openInquiriesCount =
         _inquiries.where((i) => i['status'] == 'open').length;
-    final inquiriesLabel = isLive ? '$openInquiriesCount Open' : '4 Unread';
+    final inquiriesLabel = '$openInquiriesCount Open';
 
-    String avgAttLabel = '91.2%';
-    if (isLive) {
-      if (_attendanceRecords.isEmpty) {
-        avgAttLabel = '0.0%';
-      } else {
-        final present = _attendanceRecords
-            .where((r) => r['status'] == 'present' || r['status'] == 'late')
-            .length;
-        final pct = (present / _attendanceRecords.length) * 100;
-        avgAttLabel = '${pct.toStringAsFixed(1)}%';
-      }
+    double avgAttPct = 0.0;
+    if (_attendanceRecords.isNotEmpty) {
+      final present = _attendanceRecords
+          .where((r) =>
+              r['status'] == 'present' ||
+              r['status'] == 'late' ||
+              r['status'] == 'excused')
+          .length;
+      avgAttPct = (present / _attendanceRecords.length) * 100;
     }
 
     final width = MediaQuery.sizeOf(context).width;
@@ -511,15 +591,17 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: colors.fgMuted)),
-              Text(classesLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: colors.fg)),
+              UcAnimatedCounter(
+                value: classesCount,
+                suffix: ' Lectures',
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  color: colors.fg,
+                ),
+              ),
               Text(
-                isLive ? 'Synced with Timetable' : '1 Completed • 2 Remaining',
+                'Synced with Timetable',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: colors.brand),
@@ -542,22 +624,28 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Flexible(
-                    child: Text(avgAttLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: colors.fg)),
+                    child: UcAnimatedCounter(
+                      value: avgAttPct,
+                      decimalPlaces: 1,
+                      suffix: '%',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: colors.fg,
+                      ),
+                    ),
                   ),
                   const SizedBox(width: 4),
-                  const UcBadge(label: '+2.4%', variant: UcBadgeVariant.success),
+                  UcBadge(
+                    label: '${_attendanceRecords.length} Logs',
+                    variant: _attendanceRecords.isNotEmpty
+                        ? UcBadgeVariant.success
+                        : UcBadgeVariant.neutral,
+                  ),
                 ],
               ),
               Text(
-                isLive
-                    ? '${_liveSessions.length} Recorded Sessions'
-                    : 'Across 3 Course Sections',
+                '${_liveSessions.length} Recorded Sessions',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: colors.fgMuted),
@@ -595,7 +683,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
                 ],
               ),
               Text(
-                isLive ? 'Tap to open Gradebook' : 'Lab 04 Raft Consensus',
+                'Tap to open Gradebook',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: colors.fgMuted),
@@ -710,6 +798,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
   }
 
   Widget _buildTeachingSchedule(BuildContext context, AppColors colors) {
+    final todaysRoutines = _todaysRoutines;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -722,7 +811,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
           ),
         ),
         const SizedBox(height: AppSpacing.md),
-        if (_routines.isEmpty)
+        if (todaysRoutines.isEmpty)
           UcCard(
             padding: const EdgeInsets.all(AppSpacing.lg),
             child: Text(
@@ -731,7 +820,7 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
             ),
           )
         else
-          ..._routines.map((slot) {
+          ...todaysRoutines.map((slot) {
             return Padding(
               padding: const EdgeInsets.only(bottom: AppSpacing.sm),
               child: UcCard(
@@ -1058,10 +1147,10 @@ class _StudentInquiriesReviewSheetState
                                 runSpacing: 4,
                                 children: [
                                   if (status != 'closed')
-                                    OutlinedButton(
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(44, 44),
-                                      ),
+                                    UcButton(
+                                      label: 'Reply',
+                                      variant: UcButtonVariant.outline,
+                                      height: 44,
                                       onPressed: _busy
                                           ? null
                                           : () => setState(() {
@@ -1070,13 +1159,12 @@ class _StudentInquiriesReviewSheetState
                                                     (inq['reply_text'] ?? '')
                                                         .toString();
                                               }),
-                                      child: const Text('Reply'),
                                     ),
                                   if (canApprove)
-                                    OutlinedButton(
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(44, 44),
-                                      ),
+                                    UcButton(
+                                      label: 'Approve',
+                                      variant: UcButtonVariant.outline,
+                                      height: 44,
                                       onPressed: _busy
                                           ? null
                                           : () async {
@@ -1108,7 +1196,6 @@ class _StudentInquiriesReviewSheetState
                                                 }
                                               }
                                             },
-                                      child: const Text('Approve'),
                                     ),
                                   if (status != 'closed')
                                     TextButton(

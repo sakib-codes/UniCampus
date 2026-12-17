@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/i18n.dart';
 import '../../core/models/user_role.dart';
 import '../../core/theme.dart';
 import '../../features/auth/controllers/auth_controller.dart';
@@ -44,96 +45,96 @@ class BottomNavBar extends StatelessWidget {
   List<_NavTabSpec> _itemsForRole(UserRole role) {
     switch (role) {
       case UserRole.student:
-        return const [
+        return [
           _NavTabSpec(
             icon: Icons.home_outlined,
             activeIcon: Icons.home_rounded,
-            label: 'Home',
+            label: AppLocale.pick('Home', 'হোম'),
           ),
           _NavTabSpec(
             icon: Icons.calendar_today_outlined,
             activeIcon: Icons.calendar_today_rounded,
-            label: 'Routine',
+            label: AppLocale.tr('nav.routine'),
           ),
           _NavTabSpec(
             icon: Icons.leaderboard_outlined,
             activeIcon: Icons.leaderboard_rounded,
-            label: 'Progress',
+            label: AppLocale.tr('nav.progress'),
           ),
           _NavTabSpec(
             icon: Icons.campaign_outlined,
             activeIcon: Icons.campaign_rounded,
-            label: 'Notices',
+            label: AppLocale.tr('nav.notices'),
             badgeKey: 'notices',
           ),
           _NavTabSpec(
             icon: Icons.widgets_outlined,
             activeIcon: Icons.widgets_rounded,
-            label: 'More',
+            label: AppLocale.tr('nav.more'),
             badgeKey: 'messages',
           ),
         ];
 
       case UserRole.teacher:
-        return const [
+        return [
           _NavTabSpec(
             icon: Icons.home_outlined,
             activeIcon: Icons.home_rounded,
-            label: 'Home',
+            label: AppLocale.pick('Home', 'হোম'),
           ),
           _NavTabSpec(
             icon: Icons.qr_code_scanner_rounded,
             activeIcon: Icons.qr_code_scanner_rounded,
-            label: 'Attendance',
+            label: AppLocale.tr('nav.attendance'),
             badgeKey: 'live_attendance',
             isLiveDot: true,
           ),
           _NavTabSpec(
             icon: Icons.fact_check_outlined,
             activeIcon: Icons.fact_check_rounded,
-            label: 'Grades',
+            label: AppLocale.tr('nav.grades'),
           ),
           _NavTabSpec(
             icon: Icons.calendar_today_outlined,
             activeIcon: Icons.calendar_today_rounded,
-            label: 'Routine',
+            label: AppLocale.tr('nav.routine'),
           ),
           _NavTabSpec(
             icon: Icons.widgets_outlined,
             activeIcon: Icons.widgets_rounded,
-            label: 'More',
+            label: AppLocale.tr('nav.more'),
             badgeKey: 'messages',
           ),
         ];
 
       case UserRole.admin:
-        return const [
+        return [
           _NavTabSpec(
             icon: Icons.space_dashboard_outlined,
             activeIcon: Icons.space_dashboard_rounded,
-            label: 'Overview',
+            label: AppLocale.pick('Overview', 'সারসংক্ষেপ'),
           ),
           _NavTabSpec(
             icon: Icons.group_outlined,
             activeIcon: Icons.group_rounded,
-            label: 'Users',
+            label: AppLocale.tr('nav.users'),
             badgeKey: 'pending_users',
             isDangerBadge: true,
           ),
           _NavTabSpec(
             icon: Icons.calendar_today_outlined,
             activeIcon: Icons.calendar_today_rounded,
-            label: 'Routine',
+            label: AppLocale.tr('nav.routine'),
           ),
           _NavTabSpec(
             icon: Icons.campaign_outlined,
             activeIcon: Icons.campaign_rounded,
-            label: 'Broadcasts',
+            label: AppLocale.pick('Broadcasts', 'ঘোষণা'),
           ),
           _NavTabSpec(
             icon: Icons.widgets_outlined,
             activeIcon: Icons.widgets_rounded,
-            label: 'More',
+            label: AppLocale.tr('nav.more'),
             badgeKey: 'messages',
           ),
         ];
@@ -144,11 +145,15 @@ class BottomNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final role = AuthController.instance.currentRole;
-    final items = _itemsForRole(role);
 
-    return ValueListenableBuilder<Map<String, int>>(
-      valueListenable: AdaptivePortalShell.notificationBadges,
-      builder: (context, badges, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        AdaptivePortalShell.notificationBadges,
+        AppLocale.localeNotifier,
+      ]),
+      builder: (context, _) {
+        final badges = AdaptivePortalShell.notificationBadges.value;
+        final items = _itemsForRole(role);
         return SafeArea(
           top: false,
           child: Padding(

@@ -4,6 +4,7 @@ import { Select } from "@/components/ui/Select";
 
 import React, { useState, useMemo } from "react";
 import {
+  AlertCircle,
   Download,
   Send,
   ChevronDown,
@@ -16,18 +17,17 @@ import {
 import { Collapse } from "@/components/ui/Collapse";
 import { Modal } from "@/components/ui/Modal";
 import { adminService } from "@/lib/services/adminService";
-import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { studentPaymentService } from "@/lib/services/studentPaymentService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import type {
   Department,
   FeeCategory,
-  OrdinalSemesterName,
   PaymentTransaction,
 } from "@/types/admin";
 import type { DeptProgressItem } from "./FinanceOverviewTab";
 
 interface SemesterRowData {
-  semName: OrdinalSemesterName;
+  semName: string;
   semTxns: PaymentTransaction[];
   enrolledStudentsCount: number;
   expectedTuition: number;
@@ -41,8 +41,8 @@ interface SemesterDuesAccordionProps {
   data: SemesterRowData;
   deptName: string;
   isExpanded: boolean;
-  onToggle: (sem: OrdinalSemesterName) => void;
-  onOpenReminder: (sem: OrdinalSemesterName) => void;
+  onToggle: (sem: string) => void;
+  onOpenReminder: (sem: string) => void;
   onViewReceipt: (t: PaymentTransaction) => void;
 }
 
@@ -228,12 +228,12 @@ interface SemesterDuesTabProps {
   currentDeptObj: Department;
   currentDeptProgress: DeptProgressItem;
   departmentTransactions: PaymentTransaction[];
-  expandedSemester: OrdinalSemesterName | null;
-  onToggleSemester: (sem: OrdinalSemesterName) => void;
-  onOpenReminder: (sem: OrdinalSemesterName) => void;
+  expandedSemester: string | null;
+  onToggleSemester: (sem: string) => void;
+  onOpenReminder: (sem: string) => void;
   onExportDeptCsv: () => void;
   onViewReceipt: (t: PaymentTransaction) => void;
-  reminderModalSemester: OrdinalSemesterName | null;
+  reminderModalSemester: string | null;
   onCloseReminderModal: () => void;
   overdueStudentsInSelectedSemester: PaymentTransaction[];
   onSendDueReminders: (channel: string) => void;
@@ -259,55 +259,68 @@ export function SemesterDuesTab({
   const [reminderChannel, setReminderChannel] = useState<"portal_standard" | "portal_urgent">("portal_standard");
   const [isAdjustmentModalOpen, setIsAdjustmentModalOpen] = useState(false);
   const [adjType, setAdjType] = useState<"custom_fee" | "waiver">("custom_fee");
-  const [adjStudentId, setAdjStudentId] = useState<string>(CANONICAL_STUDENT.studentId);
+  const [adjStudentId, setAdjStudentId] = useState<string>("");
   const [adjCategory, setAdjCategory] = useState<FeeCategory>("Late Fine");
-  const [adjLabel, setAdjLabel] = useState("Late Semester Registration Surcharge");
-  const [adjAmount, setAdjAmount] = useState("1500");
+  const [adjLabel, setAdjLabel] = useState("");
+  const [adjAmount, setAdjAmount] = useState("");
   const [adjStatusMessage, setAdjStatusMessage] = useState<string | null>(null);
+  const [adjErrorMessage, setAdjErrorMessage] = useState<string | null>(null);
 
   const liveStudentsForAdjust = isAdjustmentModalOpen
     ? adminService
         .getProfiles()
-        .filter((p) => p.role === "student" && p.account_status !== "rejected")
+        .filter(
+          (p) =>
+            p.role === "student" &&
+            p.account_status !== "rejected" &&
+            p.department_id === currentDeptObj.id
+        )
     : [];
-  const studentSelectOptions =
-    liveStudentsForAdjust.length > 0
-      ? liveStudentsForAdjust.map((st) => ({
-          value: st.student_id || st.id,
-          label: `${st.full_name} (${st.student_id || "Pending ID"}) • ${st.department_name || "Department"}`,
-        }))
-      : [
-          {
-            value: CANONICAL_STUDENT.studentId,
-            label: `${CANONICAL_STUDENT.name} (${CANONICAL_STUDENT.studentId}) • ${CANONICAL_STUDENT.departmentName}`,
-          },
-        ];
+  const studentSelectOptions = liveStudentsForAdjust.map((st) => ({
+    value: st.student_id || st.id,
+    label: `${st.full_name} (${st.student_id || "Pending ID"}) • ${st.department_name || "Department"}`,
+  }));
 
   const effectiveStudentId = studentSelectOptions.some((o) => o.value === adjStudentId)
     ? adjStudentId
-    : studentSelectOptions[0]?.value || adjStudentId;
+    : studentSelectOptions[0]?.value || "";
 
   const handleApplyAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
+    setAdjErrorMessage(null);
+    setAdjStatusMessage(null);
     const amountNum = parseFloat(adjAmount);
-    if (isNaN(amountNum) || amountNum <= 0 || !effectiveStudentId) return;
-
-    if (adjType === "custom_fee") {
-      studentPaymentService.issueCustomFee(
-        effectiveStudentId,
-        adjLabel,
-        adjCategory,
-        amountNum
-      );
-      setAdjStatusMessage(`Successfully issued ৳${amountNum.toLocaleString()} custom fee.`);
-    } else {
-      studentPaymentService.applyTuitionWaiver(
-        effectiveStudentId,
-        amountNum,
-        adjLabel || "Merit Tuition Waiver"
-      );
-      setAdjStatusMessage(`Successfully applied ৳${amountNum.toLocaleString()} tuition waiver.`);
+    if (isNaN(amountNum) || amountNum <= 0 || !effectiveStudentId) {
+      setAdjErrorMessage("Please select a valid student and enter a positive adjustment amount.");
+      return;
     }
+
+    const updatedInvoice =
+      adjType === "custom_fee"
+        ? studentPaymentService.issueCustomFee(
+            effectiveStudentId,
+            adjLabel,
+            adjCategory,
+            amountNum
+          )
+        : studentPaymentService.applyTuitionWaiver(
+            effectiveStudentId,
+            amountNum,
+            adjLabel || "Merit Tuition Waiver"
+          );
+
+    if (!updatedInvoice) {
+      setAdjErrorMessage(
+        "Unable to locate or create an invoice for the selected student. Please verify their profile and try again."
+      );
+      return;
+    }
+
+    setAdjStatusMessage(
+      adjType === "custom_fee"
+        ? `Successfully issued ৳${amountNum.toLocaleString()} custom fee.`
+        : `Successfully applied ৳${amountNum.toLocaleString()} tuition waiver.`
+    );
 
     setTimeout(() => {
       setAdjStatusMessage(null);
@@ -316,12 +329,25 @@ export function SemesterDuesTab({
   };
 
   const deptSemesters = useMemo(
-    () => adminService.getDepartmentSemesters(currentDeptObj.id || activeDeptTab),
+    () => adminService.getDepartmentTermLabels(currentDeptObj.id || activeDeptTab),
     [currentDeptObj.id, activeDeptTab]
   );
 
+  const isLive = supabaseSyncBridge.isLive();
+
   // Compute dynamic 1st to Nth Semester metrics for this department
   const semesterBreakdown = useMemo(() => {
+    const deptStudents = adminService
+      .getProfiles()
+      .filter(
+        (p) =>
+          p.role === "student" &&
+          p.is_approved &&
+          p.account_status !== "suspended" &&
+          p.account_status !== "rejected" &&
+          p.department_id === currentDeptObj.id
+      );
+
     return deptSemesters.map((semName) => {
       const semTxns = departmentTransactions.filter(
         (t) => t.semester_name === semName && (t.type === "student_fee" || t.type === "late_fine")
@@ -333,16 +359,30 @@ export function SemesterDuesTab({
       const collectedAmount = paidTxns.reduce((sum, t) => sum + t.amount, 0);
       const outstandingDue = dueTxns.reduce((sum, t) => sum + t.amount, 0);
 
-      // Estimated expected tuition (target per semester)
-      const expectedTuition = collectedAmount + outstandingDue > 0
-        ? Math.round((collectedAmount + outstandingDue) * 1.15)
-        : 45000;
+      const liveSemStudentCount = deptStudents.filter(
+        (p) => (p.semester_name || "").trim().toLowerCase() === semName.trim().toLowerCase()
+      ).length;
 
-      // Unique student count
+      // Unique student count from transactions
       const uniqueStudents = new Set(
         semTxns.map((t) => t.student_id || t.user_name).filter(Boolean)
       );
-      const enrolledStudentsCount = Math.max(uniqueStudents.size, semTxns.length > 0 ? semTxns.length : 18);
+      const enrolledStudentsCount = isLive
+        ? Math.max(uniqueStudents.size, liveSemStudentCount)
+        : Math.max(uniqueStudents.size, semTxns.length > 0 ? semTxns.length : 18);
+
+      // Expected tuition: truthful billed total in Live Mode; demo baseline in Demo Mode
+      const expectedTuition =
+        collectedAmount + outstandingDue > 0
+          ? isLive
+            ? collectedAmount + outstandingDue
+            : Math.round((collectedAmount + outstandingDue) * 1.15)
+          : isLive
+          ? enrolledStudentsCount *
+            (currentDeptObj.base_term_fee ??
+              currentDeptObj.monthly_tuition_fee ??
+              0)
+          : 45000;
 
       const collectionRate = expectedTuition > 0
         ? Math.min(100, Math.round((collectedAmount / expectedTuition) * 100))
@@ -359,7 +399,14 @@ export function SemesterDuesTab({
         overdueCount: dueTxns.length,
       };
     });
-  }, [departmentTransactions, deptSemesters]);
+  }, [
+    currentDeptObj.base_term_fee,
+    currentDeptObj.id,
+    currentDeptObj.monthly_tuition_fee,
+    departmentTransactions,
+    deptSemesters,
+    isLive,
+  ]);
 
   const totalOverdueInDept = useMemo(() => {
     return semesterBreakdown.reduce((sum, s) => sum + s.overdueCount, 0);
@@ -367,27 +414,29 @@ export function SemesterDuesTab({
 
   return (
     <div className="space-y-5">
-      {/* Department Selector Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 scrollbar-none rounded-2xl bg-surface border border-line">
-        {departments.map((dept) => {
-          const isSelected = activeDeptTab === dept.id;
-          return (
-            <button
-              key={dept.id}
-              type="button"
-              onClick={() => onSelectDeptTab(dept.id)}
-              className={`px-3.5 py-2 rounded-xl text-xs transition-colors shrink-0 flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                isSelected
-                  ? "bg-surface-2 text-fg font-semibold border border-line"
-                  : "text-fg-muted hover:text-fg font-medium"
-              }`}
-            >
-              <span className="font-semibold font-mono text-brand">{dept.code}</span>
-              <span>{dept.name}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* Department Selector Tabs (hidden when scoped to a single department) */}
+      {departments.length > 1 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 scrollbar-none rounded-2xl bg-surface border border-line">
+          {departments.map((dept) => {
+            const isSelected = activeDeptTab === dept.id;
+            return (
+              <button
+                key={dept.id}
+                type="button"
+                onClick={() => onSelectDeptTab(dept.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs transition-colors shrink-0 flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                  isSelected
+                    ? "bg-surface-2 text-fg font-semibold border border-line"
+                    : "text-fg-muted hover:text-fg font-medium"
+                }`}
+              >
+                <span className="font-semibold font-mono text-brand">{dept.code}</span>
+                <span>{dept.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Department Fiscal Efficiency Banner */}
       <div className="p-5 rounded-2xl bg-surface border border-line">
@@ -409,7 +458,11 @@ export function SemesterDuesTab({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => setIsAdjustmentModalOpen(true)}
+              onClick={() => {
+                setAdjErrorMessage(null);
+                setAdjStatusMessage(null);
+                setIsAdjustmentModalOpen(true);
+              }}
               className="min-h-[40px] bg-brand text-on-brand hover:bg-brand/90 rounded-xl font-semibold px-3.5 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand shadow-xs transition-colors"
             >
               <PlusCircle className="w-3.5 h-3.5" />
@@ -465,7 +518,7 @@ export function SemesterDuesTab({
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-fg-muted">
-            Semester-Wise Due vs. Collected Ledger ({deptSemesters[0]} to {deptSemesters[deptSemesters.length - 1]})
+            Term-Wise Due vs. Collected Ledger ({deptSemesters[0]} to {deptSemesters[deptSemesters.length - 1]})
           </h3>
           <span className="text-xs text-fg-muted">
             {totalOverdueInDept} pending / overdue balance{totalOverdueInDept !== 1 ? "s" : ""} in {currentDeptObj.code}
@@ -604,6 +657,13 @@ export function SemesterDuesTab({
         description="Issue custom administrative fee, late fine, or apply scholarship tuition waiver directly to the student ledger."
       >
         <form onSubmit={handleApplyAdjustment} className="space-y-4">
+          {adjErrorMessage && (
+            <div className="p-3 rounded-xl bg-danger-light border border-danger/30 text-danger text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{adjErrorMessage}</span>
+            </div>
+          )}
+
           {adjStatusMessage && (
             <div className="p-3 rounded-xl bg-success-light border border-success/30 text-success text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -621,7 +681,7 @@ export function SemesterDuesTab({
                 type="button"
                 onClick={() => {
                   setAdjType("custom_fee");
-                  setAdjLabel("Late Semester Registration Surcharge");
+                  setAdjLabel("");
                   setAdjCategory("Late Fine");
                 }}
                 className={`py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
@@ -655,15 +715,21 @@ export function SemesterDuesTab({
             <label htmlFor="adj-student-select" className="block text-xs font-semibold text-fg-muted mb-1">
               Beneficiary / Student
             </label>
-            <Select
-              id="adj-student-select"
-              ariaLabel="Beneficiary Student"
-              value={effectiveStudentId}
-              onChange={setAdjStudentId}
-              options={studentSelectOptions}
-              size="md"
-              variant="surface2"
-            />
+            {studentSelectOptions.length === 0 ? (
+              <div className="p-3 rounded-xl bg-surface-2 border border-line text-xs text-fg-muted">
+                No approved students are registered in this unit yet. Approve or enroll a student before issuing fees or waivers.
+              </div>
+            ) : (
+              <Select
+                id="adj-student-select"
+                ariaLabel="Beneficiary Student"
+                value={effectiveStudentId}
+                onChange={setAdjStudentId}
+                options={studentSelectOptions}
+                size="md"
+                variant="surface2"
+              />
+            )}
           </div>
 
           {/* Category */}
@@ -735,7 +801,8 @@ export function SemesterDuesTab({
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-xl bg-brand text-on-brand hover:bg-brand/90 text-xs font-semibold cursor-pointer shadow-xs"
+              disabled={!effectiveStudentId || studentSelectOptions.length === 0}
+              className="px-4 py-2 rounded-xl bg-brand text-on-brand hover:bg-brand/90 text-xs font-semibold cursor-pointer shadow-xs disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Confirm &amp; Apply
             </button>

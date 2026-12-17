@@ -16,6 +16,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { Badge, Button, Select } from "@/components/ui";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { adminService } from "@/lib/services/adminService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
@@ -51,7 +52,8 @@ export function GatewayConfigPanel({
   onPaymentRecorded,
   showToast,
 }: GatewayConfigPanelProps) {
-  const isLiveMode = supabaseSyncBridge.isLive();
+  const { isDemoMode } = useAdminAuth();
+  const isLiveMode = !isDemoMode && supabaseSyncBridge.isLive();
 
   const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusPayload | null>(null);
   const [statusLoading, setStatusLoading] = useState<boolean>(isLiveMode);
@@ -59,11 +61,18 @@ export function GatewayConfigPanel({
 
   // Demo-only Test Checkout Form State
   const [selectedGateway, setSelectedGateway] = useState<"bKash" | "SSLCommerz">("bKash");
-  const [testStudentName, setTestStudentName] = useState("Sakib Ahmed");
-  const [testStudentId, setTestStudentId] = useState("211-15-4424");
-  const [testDept, setTestDept] = useState(departments[0]?.name || "Computer Science & Engineering");
-  const [testSemester, setTestSemester] = useState<OrdinalSemesterName>("4th Semester");
+  const [testStudentName, setTestStudentName] = useState("");
+  const [testStudentId, setTestStudentId] = useState("");
+  const [testDept, setTestDept] = useState(departments[0]?.name || "");
+  const [testSemester, setTestSemester] = useState<string>("");
   const [testAmount, setTestAmount] = useState<string>("15000");
+
+  const effectiveTestDept = testDept || departments[0]?.name || "";
+  const testTermOptions = adminService.getDepartmentTermLabels(effectiveTestDept);
+  const effectiveTestSemester =
+    testSemester && testTermOptions.includes(testSemester)
+      ? testSemester
+      : testTermOptions[0] || "1st Semester";
   const [isSimulating, setIsSimulating] = useState(false);
   const [simulationLog, setSimulationLog] = useState<{
     status: "idle" | "running" | "success";
@@ -132,11 +141,11 @@ export function GatewayConfigPanel({
       const newTxn = adminService.createTransaction({
         transaction_id: generatedTrxId,
         receipt_number: generatedReceiptNo,
-        user_name: testStudentName.trim() || "Sakib Ahmed",
-        student_id: testStudentId.trim() || "211-15-4424",
+        user_name: testStudentName.trim() || "Student",
+        student_id: testStudentId.trim() || "N/A",
         user_id: `demo-payer-${Date.now()}`,
-        department_name: testDept,
-        semester_name: testSemester,
+        department_name: effectiveTestDept,
+        semester_name: effectiveTestSemester as OrdinalSemesterName,
         type: "student_fee",
         amount: amountNum,
         payment_method: selectedGateway,
@@ -498,7 +507,7 @@ export function GatewayConfigPanel({
                 <Select
                   id="sandbox-dept"
                   ariaLabel="Department"
-                  value={testDept}
+                  value={effectiveTestDept}
                   onChange={setTestDept}
                   options={departments.map((d) => ({
                     value: d.name,
@@ -514,14 +523,14 @@ export function GatewayConfigPanel({
                   htmlFor="sandbox-semester"
                   className="block text-xs font-semibold text-fg-muted mb-1"
                 >
-                  Semester
+                  Class / Semester
                 </label>
                 <Select
                   id="sandbox-semester"
                   ariaLabel="Semester"
-                  value={testSemester}
-                  onChange={(val) => setTestSemester(val as OrdinalSemesterName)}
-                  options={adminService.getDepartmentSemesters(testDept).map((s) => ({
+                  value={effectiveTestSemester}
+                  onChange={setTestSemester}
+                  options={testTermOptions.map((s) => ({
                     value: s,
                     label: s,
                   }))}

@@ -1,4 +1,5 @@
 export * from "./progressData";
+export * from "./progressHelpers";
 export {
   ProgressKpiBento,
   ProgressKpiBento as ProgressKpiGrid,

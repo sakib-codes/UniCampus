@@ -17,6 +17,8 @@ class TabulationStudentRow {
   final UserProfile student;
   final List<BdSubjectScoreEntry> subjects;
   final int gradedCount;
+  final int totalSubjectCount;
+  final bool hasIncompleteCoverage;
   final double totalMarks;
   final double gpaWithoutOptional;
   final double optionalBonusPoints;
@@ -29,6 +31,8 @@ class TabulationStudentRow {
     required this.student,
     required this.subjects,
     required this.gradedCount,
+    this.totalSubjectCount = 0,
+    this.hasIncompleteCoverage = false,
     required this.totalMarks,
     required this.gpaWithoutOptional,
     required this.optionalBonusPoints,
@@ -43,6 +47,8 @@ class TabulationStudentRow {
       student: student,
       subjects: subjects,
       gradedCount: gradedCount,
+      totalSubjectCount: totalSubjectCount,
+      hasIncompleteCoverage: hasIncompleteCoverage,
       totalMarks: totalMarks,
       gpaWithoutOptional: gpaWithoutOptional,
       optionalBonusPoints: optionalBonusPoints,
@@ -111,6 +117,12 @@ class AdminResultsScreen extends StatefulWidget {
       final safeBonus = GradingEngine.sanitizeFinite(r.optionalBonusPoints);
       final safeGpa = GradingEngine.sanitizeFinite(r.finalGpa);
 
+      final statusLabel = ungraded
+          ? 'Not Graded'
+          : (r.hasIncompleteCoverage
+              ? '${r.isPass ? 'Passed' : 'Failed'} (Incomplete ${r.gradedCount}/${r.totalSubjectCount > 0 ? r.totalSubjectCount : r.subjects.length})'
+              : (r.isPass ? 'Passed' : 'Failed'));
+
       lines.add(
         [
           r.meritPosition?.toString() ?? '—',
@@ -124,7 +136,7 @@ class AdminResultsScreen extends StatefulWidget {
           ungraded ? '—' : safeBonus.toStringAsFixed(2),
           ungraded ? 'Not Graded' : safeGpa.toStringAsFixed(2),
           ungraded ? 'Not Graded' : r.letterGrade,
-          ungraded ? 'Not Graded' : (r.isPass ? 'Passed' : 'Failed'),
+          statusLabel,
         ].map(q).join(','),
       );
     }
@@ -190,75 +202,7 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
     }
   }
 
-  List<Map<String, dynamic>> _buildDemoGrades() {
-    // Deterministic BD GPA-5 + UGC CGPA-4 scores for Demo Mode verification
-    final rows = <Map<String, dynamic>>[];
-    const sscMarks = <String, Map<String, double>>{
-      '2026-SSC-001': {
-        'SSC-101': 84,
-        'SSC-107': 81,
-        'SSC-109': 92,
-        'SSC-111': 88,
-        'SSC-136': 86,
-        'SSC-126': 85, // 4th subject A+ (5.0 => +3.0 bonus)
-      },
-      '2026-SSC-002': {
-        'SSC-101': 72,
-        'SSC-107': 68,
-        'SSC-109': 75,
-        'SSC-111': 78,
-        'SSC-136': 64,
-        'SSC-126': 70, // 4th subject A (4.0 => +2.0 bonus)
-      },
-    };
-    const cseMarks = <String, Map<String, double>>{
-      '2023-1-60-042': {
-        'CSE-3101': 88,
-        'CSE-3102': 90,
-        'CSE-3201': 82,
-        'CSE-3205': 79,
-      },
-      '2023-1-60-015': {
-        'CSE-3101': 76,
-        'CSE-3102': 82,
-        'CSE-3201': 71,
-        'CSE-3205': 74,
-      },
-    };
-    const priMarks = <String, Map<String, double>>{
-      '2026-PRI-005': {
-        'PRI-501': 85,
-        'PRI-502': 80,
-        'PRI-503': 91,
-        'PRI-506': 88,
-      },
-    };
-
-    for (final term in MockData.demoExamTerms) {
-      final map = term.programSlug == 'undergraduate'
-          ? cseMarks
-          : (term.programSlug == 'primary' ? priMarks : sscMarks);
-      final scale = term.programSlug == 'undergraduate' ? 'cgpa_4' : 'gpa_5';
-      map.forEach((studentId, courses) {
-        courses.forEach((code, total) {
-          final calc = GradingEngine.calculateGradeByScale(total, scale: scale);
-          rows.add({
-            'student_id': studentId,
-            'course_code': code,
-            'exam_term_id': term.id,
-            'total': total,
-            'gpa': calc.gpa,
-            'letter_grade': calc.letterGrade,
-            'is_optional_subject': code == 'SSC-126',
-            'cq_passed': true,
-            'mcq_passed': true,
-            'practical_passed': true,
-          });
-        });
-      });
-    }
-    return rows;
-  }
+  List<Map<String, dynamic>> _buildDemoGrades() => const [];
 
   String _matchingTermIdForSelectedDept() {
     if (_examTerms.isEmpty) return '';
@@ -437,10 +381,7 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
   String get _effectiveScale {
     final dept = _selectedDept;
     final prog = _programForDept(dept);
-    if (prog != null) return resolveEffectiveGradingScale(prog);
-    final raw = dept?['grading_scale']?.toString();
-    if (raw == 'gpa_5' || raw == 'cgpa_4') return raw!;
-    return 'gpa_5';
+    return resolveEffectiveGradingScale(prog, department: dept);
   }
 
   ExamTermItem? get _activeExamTerm {
@@ -585,12 +526,16 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
         }
       }
 
+      final hasIncomplete =
+          entries.isNotEmpty && GradingEngine.hasIncompleteCoverage(entries);
       if (gradedCount == 0 && isLive) {
         rows.add(
           TabulationStudentRow(
             student: student,
             subjects: entries,
             gradedCount: 0,
+            totalSubjectCount: entries.length,
+            hasIncompleteCoverage: hasIncomplete,
             totalMarks: 0.0,
             gpaWithoutOptional: 0.0,
             optionalBonusPoints: 0.0,
@@ -610,6 +555,8 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
             student: student,
             subjects: entries,
             gradedCount: gradedCount,
+            totalSubjectCount: entries.length,
+            hasIncompleteCoverage: hasIncomplete,
             totalMarks: summary.totalMarks,
             gpaWithoutOptional: summary.gpaWithoutOptional,
             optionalBonusPoints: summary.optionalBonusPoints,
@@ -632,6 +579,16 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
   }
 
   Future<void> _togglePublish(ExamTermItem term) async {
+    if (_isDeptAdminLocked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Super Admin authority required to publish exam terms.',
+          ),
+        ),
+      );
+      return;
+    }
     final nextPublished = !term.isPublished;
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) {
@@ -682,10 +639,9 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
   }
 
   void _openCreateExamTermSheet() {
+    if (_isDeptAdminLocked) return;
     final colors = context.appColors;
-    final nameCtrl = TextEditingController();
-    final yearCtrl = TextEditingController(text: '2026');
-    var examType = 'annual';
+    final prog = _programForDept(_selectedDept);
 
     showModalBottomSheet<void>(
       context: context,
@@ -695,111 +651,19 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),
       builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  AppSpacing.xl,
-                  AppSpacing.xl,
-                  AppSpacing.xl,
-                  MediaQuery.viewInsetsOf(ctx).bottom + AppSpacing.xl,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Create Exam Term',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: colors.fg,
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.md),
-                      TextField(
-                        controller: nameCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Exam Term Name',
-                          hintText: 'e.g., Annual Examination 2026',
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      DropdownButtonFormField<String>(
-                        initialValue: examType,
-                        decoration:
-                            const InputDecoration(labelText: 'Exam Type'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'half_yearly',
-                            child: Text('Half-Yearly'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'annual',
-                            child: Text('Annual'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'pre_test',
-                            child: Text('Pre-Test'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'test',
-                            child: Text('Test Exam'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'midterm',
-                            child: Text('Midterm'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'semester_final',
-                            child: Text('Semester Final'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setSheetState(() => examType = v);
-                        },
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      TextField(
-                        controller: yearCtrl,
-                        decoration:
-                            const InputDecoration(labelText: 'Academic Year'),
-                      ),
-                      const SizedBox(height: AppSpacing.lg),
-                      UcButton(
-                        label: 'Save Exam Term',
-                        width: double.infinity,
-                        height: 48,
-                        onPressed: () async {
-                          final name = nameCtrl.text.trim();
-                          if (name.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Exam term name is required.'),
-                              ),
-                            );
-                            return;
-                          }
-                          final year = yearCtrl.text.trim().isEmpty
-                              ? '2026'
-                              : yearCtrl.text.trim();
-                          final prog = _programForDept(_selectedDept);
-                          Navigator.pop(ctx);
-                          await _createExamTerm(
-                            name: name,
-                            examType: examType,
-                            academicYear: year,
-                            programId: prog?.id,
-                            programSlug: prog?.slug ?? 'undergraduate',
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+        return _CreateExamTermSheet(
+          colors: colors,
+          onSave: ({
+            required String name,
+            required String examType,
+            required String academicYear,
+          }) {
+            return _createExamTerm(
+              name: name,
+              examType: examType,
+              academicYear: academicYear,
+              programId: prog?.id,
+              programSlug: prog?.slug ?? 'undergraduate',
             );
           },
         );
@@ -814,6 +678,7 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
     String? programId,
     required String programSlug,
   }) async {
+    if (_isDeptAdminLocked) return;
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) {
       final created = ExamTermItem(
@@ -1027,6 +892,20 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
                                 color: colors.fg,
                               ),
                             ),
+                            if (!ungraded && row.hasIncompleteCoverage)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  isBn
+                                      ? 'অসম্পূর্ণ ফলাফল: ${row.gradedCount}/${row.totalSubjectCount > 0 ? row.totalSubjectCount : row.subjects.length}টি বিষয়ের নম্বর দেওয়া হয়েছে'
+                                      : 'Incomplete (${row.gradedCount}/${row.totalSubjectCount > 0 ? row.totalSubjectCount : row.subjects.length} subjects graded)',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.warning,
+                                  ),
+                                ),
+                              ),
                             if (!ungraded && scale == 'gpa_5')
                               Padding(
                                 padding: const EdgeInsets.only(top: 4),
@@ -1117,22 +996,24 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
                     spacing: AppSpacing.sm,
                     runSpacing: AppSpacing.sm,
                     children: [
-                      UcButton(
-                        label: '+ Exam Term',
-                        height: 44,
-                        variant: UcButtonVariant.outline,
-                        onPressed: _openCreateExamTermSheet,
-                      ),
-                      if (activeTerm != null)
+                      if (!_isDeptAdminLocked) ...[
                         UcButton(
-                          label:
-                              activeTerm.isPublished ? 'Set Draft' : 'Publish',
+                          label: '+ Exam Term',
                           height: 44,
-                          variant: activeTerm.isPublished
-                              ? UcButtonVariant.secondary
-                              : UcButtonVariant.primary,
-                          onPressed: () => _togglePublish(activeTerm),
+                          variant: UcButtonVariant.outline,
+                          onPressed: _openCreateExamTermSheet,
                         ),
+                        if (activeTerm != null)
+                          UcButton(
+                            label:
+                                activeTerm.isPublished ? 'Set Draft' : 'Publish',
+                            height: 44,
+                            variant: activeTerm.isPublished
+                                ? UcButtonVariant.secondary
+                                : UcButtonVariant.primary,
+                            onPressed: () => _togglePublish(activeTerm),
+                          ),
+                      ],
                       UcButton(
                         label: 'Export CSV',
                         height: 44,
@@ -1222,7 +1103,10 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
                                 .map(
                                   (l) => DropdownMenuItem<String>(
                                     value: l,
-                                    child: Text(l),
+                                    child: Text(
+                                      l,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
                                   ),
                                 )
                                 .toList(),
@@ -1323,6 +1207,7 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                         child: UcCard(
+                          onTap: () => _openReportCardSheet(r),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -1361,6 +1246,14 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
                                             ? UcBadgeVariant.success
                                             : UcBadgeVariant.danger),
                                   ),
+                                  if (!ungraded && r.hasIncompleteCoverage) ...[
+                                    const SizedBox(width: 6),
+                                    UcBadge(
+                                      label:
+                                          'Incomplete (${r.gradedCount}/${r.totalSubjectCount > 0 ? r.totalSubjectCount : r.subjects.length})',
+                                      variant: UcBadgeVariant.warning,
+                                    ),
+                                  ],
                                 ],
                               ),
                               const SizedBox(height: 4),
@@ -1423,6 +1316,150 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CreateExamTermSheet extends StatefulWidget {
+  final AppColors colors;
+  final Future<void> Function({
+    required String name,
+    required String examType,
+    required String academicYear,
+  }) onSave;
+
+  const _CreateExamTermSheet({
+    required this.colors,
+    required this.onSave,
+  });
+
+  @override
+  State<_CreateExamTermSheet> createState() => _CreateExamTermSheetState();
+}
+
+class _CreateExamTermSheetState extends State<_CreateExamTermSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _yearCtrl;
+  String _examType = 'annual';
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController();
+    _yearCtrl = TextEditingController(text: DateTime.now().year.toString());
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _yearCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = widget.colors;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.xl,
+          AppSpacing.xl,
+          AppSpacing.xl,
+          MediaQuery.viewInsetsOf(context).bottom + AppSpacing.xl,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Create Exam Term',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: colors.fg,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              TextField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Exam Term Name',
+                  hintText: 'e.g., Annual Examination',
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _examType,
+                decoration: const InputDecoration(labelText: 'Exam Type'),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'half_yearly',
+                    child: Text('Half-Yearly', overflow: TextOverflow.ellipsis),
+                  ),
+                  DropdownMenuItem(
+                    value: 'annual',
+                    child: Text('Annual', overflow: TextOverflow.ellipsis),
+                  ),
+                  DropdownMenuItem(
+                    value: 'pre_test',
+                    child: Text('Pre-Test', overflow: TextOverflow.ellipsis),
+                  ),
+                  DropdownMenuItem(
+                    value: 'test',
+                    child: Text('Test Exam', overflow: TextOverflow.ellipsis),
+                  ),
+                  DropdownMenuItem(
+                    value: 'midterm',
+                    child: Text('Midterm', overflow: TextOverflow.ellipsis),
+                  ),
+                  DropdownMenuItem(
+                    value: 'semester_final',
+                    child:
+                        Text('Semester Final', overflow: TextOverflow.ellipsis),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _examType = v);
+                },
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              TextField(
+                controller: _yearCtrl,
+                decoration: const InputDecoration(labelText: 'Academic Year'),
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              UcButton(
+                label: 'Save Exam Term',
+                width: double.infinity,
+                height: 48,
+                onPressed: () async {
+                  final name = _nameCtrl.text.trim();
+                  if (name.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Exam term name is required.'),
+                      ),
+                    );
+                    return;
+                  }
+                  final fallbackYear = DateTime.now().year.toString();
+                  final year = _yearCtrl.text.trim().isEmpty
+                      ? fallbackYear
+                      : _yearCtrl.text.trim();
+                  Navigator.pop(context);
+                  await widget.onSave(
+                    name: name,
+                    examType: _examType,
+                    academicYear: year,
+                  );
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );

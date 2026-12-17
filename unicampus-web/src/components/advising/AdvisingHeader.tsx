@@ -8,23 +8,38 @@ import {
   ShieldCheck 
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import { CANONICAL_FACULTY, formatYearSemester } from "@/lib/canonicalCampus";
+import { ACTIVE_TERM, CANONICAL_FACULTY, formatYearSemester } from "@/lib/canonicalCampus";
+import type { GradingScale } from "@/types/admin";
 
 interface AdvisingHeaderProps {
   status: "draft" | "submitted" | "approved";
   submittedAt?: string | null;
   onOpenAdvisorChat?: () => void;
   semesterName?: string;
+  batchLabel?: string;
   advisorName?: string;
   advisorOffice?: string;
+  advisorHours?: string;
+  cgpa?: number | null;
+  gradingScale?: GradingScale;
+  minCredits?: number;
+  maxCredits?: number;
+  honorMaxCredits?: number;
 }
 
 export function AdvisingHeader({
   status,
   submittedAt: _submittedAt,
   semesterName = "7th Semester",
+  batchLabel = "Current Cohort",
   advisorName = CANONICAL_FACULTY.name,
   advisorOffice = CANONICAL_FACULTY.office,
+  advisorHours = CANONICAL_FACULTY.officeHours,
+  cgpa = null,
+  gradingScale = "cgpa_4",
+  minCredits = 12,
+  maxCredits = 18,
+  honorMaxCredits = 24,
 }: AdvisingHeaderProps) {
   const advisorInitials = advisorName
     .split(" ")
@@ -33,6 +48,15 @@ export function AdvisingHeader({
     .slice(0, 2)
     .join("")
     .toUpperCase() || "AD";
+
+  const isGpa5 = gradingScale === "gpa_5";
+  const honorThreshold = isGpa5 ? 4.5 : 3.75;
+  const gpaLabel = isGpa5 ? "GPA" : "CGPA";
+  const hasHonorExemption =
+    typeof cgpa === "number" &&
+    Number.isFinite(cgpa) &&
+    cgpa >= honorThreshold &&
+    honorMaxCredits > maxCredits;
 
   return (
     <section className="rounded-2xl bg-surface border border-line p-5 sm:p-6 transition-colors space-y-4">
@@ -44,7 +68,9 @@ export function AdvisingHeader({
             </span>
             <div className="flex items-center gap-1.5 text-xs text-fg-muted font-medium">
               <Clock className="w-3.5 h-3.5 text-brand" />
-              <span>Active Window: 09:00 AM – 05:00 PM (Batch 2022)</span>
+              <span>
+                {ACTIVE_TERM} • {batchLabel}
+              </span>
             </div>
             {status === "approved" ? (
               <Badge variant="success">Approved &amp; Enrolled</Badge>
@@ -73,7 +99,7 @@ export function AdvisingHeader({
               <span>Advisor: {advisorName}</span>
             </div>
             <p className="text-fg-muted truncate">
-              {advisorOffice} • Mon 04:15 PM
+              {advisorOffice} • {advisorHours}
             </p>
           </div>
 
@@ -87,18 +113,44 @@ export function AdvisingHeader({
         </div>
       </div>
 
-      {/* Policy Exemption Notice Bar */}
+      {/* Policy Credit Bounds & Exemption Notice Bar */}
       <div className="p-3 rounded-xl bg-canvas border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 text-fg">
           <ShieldCheck className="w-4 h-4 text-success shrink-0" />
-          <span>
-            <strong>Academic Exemption Active:</strong> Scholar CGPA is{" "}
-            <span className="font-semibold text-brand">3.78 ≥ 3.75</span>. Maximum allowable credit ceiling expanded to{" "}
-            <strong>24.0 Credits</strong> (Standard: 21.0 Cr).
-          </span>
+          {hasHonorExemption ? (
+            <span>
+              <strong>Academic Exemption Active:</strong> Scholar {gpaLabel} is{" "}
+              <span className="font-semibold text-brand tabular-nums">
+                {cgpa!.toFixed(2)} ≥ {honorThreshold.toFixed(2)}
+              </span>
+              . Maximum allowable credit ceiling expanded to{" "}
+              <strong className="tabular-nums">{honorMaxCredits.toFixed(1)} Credits</strong>{" "}
+              (Standard: <span className="tabular-nums">{maxCredits.toFixed(1)} Cr</span>).
+            </span>
+          ) : typeof cgpa === "number" && Number.isFinite(cgpa) ? (
+            <span>
+              <strong>Advising Credit Policy:</strong> Current {gpaLabel} is{" "}
+              <span className="font-semibold text-brand tabular-nums">
+                {cgpa.toFixed(2)}
+              </span>
+              . Standard term credit allowance is{" "}
+              <strong className="tabular-nums">
+                {minCredits.toFixed(1)}–{maxCredits.toFixed(1)} Credits
+              </strong>
+              .
+            </span>
+          ) : (
+            <span>
+              <strong>Advising Credit Policy:</strong> Standard term credit allowance is{" "}
+              <strong className="tabular-nums">
+                {minCredits.toFixed(1)}–{maxCredits.toFixed(1)} Credits
+              </strong>
+              .
+            </span>
+          )}
         </div>
-        <div className="text-fg-muted font-medium shrink-0">
-          Regular Full-Time Minimum: 12.0 Cr
+        <div className="text-fg-muted font-medium shrink-0 tabular-nums">
+          Regular Full-Time Minimum: {minCredits.toFixed(1)} Cr
         </div>
       </div>
     </section>

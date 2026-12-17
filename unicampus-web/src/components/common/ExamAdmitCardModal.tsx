@@ -20,10 +20,13 @@ import {
 } from "@/lib/attendanceService";
 import {
   ACTIVE_TERM,
-  CANONICAL_STUDENT,
   formatYearSemester,
 } from "@/lib/canonicalCampus";
-import { resolveInstitutionTerminology } from "@/lib/programTerminology";
+import {
+  BUILT_IN_ACADEMIC_PROGRAMS,
+  resolveEffectiveAdvisingState,
+} from "@/lib/academicPrograms";
+import { resolveProgramTerminology } from "@/lib/programTerminology";
 import { adminService } from "@/lib/services/adminService";
 import { advisingService } from "@/lib/services/advisingService";
 import { studentPaymentService } from "@/lib/services/studentPaymentService";
@@ -62,41 +65,6 @@ interface ExamScheduleRow {
   attendance: number | null;
 }
 
-const EXAM_SCHEDULE: ExamScheduleRow[] = [
-  {
-    code: "CSE-3101",
-    title: "Design & Analysis of Algorithms",
-    date: "Nov 12, 2026",
-    time: "10:00 AM – 01:00 PM",
-    hall: "Hall A-102 • Seat 14",
-    attendance: 91,
-  },
-  {
-    code: "CSE-3205",
-    title: "Software Engineering & System Design",
-    date: "Nov 15, 2026",
-    time: "10:00 AM – 01:00 PM",
-    hall: "Hall B-204 • Seat 08",
-    attendance: 88,
-  },
-  {
-    code: "CSE-3103",
-    title: "Database Management Systems",
-    date: "Nov 18, 2026",
-    time: "02:00 PM – 05:00 PM",
-    hall: "Hall A-105 • Seat 22",
-    attendance: 86,
-  },
-  {
-    code: "CSE-3102",
-    title: "Algorithms Sessional Lab (Viva)",
-    date: "Nov 21, 2026",
-    time: "11:00 AM – 01:00 PM",
-    hall: "Lab 4A • Bench 06",
-    attendance: 94,
-  },
-];
-
 export function ExamAdmitCardModal({
   open,
   onClose,
@@ -126,11 +94,43 @@ export function ExamAdmitCardModal({
   const [attendanceSummary, setAttendanceSummary] =
     useState<StudentAttendanceSummary | null>(null);
 
-  const instTerms = resolveInstitutionTerminology(adminService.getPrograms());
+  const departments = adminService.getDepartments();
+  const programs = adminService.getPrograms();
+  const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+  const studentDept = departments.find(
+    (d) =>
+      (departmentId && d.id === departmentId) ||
+      (departmentName && d.name.toLowerCase() === departmentName.toLowerCase()) ||
+      (departmentName && d.code.toLowerCase() === departmentName.toLowerCase())
+  );
+  const targetProgramId = currentUser?.program_id || studentDept?.program_id;
+  const studentProgram =
+    (targetProgramId
+      ? programPool.find(
+          (p) => p.id === targetProgramId || p.slug === targetProgramId
+        )
+      : undefined) ||
+    programPool.find((p) => p.slug === "undergraduate") ||
+    programPool.find((p) => p.is_enabled) ||
+    BUILT_IN_ACADEMIC_PROGRAMS[3];
+  const instTerms = resolveProgramTerminology(studentProgram);
   const resolvedIdLabel = studentIdLabel || instTerms.studentIdLabel;
   const resolvedTermLabel = termLabel || instTerms.termLabel;
   const resolvedUnitLabel = unitLabel || instTerms.unitLabel;
   const resolvedCourseLabel = courseLabel || instTerms.courseLabel;
+
+  const deptSubjectsForAdvising = adminService.getSubjects(
+    (studentDept?.id || departmentId) || undefined
+  );
+  const effectiveAdvisingState = resolveEffectiveAdvisingState(
+    studentProgram,
+    studentDept,
+    deptSubjectsForAdvising
+  );
+  const advisingSubmission = advisingService.getStudentSubmission(studentId);
+  const registrationVerified = effectiveAdvisingState.advisingEnabled
+    ? advisingSubmission?.status === "approved"
+    : true;
 
   const studentCtx = useMemo(
     () => ({
@@ -178,6 +178,15 @@ export function ExamAdmitCardModal({
         setAttendanceSummary(summary);
         setLiveDataRevision((v) => v + 1);
       });
+    } else {
+      void fetchStudentAttendanceSummary({
+        studentProfileId: studentCtx.id,
+        studentId: studentCtx.studentId,
+      }).then((summary) => {
+        if (cancelled) return;
+        setAttendanceSummary(summary);
+        setLiveDataRevision((v) => v + 1);
+      });
     }
 
     return () => {
@@ -196,7 +205,6 @@ export function ExamAdmitCardModal({
 
   const scheduleRows = useMemo<ExamScheduleRow[]>(() => {
     void liveDataRevision;
-    if (isDemoMode) return EXAM_SCHEDULE;
 
     const deptSubjects = adminService.getSubjects(departmentId || undefined);
     const deptSemesters = departmentId
@@ -248,7 +256,6 @@ export function ExamAdmitCardModal({
     attendanceSummary,
     departmentId,
     departmentName,
-    isDemoMode,
     liveDataRevision,
     semesterName,
     studentId,
@@ -259,25 +266,21 @@ export function ExamAdmitCardModal({
     [scheduleRows]
   );
   const hasLoggedAttendance = loggedRows.length > 0;
-  const minAttendanceMet = loggedRows.every((c) => (c.attendance ?? 0) >= 75);
+  const minAttendanceMet =
+    hasLoggedAttendance && loggedRows.every((c) => (c.attendance ?? 0) >= 75);
   const duesCleared = duesSummary.totalDue === 0 && !financialHold;
   const attendanceCleared = minAttendanceMet && !academicHold;
-  const isFullyEligible = duesCleared && attendanceCleared;
+  const isFullyEligible = duesCleared && attendanceCleared && registrationVerified;
 
   const attendanceStatusCopy = useMemo(() => {
-    if (isDemoMode) {
-      return attendanceCleared ? "All courses ≥ 86%" : "Academic Hold / Deficit";
-    }
     if (academicHold) return "Academic Hold Active";
-    if (!minAttendanceMet) return "Attendance Deficit (<75%)";
     if (!hasLoggedAttendance) return "Pending sessions";
+    if (!minAttendanceMet) return "Attendance Deficit (<75%)";
     const lowest = Math.min(...loggedRows.map((r) => r.attendance ?? 100));
     return `All courses ≥ ${lowest}%`;
   }, [
     academicHold,
-    attendanceCleared,
     hasLoggedAttendance,
-    isDemoMode,
     loggedRows,
     minAttendanceMet,
   ]);
@@ -293,37 +296,53 @@ export function ExamAdmitCardModal({
       open={open}
       onClose={onClose}
       size="xl"
-      title="Semester Final Exam Admit Card"
+      title={`${resolvedTermLabel} Final Exam Admit Card`}
       description="Official examination clearance and printable hall entry pass."
     >
       <div className="space-y-5 pt-1 pb-2 max-h-[78dvh] overflow-y-auto pr-1">
         {/* Eligibility Verification Strip */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs print:hidden">
-          <div className="p-3 rounded-xl bg-success-light border border-success/25 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+          <div
+            className={`p-3 rounded-xl border flex items-center gap-2 ${
+              registrationVerified
+                ? "bg-success-light border-success/25"
+                : "bg-warning-light border-warning/30"
+            }`}
+          >
+            {registrationVerified ? (
+              <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+            )}
             <div>
               <div className="font-semibold text-fg">Registration</div>
-              <div className="text-[11px] text-success">Verified Active</div>
+              <div
+                className={`text-[11px] ${
+                  registrationVerified ? "text-success" : "text-warning"
+                }`}
+              >
+                {registrationVerified
+                  ? "Verified Active"
+                  : advisingSubmission?.status === "submitted"
+                  ? "Pending Approval"
+                  : "Advising Required"}
+              </div>
             </div>
           </div>
 
           <div
             className={`p-3 rounded-xl border flex items-center gap-2 ${
               !attendanceCleared
-                ? "bg-danger-light border-danger/25"
-                : !isDemoMode && !hasLoggedAttendance
-                ? "bg-surface-2 border-line"
+                ? !hasLoggedAttendance && !academicHold
+                  ? "bg-surface-2 border-line"
+                  : "bg-danger-light border-danger/25"
                 : "bg-success-light border-success/25"
             }`}
           >
             {attendanceCleared ? (
-              <CheckCircle2
-                className={`w-4 h-4 shrink-0 ${
-                  !isDemoMode && !hasLoggedAttendance
-                    ? "text-fg-muted"
-                    : "text-success"
-                }`}
-              />
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-success" />
+            ) : !hasLoggedAttendance && !academicHold ? (
+              <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
             ) : (
               <AlertTriangle className="w-4 h-4 text-danger shrink-0" />
             )}
@@ -331,11 +350,11 @@ export function ExamAdmitCardModal({
               <div className="font-semibold text-fg">Attendance (&ge;75%)</div>
               <div
                 className={`text-[11px] ${
-                  !attendanceCleared
-                    ? "text-danger"
-                    : !isDemoMode && !hasLoggedAttendance
+                  attendanceCleared
+                    ? "text-success"
+                    : !hasLoggedAttendance && !academicHold
                     ? "text-fg-muted"
-                    : "text-success"
+                    : "text-danger"
                 }`}
               >
                 {attendanceStatusCopy}
@@ -414,7 +433,7 @@ export function ExamAdmitCardModal({
 
             <div className="text-right text-xs space-y-1 shrink-0">
               <span className="inline-block px-2 py-0.5 rounded font-mono font-semibold bg-surface-2 text-fg border border-line">
-                PASS: {branding.shortName}-COE-{studentId.slice(-4) || "2026"}
+                PASS: {branding.shortName}-COE-{studentId.slice(-4) || String(new Date().getFullYear())}
               </span>
               <div className="text-[11px]">
                 {isFullyEligible ? (
@@ -425,6 +444,8 @@ export function ExamAdmitCardModal({
                       ? "PROVISIONAL PREVIEW (DUES & ATTENDANCE PENDING)"
                       : !duesCleared
                       ? "PROVISIONAL PREVIEW (DUES PENDING)"
+                      : !registrationVerified
+                      ? "PROVISIONAL PREVIEW (REGISTRATION PENDING)"
                       : "PROVISIONAL PREVIEW (ATTENDANCE / ACADEMIC HOLD)"}
                   </span>
                 )}
@@ -465,7 +486,7 @@ export function ExamAdmitCardModal({
               <div>
                 <span className="text-fg-muted block text-[11px]">Batch / Session</span>
                 <strong className="text-fg">
-                  {batch || (isDemoMode ? CANONICAL_STUDENT.batch : "Current Cohort")}
+                  {batch || "Current Cohort"}
                 </strong>
               </div>
               <div className="col-span-2 sm:col-span-3">

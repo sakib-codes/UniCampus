@@ -2,15 +2,118 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../../core/models/mock_data.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../auth/controllers/auth_controller.dart';
 
 class AdminFinanceScreen extends StatefulWidget {
   const AdminFinanceScreen({super.key});
+
+  /// Maps a teacher's `payout_preferences` JSON to a valid `public.payments`
+  /// `payment_method` (`'bKash'`, `'SSLCommerz'`, `'Nagad'`, `'Card'`, or
+  /// `'Bank Transfer'`) and human-readable account reference.
+  @visibleForTesting
+  static ({String paymentMethod, String accountReference, String label})
+      resolveWagePayoutChannel(
+    Map<String, dynamic>? rawPreferences, {
+    String? fallbackHolder,
+  }) {
+    final raw = rawPreferences ?? const <String, dynamic>{};
+    final rawChannel = (raw['channel'] ?? 'bank').toString().trim().toLowerCase();
+    final prefs = PayoutPreferencesData.fromJson(
+      raw,
+      fallbackHolder: fallbackHolder,
+    );
+
+    if (rawChannel == 'bkash') {
+      final num = prefs.bkashNumber.trim();
+      return (
+        paymentMethod: 'bKash',
+        accountReference: num,
+        label: num.isNotEmpty ? 'bKash ($num)' : 'bKash',
+      );
+    }
+    if (rawChannel == 'sslcommerz') {
+      final pid = prefs.sslPayoutId.trim();
+      return (
+        paymentMethod: 'SSLCommerz',
+        accountReference: pid,
+        label: pid.isNotEmpty ? 'SSLCommerz ($pid)' : 'SSLCommerz',
+      );
+    }
+    if (rawChannel == 'nagad') {
+      final num = (raw['nagadNumber'] ?? raw['accountNumber'] ?? '')
+          .toString()
+          .trim();
+      return (
+        paymentMethod: 'Nagad',
+        accountReference: num,
+        label: num.isNotEmpty ? 'Nagad ($num)' : 'Nagad',
+      );
+    }
+    if (rawChannel == 'card') {
+      final card = prefs.sslLinkedCard.trim();
+      return (
+        paymentMethod: 'Card',
+        accountReference: card,
+        label: card.isNotEmpty ? 'Card ($card)' : 'Card',
+      );
+    }
+
+    final bankRef = prefs.bankName.trim().isNotEmpty &&
+            prefs.accountNumber.trim().isNotEmpty
+        ? '${prefs.bankName.trim()} (${prefs.accountNumber.trim()})'
+        : (prefs.accountNumber.trim().isNotEmpty
+            ? prefs.accountNumber.trim()
+            : prefs.bankName.trim());
+    return (
+      paymentMethod: 'Bank Transfer',
+      accountReference: bankRef,
+      label: bankRef.isNotEmpty ? 'Bank Transfer ($bankRef)' : 'Bank Transfer',
+    );
+  }
+
+  /// Builds a schema-valid `public.payments` payload for settling a student invoice.
+  @visibleForTesting
+  static Map<String, dynamic> buildInvoicePaymentPayload({
+    required Map<String, dynamic> invoice,
+    required double settledAmount,
+    String? fallbackDepartmentName,
+    String paymentMethod = 'Bank Transfer',
+    required String transactionId,
+    required String receiptNumber,
+  }) {
+    final rawName =
+        (invoice['student_name'] ?? invoice['user_name'] ?? '').toString().trim();
+    final userName = rawName.isEmpty ? 'Student' : rawName;
+    final rawDept =
+        (invoice['department_name'] ?? fallbackDepartmentName ?? '').toString().trim();
+    final deptName = rawDept.isEmpty ? 'General' : rawDept;
+    final stuProfileId = (invoice['student_profile_id'] ?? '').toString().trim();
+    final stuCode = (invoice['student_id'] ?? '').toString().trim();
+    final term = (invoice['semester_name'] ?? 'Current Term').toString().trim();
+    final invId = (invoice['id'] ?? '').toString().trim();
+
+    return <String, dynamic>{
+      if (SupabaseService.isValidUuid(stuProfileId)) 'user_id': stuProfileId,
+      if (stuCode.isNotEmpty) 'student_id': stuCode,
+      'user_name': userName,
+      'department_name': deptName,
+      'semester_name': term.isEmpty ? 'Current Term' : term,
+      'type': 'student_fee',
+      'amount': settledAmount,
+      'payment_method': paymentMethod,
+      'status': 'Paid',
+      'transaction_id': transactionId,
+      'receipt_number': receiptNumber,
+      if (SupabaseService.isValidUuid(invId)) 'invoice_id': invId,
+    };
+  }
 
   /// Computes faculty monthly payroll breakdown using `baseSalary` override
   /// when positive, otherwise falling back to designation default, with +18%
@@ -53,14 +156,16 @@ class AdminFinanceScreen extends StatefulWidget {
 
 class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
   int _selectedTab = 0; // 0 = Treasury & Invoices, 1 = Faculty Payroll
-  String _revenueHeadline = '৳ 42,850,000 BDT';
-  String _clearedHeadline = 'Cleared: ৳ 38.3M (89.4%)';
-  String _outstandingHeadline = 'Outstanding: ৳ 4.5M';
+  String _revenueHeadline = '৳ 0 BDT';
+  String _clearedHeadline = 'Cleared: ৳ 0 (0.0%)';
+  String _outstandingHeadline = 'Outstanding: ৳ 0';
 
   late List<Map<String, dynamic>> _transactions;
   late List<Map<String, dynamic>> _invoices;
   late List<Map<String, dynamic>> _wages;
   List<Map<String, dynamic>> _facultyProfiles = const [];
+  Map<String, String> _profileDeptLookup = const {};
+  Map<String, String> _deptNameById = const {};
   bool _isLoading = false;
   StreamSubscription<List<Map<String, dynamic>>>? _paymentsSub;
   StreamSubscription<List<Map<String, dynamic>>>? _wagesSub;
@@ -68,99 +173,15 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
   @override
   void initState() {
     super.initState();
-    _transactions = [
-      {
-        'id': 'demo_p1',
-        'transaction_id': 'TXN-902184',
-        'student': 'Tanvir Hossain (2023-1-60-042)',
-        'user_name': 'Tanvir Hossain',
-        'department_name': 'Computer Science & Engineering',
-        'amount': 28500.0,
-        'amount_label': '৳ 28,500',
-        'method': 'bKash Gateway',
-        'status': 'Paid',
-        'type': 'student_fee',
-      },
-      {
-        'id': 'demo_p2',
-        'transaction_id': 'TXN-902183',
-        'student': 'Sadia Afrin (2023-1-60-015)',
-        'user_name': 'Sadia Afrin',
-        'department_name': 'Computer Science & Engineering',
-        'amount': 28500.0,
-        'amount_label': '৳ 28,500',
-        'method': 'Nagad Direct',
-        'status': 'Paid',
-        'type': 'student_fee',
-      },
-      {
-        'id': 'demo_p3',
-        'transaction_id': 'TXN-902182',
-        'student': 'Naimur Rahman (2023-1-60-022)',
-        'user_name': 'Naimur Rahman',
-        'department_name': 'Computer Science & Engineering',
-        'amount': 28500.0,
-        'amount_label': '৳ 28,500',
-        'method': 'City Bank Transfer',
-        'status': 'Paid',
-        'type': 'student_fee',
-      },
-    ];
-    _invoices = [
-      {
-        'id': 'demo_inv_1',
-        'invoice_no': 'INV-2026-042',
-        'student_name': 'Tanvir Hossain',
-        'student_id': '2023-1-60-042',
-        'department_name': 'Computer Science & Engineering',
-        'total_amount': 32000.0,
-        'paid_amount': 28500.0,
-        'due_amount': 3500.0,
-        'status': 'Pending',
-      },
-    ];
-    _wages = [
-      {
-        'id': 'demo_w1',
-        'teacher_name': 'Dr. Rafiqul Islam',
-        'teacher_code': 'T-CSE-104',
-        'department_name': 'Computer Science & Engineering',
-        'month': 'November 2026',
-        'base_amount': 78000.0,
-        'allowances': 14040.0,
-        'deductions': 3900.0,
-        'net_amount': 88140.0,
-        'status': 'Pending',
-        'transaction_id': null,
-      },
-    ];
-    _facultyProfiles = const [
-      {
-        'id': 'demo_f1',
-        'full_name': 'Dr. Rafiqul Islam',
-        'teacher_code': 'T-CSE-104',
-        'designation': 'Associate Professor & Head of CSE',
-        'base_salary': 78000.0,
-        'department_name': 'Computer Science & Engineering',
-      },
-      {
-        'id': 'demo_f2',
-        'full_name': 'Tanvir Ahmed',
-        'teacher_code': 'T-CSE-109',
-        'designation': 'Lecturer',
-        'base_salary': 48000.0,
-        'department_name': 'Computer Science & Engineering',
-      },
-    ];
+    _transactions = [];
+    _invoices = [];
+    _wages = [];
+    _facultyProfiles = [];
+    _revenueHeadline = '৳ 0 BDT';
+    _clearedHeadline = 'Cleared: ৳ 0 (0.0%)';
+    _outstandingHeadline = 'Outstanding: ৳ 0';
 
     if (SupabaseService.instance.isLiveMode) {
-      _transactions = [];
-      _invoices = [];
-      _wages = [];
-      _facultyProfiles = [];
-      _revenueHeadline = '৳ 0 BDT';
-      _clearedHeadline = 'Cleared: ৳ 0 (0.0%)';
-      _outstandingHeadline = 'Outstanding: ৳ 0';
       _initLiveFinance();
     }
   }
@@ -197,11 +218,64 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
       ]);
       if (!mounted) return;
 
-      final payments = results[0];
-      final invoices = results[1];
-      final wages = results[2];
+      final currentUser = AuthController.instance.user;
+      final isDeptAdmin =
+          currentUser.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+              (currentUser.departmentId ?? '').isNotEmpty;
+      final scopedDeptId = currentUser.departmentId ?? '';
+      final scopedDeptCode = (currentUser.departmentCode ?? '').trim().toLowerCase();
+      final scopedDeptName = currentUser.department.trim().toLowerCase();
+
       final profiles = results[3];
       final departments = results[4];
+
+      final profileDeptLookup = <String, String>{};
+      for (final p in profiles) {
+        final uid = (p['id'] ?? '').toString();
+        final did = (p['department_id'] ?? '').toString();
+        if (uid.isNotEmpty && did.isNotEmpty) {
+          profileDeptLookup[uid] = did;
+        }
+      }
+
+      bool matchesDeptRow(Map<String, dynamic> row, {List<String> idKeys = const []}) {
+        if (!isDeptAdmin) return true;
+        for (final key in idKeys) {
+          final uid = (row[key] ?? '').toString();
+          if (uid.isNotEmpty && profileDeptLookup.containsKey(uid)) {
+            return profileDeptLookup[uid] == scopedDeptId;
+          }
+        }
+        final did = (row['department_id'] ?? '').toString();
+        if (did.isNotEmpty) return did == scopedDeptId;
+        final dname = (row['department_name'] ?? '').toString().trim().toLowerCase();
+        if (dname.isNotEmpty) {
+          return (scopedDeptName.isNotEmpty && dname == scopedDeptName) ||
+              (scopedDeptCode.isNotEmpty && dname == scopedDeptCode);
+        }
+        return false;
+      }
+
+      final payments = isDeptAdmin
+          ? results[0]
+              .where((p) => matchesDeptRow(p, idKeys: const [
+                    'user_id',
+                    'profile_id',
+                    'student_profile_id',
+                    'teacher_id',
+                  ]))
+              .toList()
+          : results[0];
+      final invoices = isDeptAdmin
+          ? results[1]
+              .where((inv) => matchesDeptRow(inv, idKeys: const ['student_profile_id']))
+              .toList()
+          : results[1];
+      final wages = isDeptAdmin
+          ? results[2]
+              .where((w) => matchesDeptRow(w, idKeys: const ['teacher_id']))
+              .toList()
+          : results[2];
 
       final deptNameById = <String, String>{
         for (final d in departments)
@@ -211,7 +285,11 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
 
       final faculty = profiles.where((p) {
         final role = (p['role'] ?? '').toString().toLowerCase();
-        return role == 'teacher' || role == 'faculty';
+        if (role != 'teacher' && role != 'faculty') return false;
+        if (isDeptAdmin) {
+          return (p['department_id'] ?? '').toString() == scopedDeptId;
+        }
+        return true;
       }).map((p) {
         final did = (p['department_id'] ?? '').toString();
         return <String, dynamic>{
@@ -268,6 +346,8 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
         _invoices = invoices;
         _wages = wages;
         _facultyProfiles = faculty;
+        _profileDeptLookup = profileDeptLookup;
+        _deptNameById = deptNameById;
         _revenueHeadline = '৳ ${_formatMoney(totalBilled)} BDT';
         _clearedHeadline =
             'Cleared: ৳ ${_formatCompact(totalCleared)} (${pct.toStringAsFixed(1)}%)';
@@ -325,6 +405,10 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
   }
 
   void _openRecordPaymentSheet(AppColors colors) {
+    final user = AuthController.instance.user;
+    final lockedDept = user.department.trim().isNotEmpty
+        ? user.department.trim()
+        : (user.departmentCode ?? '').trim();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -336,6 +420,8 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
       builder: (ctx) {
         return _RecordPaymentSheet(
           colors: colors,
+          isDeptAdmin: _isDeptAdmin,
+          lockedDepartmentName: lockedDept,
           onDemoSaved: (txn) {
             setState(() => _transactions.insert(0, txn));
             ScaffoldMessenger.of(context).showSnackBar(
@@ -354,7 +440,21 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
     );
   }
 
+  bool get _isDeptAdmin {
+    final u = AuthController.instance.user;
+    return u.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+        (u.departmentId ?? '').isNotEmpty;
+  }
+
   Future<void> _generatePayroll() async {
+    if (_isDeptAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Super Admin authority required for payroll actions.'),
+        ),
+      );
+      return;
+    }
     final now = DateTime.now();
     const months = [
       'January',
@@ -427,6 +527,13 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
             f['base_salary'] != null ? _toDouble(f['base_salary']) : null,
         designation: f['designation']?.toString(),
       );
+      final rawPrefs = f['payout_preferences'] is Map
+          ? Map<String, dynamic>.from(f['payout_preferences'] as Map)
+          : null;
+      final payout = AdminFinanceScreen.resolveWagePayoutChannel(
+        rawPrefs,
+        fallbackHolder: f['full_name']?.toString(),
+      );
       rows.add({
         'teacher_name': (f['full_name'] ?? 'Faculty').toString(),
         'teacher_code':
@@ -439,7 +546,7 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
         'deductions': breakdown.deductions,
         'net_amount': breakdown.netPay,
         'status': 'Pending',
-        'payment_method': 'Bank Transfer',
+        'payment_method': payout.paymentMethod,
       });
     }
 
@@ -474,7 +581,54 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
     }
   }
 
+  Map<String, dynamic>? _findFacultyProfileForWage(Map<String, dynamic> wage) {
+    final tid = (wage['teacher_id'] ?? '').toString().trim();
+    final tcode = (wage['teacher_code'] ?? '').toString().trim().toLowerCase();
+    final tname = (wage['teacher_name'] ?? '').toString().trim().toLowerCase();
+    for (final f in _facultyProfiles) {
+      if (tid.isNotEmpty && (f['id'] ?? '').toString().trim() == tid) return f;
+      if (tcode.isNotEmpty &&
+          (f['teacher_code'] ?? '').toString().trim().toLowerCase() == tcode) {
+        return f;
+      }
+      if (tname.isNotEmpty &&
+          (f['full_name'] ?? '').toString().trim().toLowerCase() == tname) {
+        return f;
+      }
+    }
+    return null;
+  }
+
+  bool _isInvoiceInDeptScope(Map<String, dynamic> inv) {
+    if (!_isDeptAdmin) return true;
+    final currentUser = AuthController.instance.user;
+    final scopedDeptId = currentUser.departmentId ?? '';
+    final scopedCode = (currentUser.departmentCode ?? '').trim().toLowerCase();
+    final scopedName = currentUser.department.trim().toLowerCase();
+    final stuProfileId = (inv['student_profile_id'] ?? '').toString().trim();
+    if (stuProfileId.isNotEmpty &&
+        _profileDeptLookup.containsKey(stuProfileId)) {
+      return _profileDeptLookup[stuProfileId] == scopedDeptId;
+    }
+    final did = (inv['department_id'] ?? '').toString().trim();
+    if (did.isNotEmpty) return did == scopedDeptId;
+    final dname = (inv['department_name'] ?? '').toString().trim().toLowerCase();
+    if (dname.isNotEmpty) {
+      return (scopedName.isNotEmpty && dname == scopedName) ||
+          (scopedCode.isNotEmpty && dname == scopedCode);
+    }
+    return false;
+  }
+
   Future<void> _disburseWage(int index) async {
+    if (_isDeptAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Super Admin authority required for payroll actions.'),
+        ),
+      );
+      return;
+    }
     final wage = _wages[index];
     final wageId = (wage['id'] ?? '').toString();
     final teacherName = (wage['teacher_name'] ?? 'Faculty').toString();
@@ -483,6 +637,14 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final txnId = 'TXN-PAY-$nowMs';
     final receiptNo = 'REC-PAY-${nowMs % 1000000}';
+    final facultyProfile = _findFacultyProfileForWage(wage);
+    final rawPrefs = facultyProfile?['payout_preferences'] is Map
+        ? Map<String, dynamic>.from(facultyProfile!['payout_preferences'] as Map)
+        : null;
+    final payout = AdminFinanceScreen.resolveWagePayoutChannel(
+      rawPrefs,
+      fallbackHolder: teacherName,
+    );
     final supabase = SupabaseService.instance;
 
     if (!supabase.isLiveMode || supabase.client == null) {
@@ -491,6 +653,7 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
           ..._wages[index],
           'status': 'Disbursed',
           'transaction_id': txnId,
+          'payment_method': payout.paymentMethod,
         };
         _transactions.insert(0, {
           'id': 'demo_p_$nowMs',
@@ -500,13 +663,17 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
           'department_name': deptName,
           'amount': netAmount,
           'amount_label': '৳ ${_formatMoney(netAmount)}',
-          'method': 'Bank Transfer',
+          'method': payout.paymentMethod,
           'status': 'Paid',
           'type': 'teacher_wage',
         });
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Disbursed $teacherName ($txnId)')),
+        SnackBar(
+          content: Text(
+            'Disbursed $teacherName via ${payout.label} ($txnId)',
+          ),
+        ),
       );
       return;
     }
@@ -518,10 +685,10 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
         'user_name': teacherName,
         if (SupabaseService.isValidUuid(wage['teacher_id']?.toString()))
           'user_id': wage['teacher_id'],
-        'department_name': deptName,
+        'department_name': deptName.trim().isEmpty ? 'General' : deptName,
         'type': 'teacher_wage',
         'amount': netAmount,
-        'payment_method': 'Bank Transfer',
+        'payment_method': payout.paymentMethod,
         'status': 'Paid',
         'receipt_number': receiptNo,
       });
@@ -530,6 +697,7 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
       await supabase.updateTeacherWage(wageId, {
         'status': 'Disbursed',
         'transaction_id': createdTxnId,
+        'payment_method': payout.paymentMethod,
         'disbursed_at': DateTime.now().toIso8601String(),
       });
 
@@ -538,14 +706,19 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
       await supabase.insertAuditLog({
         'category': 'Finance',
         'title': 'Disbursed Faculty Salary',
-        'description': 'Disbursed ৳${_formatMoney(netAmount)} to $teacherName ($createdTxnId)',
+        'description':
+            'Disbursed ৳${_formatMoney(netAmount)} to $teacherName via ${payout.label} ($createdTxnId)',
         if (SupabaseService.isValidUuid(adminUid)) 'actor_id': adminUid,
         'actor_name': AuthController.instance.user.name,
       });
       await _loadLiveFinance();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Disbursed $teacherName ($createdTxnId)')),
+        SnackBar(
+          content: Text(
+            'Disbursed $teacherName via ${payout.label} ($createdTxnId)',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -557,16 +730,74 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
 
   Future<void> _markInvoicePaid(int index) async {
     final inv = _invoices[index];
+    if (!_isInvoiceInDeptScope(inv)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Department Admin can only settle department invoices.'),
+        ),
+      );
+      return;
+    }
     final id = (inv['id'] ?? '').toString();
     final total = _toDouble(inv['total_amount']);
+    final due = _toDouble(inv['due_amount']);
+    final settledAmount = due > 0 ? due : total;
     final supabase = SupabaseService.instance;
     if (supabase.isLiveMode && supabase.client != null) {
       try {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final nowIso = DateTime.now().toIso8601String();
+        final stuProfileId = (inv['student_profile_id'] ?? '').toString();
+        final deptId = (inv['department_id'] ??
+                _profileDeptLookup[stuProfileId] ??
+                AuthController.instance.user.departmentId ??
+                '')
+            .toString();
+        final fallbackDept = _deptNameById[deptId] ??
+            (AuthController.instance.user.department.trim().isNotEmpty
+                ? AuthController.instance.user.department.trim()
+                : AuthController.instance.user.departmentCode);
+        final txnId = 'TR-$nowMs';
+        final receiptNo = 'REC-INV-${nowMs % 1000000}';
+        final paymentPayload = AdminFinanceScreen.buildInvoicePaymentPayload(
+          invoice: inv,
+          settledAmount: settledAmount,
+          fallbackDepartmentName: fallbackDept,
+          paymentMethod: 'Bank Transfer',
+          transactionId: txnId,
+          receiptNumber: receiptNo,
+        );
+
+        // Create payment row FIRST so failed payment writes never leave invoice Paid.
+        final createdPayment = await supabase.createPayment(paymentPayload);
+        final createdPaymentId = (createdPayment['id'] ?? '').toString();
+        final createdTxnId =
+            (createdPayment['transaction_id'] ?? txnId).toString();
+        final createdReceipt =
+            (createdPayment['receipt_number'] ?? receiptNo).toString();
+
         await supabase.updateStudentInvoice(id, {
           'status': 'Paid',
           'paid_amount': total,
           'due_amount': 0,
-          'last_paid_at': DateTime.now().toIso8601String(),
+          'last_paid_at': nowIso,
+          if (SupabaseService.isValidUuid(createdPaymentId))
+            'payment_id': createdPaymentId,
+          'transaction_id': createdTxnId,
+          'receipt_number': createdReceipt,
+        });
+
+        final stuName = paymentPayload['user_name'];
+        final term = paymentPayload['semester_name'];
+        final actorUid =
+            supabase.currentUser?.id ?? AuthController.instance.user.id;
+        await supabase.insertAuditLog({
+          'category': 'Finance',
+          'title': 'Invoice Marked Paid',
+          'description':
+              'Settled invoice $id ($stuName • $term) for BDT ${settledAmount.toStringAsFixed(0)} ($createdTxnId).',
+          if (SupabaseService.isValidUuid(actorUid)) 'actor_id': actorUid,
+          'actor_name': AuthController.instance.user.name,
         });
         await _loadLiveFinance();
       } catch (e) {
@@ -614,7 +845,9 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Total Tuition Revenue (Fall 2026)',
+                  _isDeptAdmin
+                      ? '${AuthController.instance.user.departmentCode ?? 'Department'} Tuition Revenue'
+                      : 'Total Tuition Revenue',
                   style: TextStyle(fontSize: 13, color: colors.fgMuted),
                 ),
                 const SizedBox(height: 4),
@@ -625,7 +858,7 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
                   style: TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 26,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                     color: colors.fg,
                   ),
                 ),
@@ -670,30 +903,10 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
           const SizedBox(height: AppSpacing.md),
 
           // Segmented Toggle
-          Row(
-            children: [
-              Expanded(
-                child: UcButton(
-                  label: 'Treasury & Invoices',
-                  height: 44,
-                  variant: _selectedTab == 0
-                      ? UcButtonVariant.primary
-                      : UcButtonVariant.outline,
-                  onPressed: () => setState(() => _selectedTab = 0),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: UcButton(
-                  label: 'Faculty Payroll',
-                  height: 44,
-                  variant: _selectedTab == 1
-                      ? UcButtonVariant.primary
-                      : UcButtonVariant.outline,
-                  onPressed: () => setState(() => _selectedTab = 1),
-                ),
-              ),
-            ],
+          UcSegmentedTabs(
+            tabs: const ['Treasury & Invoices', 'Faculty Payroll'],
+            selectedIndex: _selectedTab,
+            onSelected: (idx) => setState(() => _selectedTab = idx),
           ),
           const SizedBox(height: AppSpacing.lg),
 
@@ -843,6 +1056,36 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
                 );
               }),
             ],
+          ] else if (_isDeptAdmin) ...[
+            UcCard(
+              padding: const EdgeInsets.all(AppSpacing.xl),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.lock_outline, color: colors.warning, size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Super Admin Authority Required',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: colors.fg,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    'Campus-wide faculty payroll generation and salary disbursement are restricted to Central Super Administrators.',
+                    style: TextStyle(fontSize: 13, color: colors.fgMuted),
+                  ),
+                ],
+              ),
+            ),
           ] else ...[
             UcButton(
               label: 'Generate Payroll',
@@ -952,11 +1195,15 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
 
 class _RecordPaymentSheet extends StatefulWidget {
   final AppColors colors;
+  final bool isDeptAdmin;
+  final String lockedDepartmentName;
   final ValueChanged<Map<String, dynamic>> onDemoSaved;
   final Future<void> Function() onLiveSaved;
 
   const _RecordPaymentSheet({
     required this.colors,
+    this.isDeptAdmin = false,
+    this.lockedDepartmentName = '',
     required this.onDemoSaved,
     required this.onLiveSaved,
   });
@@ -967,12 +1214,19 @@ class _RecordPaymentSheet extends StatefulWidget {
 
 class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
   final TextEditingController _nameCtrl = TextEditingController();
-  final TextEditingController _deptCtrl =
-      TextEditingController(text: 'Computer Science & Engineering');
+  late final TextEditingController _deptCtrl;
   final TextEditingController _amountCtrl =
-      TextEditingController(text: '28500');
+      TextEditingController();
   String _method = 'bKash';
   bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _deptCtrl = TextEditingController(
+      text: widget.isDeptAdmin ? widget.lockedDepartmentName : '',
+    );
+  }
 
   @override
   void dispose() {
@@ -995,9 +1249,11 @@ class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final txnId = 'TXN-$nowMs';
     final recNo = 'REC-${nowMs % 1000000}';
-    final dept = _deptCtrl.text.trim().isEmpty
-        ? 'Computer Science & Engineering'
-        : _deptCtrl.text.trim();
+    final dept = widget.isDeptAdmin && widget.lockedDepartmentName.isNotEmpty
+        ? widget.lockedDepartmentName
+        : (_deptCtrl.text.trim().isEmpty
+            ? 'General'
+            : _deptCtrl.text.trim());
 
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) {
@@ -1085,7 +1341,12 @@ class _RecordPaymentSheetState extends State<_RecordPaymentSheet> {
               const SizedBox(height: AppSpacing.sm),
               TextField(
                 controller: _deptCtrl,
-                decoration: const InputDecoration(labelText: 'Department'),
+                enabled: !widget.isDeptAdmin,
+                decoration: InputDecoration(
+                  labelText: widget.isDeptAdmin
+                      ? 'Department (Locked to Scope)'
+                      : 'Department',
+                ),
               ),
               const SizedBox(height: AppSpacing.sm),
               TextField(

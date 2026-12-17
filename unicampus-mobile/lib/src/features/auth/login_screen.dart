@@ -1,13 +1,10 @@
-import 'dart:ui';
-
 import 'package:animations/animations.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/models/user_role.dart';
-import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
 import '../../widgets/brand_logo.dart';
+import '../../widgets/common/uc_button.dart';
 import '../../widgets/shell/adaptive_portal_shell.dart';
 import '../guardian/screens/guardian_portal_screen.dart';
 import 'controllers/auth_controller.dart';
@@ -64,7 +61,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void _continueToPassword() {
     final email = _emailController.text.trim();
     if (email.isEmpty || !email.contains('@')) {
-      _showError('Please enter a valid university email address');
+      _showError('Please enter a valid institutional email address');
       return;
     }
     setState(() => _isPasswordStep = true);
@@ -102,12 +99,6 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  void _handleDemoRoleLogin(UserRole role) {
-    if (SupabaseService.instance.isLiveMode) return;
-    AuthController.instance.login(role);
-    _navigateToPortal();
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
@@ -127,33 +118,28 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: (_isPasswordStep || Navigator.canPop(context))
-                    ? ClipOval(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                          child: Container(
-                            width: 44,
-                            height: 44,
-                            decoration: BoxDecoration(
-                              color: colors.surface.withValues(alpha: 0.7),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: colors.line,
-                                width: 1.0,
-                              ),
-                            ),
-                            child: IconButton(
-                              onPressed: _isPasswordStep
-                                  ? () => setState(() => _isPasswordStep = false)
-                                  : () => Navigator.of(context).pop(),
-                              icon: const Icon(
-                                Icons.arrow_back_ios_new_rounded,
-                                size: 20,
-                              ),
-                              color: colors.fg,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                            ),
+                    ? Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: colors.line,
+                            width: 1.0,
                           ),
+                        ),
+                        child: IconButton(
+                          onPressed: _isPasswordStep
+                              ? () => setState(() => _isPasswordStep = false)
+                              : () => Navigator.of(context).pop(),
+                          icon: const Icon(
+                            Icons.arrow_back_ios_new_rounded,
+                            size: 18,
+                          ),
+                          color: colors.fg,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
                         ),
                       )
                     : const SizedBox(height: 44, width: 44),
@@ -177,13 +163,13 @@ class _LoginScreenState extends State<LoginScreen> {
                     Text(
                       'Welcome back',
                       style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w900,
+                        fontSize: 26,
+                        fontWeight: FontWeight.w700,
                         color: colors.fg,
-                        letterSpacing: -0.5,
+                        letterSpacing: -0.4,
                       ),
                     ),
-                    const SizedBox(height: 32),
+                    const SizedBox(height: 28),
 
                     // Surface Card with the Split Form
                     Container(
@@ -196,7 +182,8 @@ class _LoginScreenState extends State<LoginScreen> {
                         boxShadow: AppShadows.subtle(context),
                       ),
                       child: PageTransitionSwitcher(
-                        duration: const Duration(milliseconds: 400),
+                        duration: const Duration(milliseconds: 180),
+                        reverse: !_isPasswordStep,
                         transitionBuilder: (
                           Widget child,
                           Animation<double> animation,
@@ -236,8 +223,8 @@ class _LoginScreenState extends State<LoginScreen> {
           child: Text(
             'Sign In',
             style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w900,
+              fontSize: 21,
+              fontWeight: FontWeight.w700,
               color: colors.fg,
             ),
           ),
@@ -250,27 +237,12 @@ class _LoginScreenState extends State<LoginScreen> {
           keyboardType: TextInputType.emailAddress,
         ),
         const SizedBox(height: 28),
-        SizedBox(
+        UcButton(
+          label: 'Continue',
+          onPressed: _continueToPassword,
           width: double.infinity,
           height: 52,
-          child: ElevatedButton(
-            onPressed: _continueToPassword,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF605BFF),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: const Text(
-              'Continue',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
+          borderRadius: 16,
         ),
         const SizedBox(height: 28),
         _buildFooter(),
@@ -288,8 +260,8 @@ class _LoginScreenState extends State<LoginScreen> {
           child: Text(
             'Sign In',
             style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w900,
+              fontSize: 21,
+              fontWeight: FontWeight.w700,
               color: colors.fg,
             ),
           ),
@@ -329,36 +301,13 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
         const SizedBox(height: 24),
-        SizedBox(
+        UcButton(
+          label: 'Sign In',
+          onPressed: _isSubmitting ? null : _handleSignIn,
+          isLoading: _isSubmitting,
           width: double.infinity,
           height: 52,
-          child: ElevatedButton(
-            onPressed: _isSubmitting ? null : _handleSignIn,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF605BFF),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: _isSubmitting
-                ? const SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
-                  )
-                : const Text(
-                    'Sign In',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-          ),
+          borderRadius: 16,
         ),
         const SizedBox(height: 28),
         _buildFooter(),
@@ -380,7 +329,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Widget _buildFooter() {
     final colors = context.appColors;
-    final isLive = SupabaseService.instance.isLiveMode;
 
     return Column(
       children: [
@@ -413,79 +361,15 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        SizedBox(
+        UcButton(
+          label: 'Parent / Guardian Portal',
+          onPressed: _openGuardianPortal,
+          variant: UcButtonVariant.outline,
+          icon: const Icon(Icons.family_restroom_outlined, size: 18),
           width: double.infinity,
           height: 44,
-          child: OutlinedButton.icon(
-            onPressed: _openGuardianPortal,
-            icon: const Icon(Icons.family_restroom_outlined, size: 18),
-            label: const Text(
-              'Parent / Guardian Portal',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            ),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: colors.brand,
-              side: BorderSide(color: colors.line),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
-            ),
-          ),
+          borderRadius: 14,
         ),
-        if (!isLive) ...[
-          const SizedBox(height: 24),
-          Row(
-            children: [
-              Expanded(
-                flex: 1,
-                child: Container(height: 1, color: colors.line),
-              ),
-              Flexible(
-                flex: 12,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: Text(
-                    'Demo Quick Sign-In',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: colors.fgSubtle,
-                    ),
-                  ),
-                ),
-              ),
-              Expanded(
-                flex: 1,
-                child: Container(height: 1, color: colors.line),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: UserRole.values.map((role) {
-              return ActionChip(
-                label: Text(
-                  role.label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: colors.brand,
-                  ),
-                ),
-                backgroundColor: colors.brandSoft,
-                side: BorderSide(color: colors.line),
-                onPressed: () => _handleDemoRoleLogin(role),
-              );
-            }).toList(),
-          ),
-        ],
       ],
     );
   }

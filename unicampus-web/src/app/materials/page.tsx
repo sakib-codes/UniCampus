@@ -79,7 +79,7 @@ export default function StudentMaterialsPage() {
     [currentUser?.id]
   );
   const [savedItemIds, setSavedItemIds] = useState<string[]>(() =>
-    isDemoMode ? ["mat-alg-1", "mat-se-2"] : []
+    []
   );
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
@@ -103,7 +103,7 @@ export default function StudentMaterialsPage() {
       // ignore storage errors
     }
     queueMicrotask(() => {
-      setSavedItemIds(isDemoMode ? ["mat-alg-1", "mat-se-2"] : []);
+      setSavedItemIds([]);
     });
   }, [isDemoMode, savedStorageKey]);
 
@@ -237,7 +237,7 @@ export default function StudentMaterialsPage() {
     return {
       totalFiles,
       courseCount,
-      semesterLabel: isDemoMode ? "6th Semester" : student.semester,
+      semesterLabel: student.semester,
       totalDownloads,
       totalSizeLabel: formatTotalSizeLabel(totalMb),
       recentUploadsCount,
@@ -392,7 +392,7 @@ export default function StudentMaterialsPage() {
                 ACADEMIC REPOSITORY
               </span>
               <span className="text-xs text-fg-muted">
-                • {isDemoMode ? "3rd Year · 6th Semester Enrolled Cohort" : `${student.semester} • ${student.departmentName}`}
+                • {`${student.semester} • ${student.departmentName}`}
               </span>
             </div>
             <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-fg leading-tight">

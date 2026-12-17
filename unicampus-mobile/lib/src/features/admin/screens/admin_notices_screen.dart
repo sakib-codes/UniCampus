@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -12,8 +14,41 @@ import '../../auth/controllers/auth_controller.dart';
 
 class AdminNoticesScreen extends StatefulWidget {
   final bool embedded;
+  final List<NoticeItem>? initialNoticesOverride;
 
-  const AdminNoticesScreen({super.key, this.embedded = false});
+  const AdminNoticesScreen({
+    super.key,
+    this.embedded = false,
+    this.initialNoticesOverride,
+  });
+
+  /// Returns whether [user] is permitted to pin/unpin or delete [notice].
+  /// `dept_admin` is fail-closed when `departmentId` is empty and cannot modify
+  /// campus-wide or cross-department notices.
+  @visibleForTesting
+  static bool canModifyNoticeForUser(NoticeItem notice, UserProfile user) {
+    final isDeptAdmin = user.adminRole?.trim().toLowerCase() == 'dept_admin';
+    if (!isDeptAdmin) return true;
+    final scopedId = (user.departmentId ?? '').trim();
+    if (scopedId.isEmpty) return false;
+    final nDeptId = (notice.departmentId ?? '').trim();
+    if (nDeptId.isNotEmpty) return nDeptId == scopedId;
+    final nDeptName = notice.departmentName.trim().toLowerCase();
+    if (nDeptName.isEmpty ||
+        nDeptName == 'campus wide' ||
+        nDeptName == 'all departments' ||
+        nDeptName == 'general') {
+      return false;
+    }
+    if (user.id.trim().isNotEmpty &&
+        (notice.authorId ?? '').trim() == user.id.trim()) {
+      return true;
+    }
+    final scopedName = user.department.trim().toLowerCase();
+    final scopedCode = (user.departmentCode ?? '').trim().toLowerCase();
+    return (scopedName.isNotEmpty && nDeptName == scopedName) ||
+        (scopedCode.isNotEmpty && nDeptName == scopedCode);
+  }
 
   @override
   State<AdminNoticesScreen> createState() => _AdminNoticesScreenState();
@@ -35,12 +70,48 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
   @override
   void initState() {
     super.initState();
-    _notices = List.from(MockData.notices);
-    if (SupabaseService.instance.isLiveMode) {
+    if (widget.initialNoticesOverride != null) {
+      _notices =
+          widget.initialNoticesOverride!.where(_matchesDeptNotice).toList();
+    } else if (SupabaseService.instance.isLiveMode) {
       _notices = [];
       _loadLiveNotices();
+    } else {
+      _notices = List<NoticeItem>.from(MockData.notices)
+          .where(_matchesDeptNotice)
+          .toList();
     }
   }
+
+  bool get _isDeptAdmin {
+    final u = AuthController.instance.user;
+    return u.adminRole?.trim().toLowerCase() == 'dept_admin';
+  }
+
+  bool _matchesDeptNotice(NoticeItem n) {
+    if (!_isDeptAdmin) return true;
+    final u = AuthController.instance.user;
+    final scopedId = (u.departmentId ?? '').trim();
+    final scopedCode = (u.departmentCode ?? '').trim().toLowerCase();
+    final scopedName = u.department.trim().toLowerCase();
+    final nDeptId = (n.departmentId ?? '').trim();
+    if (nDeptId.isNotEmpty) {
+      return scopedId.isNotEmpty && nDeptId == scopedId;
+    }
+    final nDeptName = n.departmentName.trim().toLowerCase();
+    if (nDeptName.isEmpty ||
+        nDeptName == 'campus wide' ||
+        nDeptName == 'all departments' ||
+        nDeptName == 'general') {
+      return true;
+    }
+    if (scopedId.isEmpty) return false;
+    return (scopedName.isNotEmpty && nDeptName == scopedName) ||
+        (scopedCode.isNotEmpty && nDeptName == scopedCode);
+  }
+
+  bool _canModifyNotice(NoticeItem n) =>
+      AdminNoticesScreen.canModifyNoticeForUser(n, AuthController.instance.user);
 
   Future<void> _loadLiveNotices() async {
     final supabase = SupabaseService.instance;
@@ -49,14 +120,14 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
       final rows = await supabase.fetchNotices();
       if (!mounted) return;
       setState(() {
-        _notices = rows.map(NoticeItem.fromSupabase).toList();
+        _notices = rows.map(NoticeItem.fromSupabase).where(_matchesDeptNotice).toList();
       });
 
       _noticesSub?.cancel();
       _noticesSub = supabase.streamNotices().listen((rows) {
         if (!mounted) return;
         setState(() {
-          _notices = rows.map(NoticeItem.fromSupabase).toList();
+          _notices = rows.map(NoticeItem.fromSupabase).where(_matchesDeptNotice).toList();
         });
       }, onError: (_) {});
     } catch (_) {}
@@ -78,6 +149,11 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
     final user = AuthController.instance.user;
 
     if (!supabase.isLiveMode || supabase.client == null) {
+      final isDeptAdmin = _isDeptAdmin;
+      final scopedDeptName = (user.department.isNotEmpty
+              ? user.department
+              : (user.departmentCode ?? 'Department'))
+          .trim();
       setState(() {
         _notices.insert(
           0,
@@ -92,7 +168,9 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
             isPinned: _isPinned,
             isUrgent: _category == 'Urgent',
             attachmentName: _pickedAttachment?.name,
-            departmentName: 'Campus Wide',
+            departmentId: isDeptAdmin ? user.departmentId : null,
+            departmentName: isDeptAdmin ? scopedDeptName : 'Campus Wide',
+            authorId: user.id,
           ),
         );
         _titleCtrl.clear();
@@ -100,8 +178,12 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
         _pickedAttachment = null;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Notice broadcasted to all campus students and faculty'),
+        SnackBar(
+          content: Text(
+            isDeptAdmin
+                ? 'Notice published to ${user.departmentCode ?? 'department'}'
+                : 'Notice broadcasted to all campus students and faculty',
+          ),
         ),
       );
       return;
@@ -132,21 +214,47 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
         }
       }
 
+      final isDeptAdmin = _isDeptAdmin;
+      final scopedDeptName = (user.department.isNotEmpty
+              ? user.department
+              : (user.departmentCode ?? 'Department'))
+          .trim();
+
       await supabase.createNotice({
         'title': title,
         'body': body,
         'category': _category,
         'target_role': _targetRole,
-        'department_name': 'Campus Wide',
+        if (isDeptAdmin && SupabaseService.isValidUuid(user.departmentId))
+          'department_id': user.departmentId,
+        'department_name': isDeptAdmin ? scopedDeptName : 'Campus Wide',
         if (SupabaseService.isValidUuid(uid)) 'author_id': uid,
         'author_name': user.name,
         'pinned': _isPinned,
         if (attachments.isNotEmpty) 'attachments': attachments,
       });
 
+      unawaited(
+        PushNotificationService.instance.sendPushNotification(
+          title: 'Notice: $title',
+          body: body,
+          targetType: isDeptAdmin
+              ? PushTargetType.department
+              : (_targetRole == 'all'
+                  ? PushTargetType.all
+                  : PushTargetType.role),
+          targetRole: _targetRole == 'all' ? null : _targetRole,
+          targetDepartmentId: isDeptAdmin ? user.departmentId : null,
+          category: 'notice',
+          actionUrl: '/notices',
+        ),
+      );
+
       await supabase.insertAuditLog({
         'category': 'Notice',
-        'title': 'Published Campus Circular',
+        'title': isDeptAdmin
+            ? 'Published $scopedDeptName Notice'
+            : 'Published Campus Circular',
         'description': 'Published "$title" (target=$_targetRole, pinned=$_isPinned)',
         if (SupabaseService.isValidUuid(uid)) 'actor_id': uid,
         'actor_name': user.name,
@@ -159,7 +267,13 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
       await _loadLiveNotices();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Notice broadcasted to campus')),
+        SnackBar(
+          content: Text(
+            isDeptAdmin
+                ? 'Notice published to ${user.departmentCode ?? 'department'}'
+                : 'Notice broadcasted to campus',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -172,6 +286,7 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
   }
 
   Future<void> _togglePin(NoticeItem notice) async {
+    if (!_canModifyNotice(notice)) return;
     final nextPin = !notice.isPinned;
     final supabase = SupabaseService.instance;
     if (supabase.isLiveMode && supabase.client != null) {
@@ -212,12 +327,15 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
           attachmentSize: notice.attachmentSize,
           attachmentUrl: notice.attachmentUrl,
           departmentName: notice.departmentName,
+          departmentId: notice.departmentId,
+          authorId: notice.authorId,
         );
       }
     });
   }
 
   Future<void> _deleteNotice(NoticeItem notice) async {
+    if (!_canModifyNotice(notice)) return;
     final supabase = SupabaseService.instance;
     if (supabase.isLiveMode && supabase.client != null) {
       try {
@@ -255,13 +373,19 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final isDeptAdmin = _isDeptAdmin;
+    final deptCode = AuthController.instance.user.departmentCode ?? 'Department';
 
     return Scaffold(
       backgroundColor: colors.canvas,
       appBar: widget.embedded
           ? null
           : AppBar(
-              title: const Text('Campus Broadcast Manager'),
+              title: Text(
+                isDeptAdmin
+                    ? '$deptCode Notices Manager'
+                    : 'Campus Broadcast Manager',
+              ),
             ),
       body: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
@@ -275,7 +399,9 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
           children: [
             if (widget.embedded) ...[
               Text(
-                'Campus Broadcast Manager',
+                isDeptAdmin
+                    ? '$deptCode Notices Manager'
+                    : 'Campus Broadcast Manager',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -287,7 +413,9 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
               ),
               const SizedBox(height: 2),
               Text(
-                'Publish official circulars & pinned notices',
+                isDeptAdmin
+                    ? 'Publish official $deptCode circulars & department notices'
+                    : 'Publish official circulars & pinned notices',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 13, color: colors.fgMuted),
@@ -300,7 +428,9 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Create Official Campus Circular',
+                    isDeptAdmin
+                        ? 'Create Official $deptCode Notice'
+                        : 'Create Official Campus Circular',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
@@ -340,16 +470,20 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
                   DropdownButtonFormField<String>(
                     isExpanded: true,
                     initialValue: _targetRole,
-                    items: const [
+                    items: [
                       DropdownMenuItem(
                         value: 'all',
-                        child: Text('All Campus (Students & Faculty)'),
+                        child: Text(
+                          isDeptAdmin
+                              ? 'Everyone in $deptCode (Students & Faculty)'
+                              : 'All Campus (Students & Faculty)',
+                        ),
                       ),
-                      DropdownMenuItem(
+                      const DropdownMenuItem(
                         value: 'student',
                         child: Text('Students Only'),
                       ),
-                      DropdownMenuItem(
+                      const DropdownMenuItem(
                         value: 'teacher',
                         child: Text('Faculty Only'),
                       ),
@@ -384,7 +518,7 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: Text(
-                      'Pin Globally',
+                      isDeptAdmin ? 'Pin in $deptCode' : 'Pin Globally',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -394,10 +528,14 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
                     value: _isPinned,
                     onChanged: (v) => setState(() => _isPinned = v),
                   ),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(44, 44),
-                    ),
+                  UcButton(
+                    label: _pickedAttachment == null
+                        ? 'Attach Circular PDF / Image (Optional)'
+                        : _pickedAttachment!.name,
+                    variant: UcButtonVariant.outline,
+                    width: double.infinity,
+                    height: 44,
+                    icon: const Icon(Icons.attach_file, size: 16),
                     onPressed: () async {
                       final picked =
                           await SupabaseService.instance.pickSingleFile(
@@ -437,17 +575,12 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
                         setState(() => _pickedAttachment = picked);
                       }
                     },
-                    icon: const Icon(Icons.attach_file, size: 16),
-                    label: Text(
-                      _pickedAttachment == null
-                          ? 'Attach Circular PDF / Image (Optional)'
-                          : _pickedAttachment!.name,
-                      overflow: TextOverflow.ellipsis,
-                    ),
                   ),
                   const SizedBox(height: AppSpacing.lg),
                   UcButton(
-                    label: 'Publish to Entire Campus',
+                    label: isDeptAdmin
+                        ? 'Publish to $deptCode'
+                        : 'Publish to Entire Campus',
                     icon: const Icon(Icons.broadcast_on_personal, size: 18),
                     width: double.infinity,
                     isLoading: _isPublishing,
@@ -458,7 +591,9 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
             ),
             const SizedBox(height: AppSpacing.xl),
             Text(
-              'Published Campus Notices (${_notices.length})',
+              isDeptAdmin
+                  ? '$deptCode & Campus Notices (${_notices.length})'
+                  : 'Published Campus Notices (${_notices.length})',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w700,
@@ -516,27 +651,33 @@ class _AdminNoticesScreenState extends State<AdminNoticesScreen> {
                           ],
                         ),
                       ),
-                      IconButton(
-                        tooltip: n.isPinned ? 'Unpin Notice' : 'Pin Notice',
-                        constraints: const BoxConstraints(
-                          minWidth: 44,
-                          minHeight: 44,
+                      if (_canModifyNotice(n)) ...[
+                        IconButton(
+                          tooltip: n.isPinned ? 'Unpin Notice' : 'Pin Notice',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(
+                            n.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                            color: n.isPinned ? colors.brand : colors.fgMuted,
+                          ),
+                          onPressed: () => _togglePin(n),
                         ),
-                        icon: Icon(
-                          n.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                          color: n.isPinned ? colors.brand : colors.fgMuted,
+                        IconButton(
+                          tooltip: 'Delete Notice',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(Icons.delete_outline, color: colors.danger),
+                          onPressed: () => _deleteNotice(n),
                         ),
-                        onPressed: () => _togglePin(n),
-                      ),
-                      IconButton(
-                        tooltip: 'Delete Notice',
-                        constraints: const BoxConstraints(
-                          minWidth: 44,
-                          minHeight: 44,
+                      ] else
+                        const UcBadge(
+                          label: 'CAMPUS',
+                          variant: UcBadgeVariant.neutral,
                         ),
-                        icon: Icon(Icons.delete_outline, color: colors.danger),
-                        onPressed: () => _deleteNotice(n),
-                      ),
                     ],
                   ),
                 ),

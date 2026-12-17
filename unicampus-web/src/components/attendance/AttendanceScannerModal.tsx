@@ -26,7 +26,6 @@ import {
 } from "@/lib/attendanceService";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { useAdminAuth } from "@/context/AdminAuthContext";
-import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { Modal } from "@/components/ui/Modal";
 import { Collapse } from "@/components/ui/Collapse";
 import { Button } from "@/components/ui/Button";
@@ -50,10 +49,10 @@ export default function AttendanceScannerModal({
   const { currentUser, isDemoMode } = useAdminAuth();
 
   const studentName =
-    currentUser?.full_name || (isDemoMode ? CANONICAL_STUDENT.name : "Student");
+    currentUser?.full_name || "Student";
   const studentId =
     (currentUser as unknown as { student_id?: string })?.student_id ||
-    (isDemoMode ? CANONICAL_STUDENT.studentId : "Pending ID");
+    "Pending ID";
 
   const [activeTab, setActiveTab] = useState<"camera" | "pin" | "sync">("camera");
   const effectiveTab: "camera" | "pin" | "sync" =

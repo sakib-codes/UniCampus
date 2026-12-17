@@ -16,9 +16,10 @@ import {
   type AssignmentSubmission,
   type CourseAssignment,
 } from "@/lib/services/assignmentService";
+import { normalizeCourseCode } from "@/components/advising/advisingData";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import {
   extractPrivateStorageRef,
   resolveStorageAccessUrl,
@@ -30,10 +31,17 @@ export default function StudentAssignmentsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
   const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
     useMaintenanceLockdown(currentUser?.role);
-  const student = useMemo(
-    () => resolveStudentIdentity(currentUser, isDemoMode, adminService.getDepartments()),
-    [currentUser, isDemoMode]
-  );
+  const [metaTick, setMetaTick] = useState(0);
+  const student = useMemo(() => {
+    void metaTick;
+    return resolveStudentIdentity(
+      currentUser,
+      isDemoMode,
+      adminService.getDepartments(),
+      adminService.getPrograms(),
+      adminService.getSubjects()
+    );
+  }, [currentUser, isDemoMode, metaTick]);
   const studentId = student.studentId;
   const studentName = student.name;
 
@@ -57,6 +65,9 @@ export default function StudentAssignmentsPage() {
   });
 
   useEffect(() => {
+    void adminService.hydrateFromSupabase().then((hydrated) => {
+      if (hydrated) setMetaTick((v) => v + 1);
+    });
     void assignmentService.hydrateFromSupabase();
     const sync = () => {
       queueMicrotask(() => {
@@ -64,11 +75,18 @@ export default function StudentAssignmentsPage() {
         setSubmissions(assignmentService.getSubmissions());
       });
     };
+    const bumpMeta = () => setMetaTick((v) => v + 1);
     sync();
     window.addEventListener("unicampus:assignments-updated", sync);
+    window.addEventListener("unicampus:departments-updated", bumpMeta);
+    window.addEventListener("unicampus:profiles-updated", bumpMeta);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bumpMeta);
     window.addEventListener("storage", sync);
     return () => {
       window.removeEventListener("unicampus:assignments-updated", sync);
+      window.removeEventListener("unicampus:departments-updated", bumpMeta);
+      window.removeEventListener("unicampus:profiles-updated", bumpMeta);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bumpMeta);
       window.removeEventListener("storage", sync);
     };
   }, []);
@@ -81,15 +99,61 @@ export default function StudentAssignmentsPage() {
     return map;
   }, [submissions, studentId]);
 
-  const filteredAssignments = useMemo(() => {
+  const scopedAssignments = useMemo(() => {
+    void metaTick;
+    const targetDeptId = student.departmentId?.trim() || "";
+    const targetDeptCode = student.departmentCode?.trim().toUpperCase() || "";
+    const hasScopedDept =
+      Boolean(targetDeptId) || (Boolean(targetDeptCode) && targetDeptCode !== "GEN");
+    if (!hasScopedDept) {
+      return isDemoMode ? assignments : [];
+    }
+
+    const allSubjects = adminService.getSubjects();
+    const subjectByNormCode = new Map(
+      allSubjects.map((s) => [
+        normalizeCourseCode(s.code) || s.code.trim().toUpperCase(),
+        s,
+      ])
+    );
+
     return assignments.filter((a) => {
+      if (targetDeptId && a.departmentId) {
+        return a.departmentId === targetDeptId;
+      }
+      const normCode =
+        normalizeCourseCode(a.courseCode) || a.courseCode.trim().toUpperCase();
+      const matchedSub = subjectByNormCode.get(normCode);
+      if (matchedSub && targetDeptId) {
+        return matchedSub.department_id === targetDeptId;
+      }
+      if (
+        !a.departmentId &&
+        targetDeptCode &&
+        targetDeptCode !== "GEN" &&
+        normCode.startsWith(targetDeptCode)
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }, [assignments, isDemoMode, metaTick, student.departmentCode, student.departmentId]);
+
+  const filteredAssignments = useMemo(() => {
+    return scopedAssignments.filter((a) => {
       const sub = mySubmissionsMap.get(a.id);
       if (filter === "pending") return !sub;
       if (filter === "submitted") return sub?.status === "Submitted";
       if (filter === "graded") return sub?.status === "Graded";
       return true;
     });
-  }, [assignments, filter, mySubmissionsMap]);
+  }, [scopedAssignments, filter, mySubmissionsMap]);
+
+  const activeExistingSubmission = activeAssignment
+    ? mySubmissionsMap.get(activeAssignment.id) ?? null
+    : null;
+  const isViewingGradedSubmission =
+    activeExistingSubmission?.status === "Graded";
 
   const openSubmitModal = (asg: CourseAssignment) => {
     if (isMaintenanceLocked) {
@@ -137,6 +201,14 @@ export default function StudentAssignmentsPage() {
       return;
     }
     if (!activeAssignment || !fileName.trim()) return;
+    if (mySubmissionsMap.get(activeAssignment.id)?.status === "Graded") {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: "Graded submissions are locked and cannot be overwritten.",
+      });
+      return;
+    }
 
     setIsUploading(true);
     try {
@@ -150,9 +222,7 @@ export default function StudentAssignmentsPage() {
         if (!uploadedUrl) {
           throw new Error("Assignment file upload did not return a valid URL.");
         }
-        if (!resolvedLink) {
-          resolvedLink = uploadedUrl;
-        }
+        resolvedLink = uploadedUrl;
       }
 
       assignmentService.submitWork({
@@ -197,7 +267,7 @@ export default function StudentAssignmentsPage() {
       <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line overflow-x-auto max-w-full [scrollbar-width:none]">
         {(
           [
-            { id: "all", label: `All Tasks (${assignments.length})` },
+            { id: "all", label: `All Tasks (${scopedAssignments.length})` },
             { id: "pending", label: "Pending Submission" },
             { id: "submitted", label: "Submitted" },
             { id: "graded", label: "Graded" },
@@ -335,22 +405,45 @@ export default function StudentAssignmentsPage() {
       <Modal
         open={Boolean(activeAssignment)}
         onClose={() => setActiveAssignment(null)}
-        title={activeAssignment ? `Submit: ${activeAssignment.courseCode}` : "Submit Work"}
+        title={
+          activeAssignment
+            ? `${isViewingGradedSubmission ? "Submission" : "Submit"}: ${activeAssignment.courseCode}`
+            : "Submit Work"
+        }
         description={activeAssignment?.title}
         size="md"
       >
         <form onSubmit={handleSubmitWork} className="space-y-4 pt-1">
+          {isViewingGradedSubmission && activeExistingSubmission && (
+            <div className="p-3 rounded-xl bg-success-light border border-success/25 text-xs space-y-1">
+              <div className="font-semibold text-success">
+                Graded ({activeExistingSubmission.marks} / {activeAssignment?.maxMarks}) — Submission Locked
+              </div>
+              {activeExistingSubmission.feedback && (
+                <p className="text-fg-muted">{activeExistingSubmission.feedback}</p>
+              )}
+            </div>
+          )}
           <div>
             <label className="text-xs font-semibold text-fg block mb-1.5">
               Upload Deliverable File (PDF / ZIP / DOCX) *
             </label>
-            <label className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
+            <label
+              className={`flex items-center justify-between gap-3 px-3.5 py-3 rounded-xl bg-surface-2 border border-dashed border-line transition-colors ${
+                isViewingGradedSubmission
+                  ? "opacity-70 cursor-not-allowed"
+                  : "hover:border-brand cursor-pointer"
+              }`}
+            >
               <span className="text-xs text-fg truncate">
                 {fileName || "Choose file from your device..."}
               </span>
-              <span className="text-xs font-semibold text-brand shrink-0">Browse</span>
+              {!isViewingGradedSubmission && (
+                <span className="text-xs font-semibold text-brand shrink-0">Browse</span>
+              )}
               <input
                 type="file"
+                disabled={isViewingGradedSubmission}
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -370,10 +463,11 @@ export default function StudentAssignmentsPage() {
             <input
               id="sub-link"
               type="url"
+              disabled={isViewingGradedSubmission}
               value={submissionLink}
               onChange={(e) => setSubmissionLink(e.target.value)}
               placeholder="https://github.com/username/lab-report"
-              className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-surface-2 border border-line text-xs text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-surface-2 border border-line text-xs text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 disabled:opacity-70"
             />
           </div>
 
@@ -384,25 +478,28 @@ export default function StudentAssignmentsPage() {
             <textarea
               id="sub-notes"
               rows={3}
+              disabled={isViewingGradedSubmission}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="Add any execution notes or team member details..."
-              className="w-full rounded-xl bg-surface-2 border border-line p-3 text-xs text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 resize-none"
+              className="w-full rounded-xl bg-surface-2 border border-line p-3 text-xs text-fg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 resize-none disabled:opacity-70"
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-line">
             <Button type="button" variant="secondary" size="md" onClick={() => setActiveAssignment(null)}>
-              Cancel
+              {isViewingGradedSubmission ? "Close" : "Cancel"}
             </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="md"
-              disabled={!fileName.trim() || isUploading || isMaintenanceLocked}
-            >
-              {isUploading ? "Uploading..." : "Submit Assignment"}
-            </Button>
+            {!isViewingGradedSubmission && (
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={!fileName.trim() || isUploading || isMaintenanceLocked}
+              >
+                {isUploading ? "Uploading..." : "Submit Assignment"}
+              </Button>
+            )}
           </div>
         </form>
       </Modal>

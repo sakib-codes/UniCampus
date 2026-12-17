@@ -23,6 +23,7 @@ import type { UserRecord } from "./usersData";
 interface RegistrationReviewModalProps {
   user: UserRecord | null;
   initialRejectMode?: boolean;
+  canManage?: boolean;
   onClose: () => void;
   onApprove: (user: UserRecord) => void;
   onReject: (user: UserRecord, reason: string) => void;
@@ -96,6 +97,7 @@ function resolveProgramBadgeLabel(profile: Profile): {
 export function RegistrationReviewModal({
   user,
   initialRejectMode = false,
+  canManage = true,
   onClose,
   onApprove,
   onReject,
@@ -745,7 +747,12 @@ export function RegistrationReviewModal({
           </Button>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {!showRejectBox && user.status !== "active" && (
+            {!canManage && user.status !== "active" && (
+              <span className="text-xs text-fg-muted">
+                Read-only review (outside your permission scope)
+              </span>
+            )}
+            {canManage && !showRejectBox && user.status !== "active" && (
               <Button
                 type="button"
                 variant="danger"
@@ -757,7 +764,7 @@ export function RegistrationReviewModal({
               </Button>
             )}
 
-            {user.status !== "active" && (
+            {canManage && user.status !== "active" && (
               <Button
                 type="button"
                 variant="primary"

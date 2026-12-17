@@ -1,8 +1,9 @@
-import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { generateClientUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 
 export interface CourseAssignment {
   id: string;
+  departmentId?: string | null;
+  instructorId?: string | null;
   courseCode: string;
   courseTitle: string;
   title: string;
@@ -33,92 +34,9 @@ export interface AssignmentSubmission {
 const ASSIGNMENTS_KEY = "unicampus:assignments-v1";
 const SUBMISSIONS_KEY = "unicampus:assignment-submissions-v1";
 
-const INITIAL_ASSIGNMENTS: CourseAssignment[] = [
-  {
-    id: "asg-cse3101-1",
-    courseCode: "CSE-3101",
-    courseTitle: "Design & Analysis of Algorithms",
-    title: "Dynamic Programming & Shortest Paths Problem Set",
-    description:
-      "Solve the 5 algorithmic optimization problems (Knapsack variants, Bellman-Ford negative cycles, and Floyd-Warshall path reconstruction) with Big-O complexity proofs.",
-    type: "Assignment",
-    dueDate: "2026-11-28",
-    maxMarks: 20,
-    instructorName: CANONICAL_FACULTY.name,
-    attachmentName: "CSE3101_ProblemSet_03.pdf",
-    createdAt: "2026-11-15T09:00:00Z",
-  },
-  {
-    id: "asg-cse3102-1",
-    courseCode: "CSE-3102",
-    courseTitle: "Algorithms Sessional Lab",
-    title: "Lab Report 05: Dijkstra vs A* Pathfinding Benchmark",
-    description:
-      "Implement both Dijkstra and A* search on a 500x500 grid graph in C++ or Python, benchmark execution time, and attach plots + source repository link.",
-    type: "Lab Report",
-    dueDate: "2026-11-25",
-    maxMarks: 15,
-    instructorName: CANONICAL_FACULTY.name,
-    attachmentName: "Lab05_Rubric.pdf",
-    createdAt: "2026-11-12T14:00:00Z",
-  },
-  {
-    id: "asg-cse3205-1",
-    courseCode: "CSE-3205",
-    courseTitle: "Software Engineering",
-    title: "SRS Document & Domain Architecture Diagram",
-    description:
-      "Submit your IEEE-830 compliant Software Requirements Specification including use-case, sequence, and ER diagrams for your semester project.",
-    type: "Project Milestone",
-    dueDate: "2026-11-18",
-    maxMarks: 25,
-    instructorName: "Farhan Tanvir",
-    attachmentName: "SRS_Template_v2.docx",
-    createdAt: "2026-11-02T10:30:00Z",
-  },
-];
+const INITIAL_ASSIGNMENTS: CourseAssignment[] = [];
 
-const INITIAL_SUBMISSIONS: AssignmentSubmission[] = [
-  {
-    id: "sub-1",
-    assignmentId: "asg-cse3205-1",
-    studentId: CANONICAL_STUDENT.studentId,
-    studentName: CANONICAL_STUDENT.name,
-    fileName: "Sakib_Ahmed_SRS_Final.pdf",
-    submissionLink: "https://github.com/sakib360/unicampus-srs",
-    notes: "Included full ERD and sequence diagrams in Section 4.",
-    submittedAt: "2026-11-17T18:40:00Z",
-    status: "Graded",
-    marks: 23,
-    feedback: "Excellent architecture diagrams and clear non-functional requirements.",
-    gradedAt: "2026-11-19T11:20:00Z",
-  },
-  {
-    id: "sub-2",
-    assignmentId: "asg-cse3102-1",
-    studentId: "211-15-4425",
-    studentName: "Anika Tabassum",
-    fileName: "Anika_Lab05_Pathfinding.pdf",
-    submissionLink: "https://github.com/anika/pathfinding-bench",
-    notes: "Benchmarked across 10 random obstacle densities.",
-    submittedAt: "2026-11-21T20:15:00Z",
-    status: "Submitted",
-    marks: null,
-    feedback: null,
-  },
-  {
-    id: "sub-3",
-    assignmentId: "asg-cse3101-1",
-    studentId: "211-15-4426",
-    studentName: "Tanvir Mahmud",
-    fileName: "Tanvir_DP_Solutions.pdf",
-    notes: "Completed all 5 proofs with recurrence relations.",
-    submittedAt: "2026-11-22T08:30:00Z",
-    status: "Submitted",
-    marks: null,
-    feedback: null,
-  },
-];
+const INITIAL_SUBMISSIONS: AssignmentSubmission[] = [];
 
 function readStore<T>(key: string, fallback: T): T {
   const effectiveFallback = supabaseSyncBridge.isLive()
@@ -184,6 +102,8 @@ class AssignmentService {
     const isLive = supabaseSyncBridge.isLive();
     const created: CourseAssignment = {
       ...data,
+      departmentId: meta?.departmentId ?? data.departmentId ?? null,
+      instructorId: meta?.instructorId ?? data.instructorId ?? null,
       id: isLive ? generateClientUuid() : `asg-${Date.now()}`,
       createdAt: new Date().toISOString(),
     };
@@ -223,6 +143,9 @@ class AssignmentService {
     const existing = all.find(
       (s) => s.assignmentId === data.assignmentId && s.studentId === data.studentId
     );
+    if (existing?.status === "Graded") {
+      return existing;
+    }
     const record: AssignmentSubmission = {
       id: existing?.id || (isLive ? generateClientUuid() : `sub-${Date.now()}`),
       assignmentId: data.assignmentId,

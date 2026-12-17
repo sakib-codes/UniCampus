@@ -56,7 +56,8 @@ import { useAdminAuth } from "@/context/AdminAuthContext";
 
 function resolveSemesterName(
   semesterId: string,
-  semestersMap: Map<string, string>
+  semestersMap: Map<string, string>,
+  termLabels?: readonly string[]
 ): string {
   if (semestersMap.has(semesterId)) {
     return semestersMap.get(semesterId)!;
@@ -64,15 +65,18 @@ function resolveSemesterName(
   const match = semesterId.match(/-(\d+)$/);
   if (match) {
     const idx = parseInt(match[1], 10);
+    if (termLabels && idx >= 1 && idx <= termLabels.length) {
+      return termLabels[idx - 1];
+    }
     if (idx >= 1 && idx <= ALL_ORDINAL_SEMESTERS.length) {
       return getOrdinalSemesterName(idx);
     }
   }
-  return "1st Semester";
+  return termLabels?.[0] || "1st Semester";
 }
 
 export default function AdminDepartmentsPage() {
-  const { isDeptAdmin, currentUser } = useAdminAuth();
+  const { isDeptAdmin, currentUser, isDemoMode } = useAdminAuth();
   const [departments, setDepartments] = useState<DepartmentData[]>([]);
   const [enabledPrograms, setEnabledPrograms] = useState<AcademicProgram[]>([]);
   const [activeProgramFilter, setActiveProgramFilter] = useState<string>("all");
@@ -162,14 +166,26 @@ export default function AdminDepartmentsPage() {
     const storedSemesters = adminService.getSemesters();
     const storedProfiles = adminService.getProfiles();
     const semestersMap = new Map(storedSemesters.map((sem) => [sem.id, sem.name]));
+    const hasUnscopedDeptAdmin = isDeptAdmin && !currentUser?.department_id;
+    const deptScopeId = isDeptAdmin ? currentUser?.department_id || null : null;
+    const scopedProfiles = hasUnscopedDeptAdmin
+      ? []
+      : deptScopeId
+      ? storedProfiles.filter((p) => p.department_id === deptScopeId)
+      : storedProfiles;
+    const scopedSubjects = hasUnscopedDeptAdmin
+      ? []
+      : deptScopeId
+      ? storedSubjects.filter((s) => s.department_id === deptScopeId)
+      : storedSubjects;
 
     setTotalStudentCount(
-      storedProfiles.filter((p) => p.role === "student").length
+      scopedProfiles.filter((p) => p.role === "student").length
     );
-    setTotalSubjectCount(storedSubjects.length);
+    setTotalSubjectCount(scopedSubjects.length);
 
     setAllFaculty(
-      storedProfiles
+      scopedProfiles
         .filter((p) => p.role === "teacher")
         .map((p) => ({
           id: p.id,
@@ -229,7 +245,7 @@ export default function AdminDepartmentsPage() {
           designation: p.teacher_code
             ? `Faculty (${p.teacher_code})`
             : "Faculty Member",
-          office: existing?.office || "Academic Wing, Room 301",
+          office: existing?.office || "",
           email: p.email,
         }));
 
@@ -244,7 +260,7 @@ export default function AdminDepartmentsPage() {
           title: s.title,
           credits: s.credit,
           type: (s.type || "Theory") as "Theory" | "Lab",
-          semester: resolveSemesterName(s.semester_id, semestersMap),
+          semester: resolveSemesterName(s.semester_id, semestersMap, termLabels),
           semesterId: s.semester_id,
           creditMode: (s.credit_mode || "closed") as SubjectCreditMode,
           isOptionalSubject: Boolean(s.is_optional_subject ?? false),
@@ -256,7 +272,8 @@ export default function AdminDepartmentsPage() {
         }))
         .sort((a, b) => {
           const semDiff =
-            getSemesterIndex(a.semester) - getSemesterIndex(b.semester);
+            getSemesterIndex(a.semester, termLabels) -
+            getSemesterIndex(b.semester, termLabels);
           if (semDiff !== 0) return semDiff;
           return a.code.localeCompare(b.code);
         });
@@ -281,9 +298,10 @@ export default function AdminDepartmentsPage() {
       const deptStudentCount = storedProfiles.filter(
         (p) => p.role === "student" && p.department_id === d.id
       ).length;
-      const effectiveStudents = supabaseSyncBridge.isLive()
-        ? deptStudentCount
-        : deptStudentCount || d.stats?.students || 0;
+      const effectiveStudents =
+        !isDemoMode && supabaseSyncBridge.isLive()
+          ? deptStudentCount
+          : deptStudentCount || d.stats?.students || 0;
       const totalSemesters = adminService.getDepartmentSemesterCount(d.id);
 
       return {
@@ -328,8 +346,8 @@ export default function AdminDepartmentsPage() {
       };
     });
 
-    setDepartments(combined);
-  }, []);
+    setDepartments(hasUnscopedDeptAdmin ? [] : combined);
+  }, [isDeptAdmin, isDemoMode, currentUser?.department_id]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -357,15 +375,20 @@ export default function AdminDepartmentsPage() {
     };
   }, [loadDepartmentsData]);
 
-  // Filter out units belonging to disabled programs unless "all" has no enabled match
+  // Filter out units belonging to disabled programs (and scope strictly for Dept Admin)
   const visibleDepartments = useMemo(() => {
     const enabledIdSet = new Set(enabledPrograms.map((p) => p.id));
     const enabledSlugSet = new Set(enabledPrograms.map((p) => p.slug));
     return departments.filter((d) => {
+      if (isDeptAdmin) {
+        if (!currentUser?.department_id || d.id !== currentUser.department_id) {
+          return false;
+        }
+      }
       if (!d.programId || enabledPrograms.length === 0) return true;
       return enabledIdSet.has(d.programId) || enabledSlugSet.has(d.programId);
     });
-  }, [departments, enabledPrograms]);
+  }, [departments, enabledPrograms, isDeptAdmin, currentUser]);
 
   const filteredDepartments = useMemo(() => {
     let list = visibleDepartments;
@@ -397,6 +420,7 @@ export default function AdminDepartmentsPage() {
 
   const handleCreateDepartment = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isDeptAdmin) return;
     if (!newDeptName.trim() || !newDeptCode.trim()) return;
 
     const pickedProgram = enabledPrograms.find((p) => p.id === newDeptProgramId);
@@ -421,8 +445,8 @@ export default function AdminDepartmentsPage() {
           ? pickedProgram.term_labels
           : undefined,
       stats: {
-        students: parseInt(newDeptCapacity, 10) || 450,
-        teachers: parseInt(newDeptFacultyCount, 10) || 18,
+        students: parseInt(newDeptCapacity, 10) || 0,
+        teachers: parseInt(newDeptFacultyCount, 10) || 0,
         courses: 0,
       },
     });
@@ -501,7 +525,7 @@ export default function AdminDepartmentsPage() {
   ) => {
     const dept = departments.find((d) => d.id === deptId);
     const deptSlug = (dept?.code || deptId.replace(/^dept-/, "")).toLowerCase();
-    const semIndex = getSemesterIndex(subject.semester_name);
+    const semIndex = getSemesterIndex(subject.semester_name, dept?.termLabels);
     const normalizedCode = subject.code.trim().toUpperCase();
 
     const duplicate = dept?.curriculumList.some(
@@ -650,6 +674,7 @@ export default function AdminDepartmentsPage() {
   };
 
   const handleDeleteDepartment = (dept: DepartmentData) => {
+    if (isDeptAdmin) return;
     adminService.deleteDepartment(dept.id, currentUser?.full_name || "Admin");
     setSelectedSettingsDeptId(null);
     loadDepartmentsData();
@@ -657,6 +682,7 @@ export default function AdminDepartmentsPage() {
   };
 
   const handleDeleteTerm = (deptId: string, termName: string) => {
+    if (isDeptAdmin) return;
     adminService.deleteClassOrTerm(
       deptId,
       termName,
@@ -695,6 +721,14 @@ export default function AdminDepartmentsPage() {
   );
 
   const visibleKpis = useMemo(() => {
+    if (isDeptAdmin && !currentUser?.department_id) {
+      return {
+        units: 0,
+        students: 0,
+        teachers: 0,
+        subjects: 0,
+      };
+    }
     const units = visibleDepartments.length;
     const students = visibleDepartments.reduce((sum, d) => sum + d.totalStudents, 0);
     const teachers = visibleDepartments.reduce((sum, d) => sum + d.totalFaculty, 0);
@@ -708,7 +742,14 @@ export default function AdminDepartmentsPage() {
       teachers: units > 0 ? teachers : allFaculty.length,
       subjects: units > 0 ? subjects : totalSubjectCount,
     };
-  }, [visibleDepartments, totalStudentCount, allFaculty.length, totalSubjectCount]);
+  }, [
+    isDeptAdmin,
+    currentUser?.department_id,
+    visibleDepartments,
+    totalStudentCount,
+    allFaculty.length,
+    totalSubjectCount,
+  ]);
 
   const institutionBranding = useMemo(
     () => getInstitutionBranding(readAdminSettings()),
@@ -792,7 +833,7 @@ export default function AdminDepartmentsPage() {
       </div>
 
       {/* ENABLED-PROGRAM FILTER TABS */}
-      {enabledPrograms.length > 1 && (
+      {!isDeptAdmin && enabledPrograms.length > 1 && (
         <div
           role="tablist"
           aria-label="Filter units by enabled academic program"
@@ -803,7 +844,7 @@ export default function AdminDepartmentsPage() {
             role="tab"
             aria-selected={activeProgramFilter === "all"}
             onClick={() => setActiveProgramFilter("all")}
-            className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+            className={`min-h-[44px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
               activeProgramFilter === "all"
                 ? "bg-brand text-on-brand border-brand"
                 : "bg-surface text-fg-muted border-line hover:text-fg hover:border-brand/40"
@@ -811,7 +852,7 @@ export default function AdminDepartmentsPage() {
           >
             <span>All Programs</span>
             <span
-              className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+              className={`px-1.5 py-0.5 rounded-md text-xs tabular-nums ${
                 activeProgramFilter === "all"
                   ? "bg-on-brand/15 text-on-brand"
                   : "bg-surface-2 text-fg-muted"
@@ -833,7 +874,7 @@ export default function AdminDepartmentsPage() {
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => setActiveProgramFilter(prog.id)}
-                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                className={`min-h-[44px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors shrink-0 cursor-pointer inline-flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                   isActive
                     ? "bg-brand text-on-brand border-brand"
                     : "bg-surface text-fg-muted border-line hover:text-fg hover:border-brand/40"
@@ -841,7 +882,7 @@ export default function AdminDepartmentsPage() {
               >
                 <span>{prog.short_label}</span>
                 <span
-                  className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                  className={`px-1.5 py-0.5 rounded-md text-xs tabular-nums ${
                     isActive
                       ? "bg-on-brand/15 text-on-brand"
                       : "bg-surface-2 text-fg-muted"
@@ -958,18 +999,33 @@ export default function AdminDepartmentsPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-1">
-          {filteredDepartments.map((dept) => (
-            <DepartmentCard
-              key={dept.id}
-              dept={dept}
-              isSuperAdmin={!isDeptAdmin}
-              onSelectRoster={(d) => setSelectedRosterDeptId(d.id)}
-              onSelectCurriculum={(d) => setSelectedCurriculumDeptId(d.id)}
-              onSelectSections={(d) => setSelectedSectionsDeptId(d.id)}
-              onSelectSettings={(d) => setSelectedSettingsDeptId(d.id)}
-              onAssignHod={(d) => setSelectedSettingsDeptId(d.id)}
-            />
-          ))}
+          {filteredDepartments.map((dept) => {
+            const allowDeptModal =
+              !isDeptAdmin ||
+              (Boolean(currentUser?.department_id) && dept.id === currentUser?.department_id);
+            return (
+              <DepartmentCard
+                key={dept.id}
+                dept={dept}
+                isSuperAdmin={!isDeptAdmin}
+                onSelectRoster={(d) => {
+                  if (allowDeptModal) setSelectedRosterDeptId(d.id);
+                }}
+                onSelectCurriculum={(d) => {
+                  if (allowDeptModal) setSelectedCurriculumDeptId(d.id);
+                }}
+                onSelectSections={(d) => {
+                  if (allowDeptModal) setSelectedSectionsDeptId(d.id);
+                }}
+                onSelectSettings={(d) => {
+                  if (allowDeptModal) setSelectedSettingsDeptId(d.id);
+                }}
+                onAssignHod={(d) => {
+                  if (!isDeptAdmin) setSelectedSettingsDeptId(d.id);
+                }}
+              />
+            );
+          })}
         </div>
       )}
 

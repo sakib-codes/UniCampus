@@ -235,11 +235,9 @@ export function OfficialReceiptModal({
   onClose,
   onCopy,
 }: OfficialReceiptModalProps) {
-  if (!receipt) return null;
-
   return (
     <Modal
-      open={open}
+      open={Boolean(receipt) && open}
       onClose={onClose}
       size="md"
       title={
@@ -254,24 +252,27 @@ export function OfficialReceiptModal({
         </div>
       }
       footer={
-        <div className="flex items-center justify-end gap-2.5 w-full">
-          <button
-            type="button"
-            onClick={() => onCopy(receipt.transaction_id, "TXN ID")}
-            className="min-h-[40px] bg-canvas hover:bg-surface-2 text-fg border border-line rounded-xl font-semibold px-3.5 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-          >
-            <Copy className="w-3.5 h-3.5" /> Copy TXN ID
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="min-h-[40px] bg-brand text-on-brand hover:bg-brand-hover rounded-xl font-semibold px-4 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-          >
-            <Printer className="w-3.5 h-3.5" /> Print Receipt
-          </button>
-        </div>
+        receipt ? (
+          <div className="flex items-center justify-end gap-2.5 w-full">
+            <button
+              type="button"
+              onClick={() => onCopy(receipt.transaction_id, "TXN ID")}
+              className="min-h-[40px] bg-canvas hover:bg-surface-2 text-fg border border-line rounded-xl font-semibold px-3.5 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <Copy className="w-3.5 h-3.5" /> Copy TXN ID
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="min-h-[40px] bg-brand text-on-brand hover:bg-brand-hover rounded-xl font-semibold px-4 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <Printer className="w-3.5 h-3.5" /> Print Receipt
+            </button>
+          </div>
+        ) : undefined
       }
     >
+      {receipt && (
       <div className="space-y-4">
         <div className="p-4 rounded-xl bg-canvas border border-line text-center">
           <span className="text-xs font-semibold block mb-1 text-fg-muted">Receipt Number</span>
@@ -326,6 +327,7 @@ export function OfficialReceiptModal({
           </div>
         </div>
       </div>
+      )}
     </Modal>
   );
 }
@@ -373,13 +375,30 @@ export function TransactionsLedgerTab({
   const [counterDept, setCounterDept] = useState(
     isDeptAdmin && defaultDepartment
       ? defaultDepartment
-      : departments[0]?.name || "Computer Science & Engineering"
+      : departments[0]?.name || ""
   );
-  const [counterSemester, setCounterSemester] = useState<OrdinalSemesterName>("1st Semester");
+  const [counterSemester, setCounterSemester] = useState<string>("");
   const [counterFeeType, setCounterFeeType] = useState<TransactionType>("student_fee");
   const [counterAmount, setCounterAmount] = useState<string>("15000");
   const [counterMethod, setCounterMethod] = useState<PaymentMethod>("Bank Transfer");
   const [counterNotes, setCounterNotes] = useState("");
+
+  const effectiveDeptFilter =
+    isDeptAdmin && defaultDepartment ? defaultDepartment : selectedDeptFilter;
+  const effectiveCounterDept =
+    isDeptAdmin && defaultDepartment
+      ? defaultDepartment
+      : counterDept || departments[0]?.name || "";
+
+  const counterTermOptions = useMemo(() => {
+    const terms = adminService.getDepartmentTermLabels(effectiveCounterDept);
+    return terms.length > 0 ? terms : getSemestersForCount(adminService.getMaxSemesterCount());
+  }, [effectiveCounterDept]);
+
+  const effectiveCounterSemester =
+    counterSemester && counterTermOptions.includes(counterSemester)
+      ? counterSemester
+      : counterTermOptions[0] || "1st Semester";
 
   // Preset Date Handler
   const handlePresetDateChange = (preset: string) => {
@@ -430,7 +449,7 @@ export function TransactionsLedgerTab({
       if (selectedType !== "all" && t.type !== selectedType) return false;
       if (selectedGateway !== "all" && t.payment_method !== selectedGateway) return false;
       if (selectedStatus !== "all" && t.status !== selectedStatus) return false;
-      if (selectedDeptFilter !== "all" && t.department_name !== selectedDeptFilter) return false;
+      if (effectiveDeptFilter !== "all" && t.department_name !== effectiveDeptFilter) return false;
       if (selectedSemesterFilter !== "all" && t.semester_name !== selectedSemesterFilter) return false;
 
       // True Date-Wise Filtering
@@ -461,7 +480,7 @@ export function TransactionsLedgerTab({
     selectedType,
     selectedGateway,
     selectedStatus,
-    selectedDeptFilter,
+    effectiveDeptFilter,
     selectedSemesterFilter,
     fromDate,
     toDate,
@@ -506,14 +525,39 @@ export function TransactionsLedgerTab({
     const txnId = `TXN-${dateTag}-${randomHex}`;
     const receiptNo = `REC-${randomReceipt}`;
 
+    const cleanStudentId = counterStudentId.trim();
+    const cleanStudentName = counterStudentName.trim();
+    const targetDeptName = effectiveCounterDept || departments[0]?.name || "";
+    const matchedCounterDept = departments.find(
+      (d) =>
+        d.name.trim().toLowerCase() === targetDeptName.trim().toLowerCase() ||
+        d.id === targetDeptName
+    );
+    const matchedStudent = adminService.getProfiles().find((p) => {
+      if (p.role !== "student") return false;
+      if (targetDeptName) {
+        const studentDeptId = (p.department_id || "").trim();
+        const studentDeptName = (p.department_name || "").trim().toLowerCase();
+        const matchesDept =
+          (matchedCounterDept && studentDeptId === matchedCounterDept.id) ||
+          studentDeptName === targetDeptName.trim().toLowerCase();
+        if (!matchesDept) return false;
+      }
+      return Boolean(
+        (cleanStudentId &&
+          p.student_id?.toLowerCase() === cleanStudentId.toLowerCase()) ||
+          p.full_name.trim().toLowerCase() === cleanStudentName.toLowerCase()
+      );
+    });
+
     const newTxn = adminService.createTransaction({
       transaction_id: txnId,
       receipt_number: receiptNo,
-      user_name: counterStudentName.trim(),
-      student_id: counterStudentId.trim() || null,
-      user_id: `user-${Date.now()}`,
-      department_name: counterDept,
-      semester_name: counterSemester,
+      user_name: cleanStudentName,
+      student_id: cleanStudentId || null,
+      user_id: matchedStudent?.id || "",
+      department_name: effectiveCounterDept || departments[0]?.name || "",
+      semester_name: effectiveCounterSemester as OrdinalSemesterName,
       type: counterFeeType,
       amount: parsedAmount,
       payment_method: counterMethod,
@@ -670,11 +714,11 @@ export function TransactionsLedgerTab({
             <Select
               id="finance-filter-dept"
               ariaLabel="Academic Department"
-              value={isDeptAdmin && defaultDepartment ? defaultDepartment : selectedDeptFilter}
+              value={effectiveDeptFilter}
               onChange={setSelectedDeptFilter}
               disabled={isDeptAdmin}
               options={[
-                { value: "all", label: "All Departments" },
+                ...(isDeptAdmin ? [] : [{ value: "all", label: "All Departments" }]),
                 ...departments.map((d) => ({
                   value: d.name,
                   label: `${d.name} (${d.code})`,
@@ -691,7 +735,7 @@ export function TransactionsLedgerTab({
               htmlFor="finance-filter-semester"
               className="text-xs font-semibold block mb-1 text-fg-muted"
             >
-              Semester Term
+              Class / Semester Term
             </label>
             <Select
               id="finance-filter-semester"
@@ -699,14 +743,26 @@ export function TransactionsLedgerTab({
               value={selectedSemesterFilter}
               onChange={setSelectedSemesterFilter}
               options={(() => {
-                const effectiveDept =
-                  isDeptAdmin && defaultDepartment ? defaultDepartment : selectedDeptFilter;
                 const sems =
-                  effectiveDept !== "all"
-                    ? adminService.getDepartmentSemesters(effectiveDept)
-                    : getSemestersForCount(adminService.getMaxSemesterCount());
+                  effectiveDeptFilter !== "all"
+                    ? adminService.getDepartmentTermLabels(effectiveDeptFilter)
+                    : departments.length > 0
+                      ? Array.from(
+                          new Set(
+                            departments.flatMap((d) =>
+                              adminService.getDepartmentTermLabels(d.id)
+                            )
+                          )
+                        )
+                      : getSemestersForCount(adminService.getMaxSemesterCount());
                 return [
-                  { value: "all", label: `All Semesters (1st – ${sems[sems.length - 1].replace(" Semester", "")})` },
+                  {
+                    value: "all",
+                    label:
+                      sems.length > 0
+                        ? `All Terms (${sems[0]} – ${sems[sems.length - 1]})`
+                        : "All Terms",
+                  },
                   ...sems.map((s) => ({ value: s, label: s })),
                 ];
               })()}
@@ -948,7 +1004,7 @@ export function TransactionsLedgerTab({
               <Select
                 id="counter-dept"
                 ariaLabel="Academic Department"
-                value={isDeptAdmin && defaultDepartment ? defaultDepartment : counterDept}
+                value={effectiveCounterDept}
                 onChange={setCounterDept}
                 disabled={isDeptAdmin}
                 options={departments.map((d) => ({
@@ -965,16 +1021,14 @@ export function TransactionsLedgerTab({
                 htmlFor="counter-semester"
                 className="block text-xs font-semibold text-fg-muted mb-1"
               >
-                Semester
+                Class / Semester
               </label>
               <Select
                 id="counter-semester"
                 ariaLabel="Semester"
-                value={counterSemester}
-                onChange={(val) => setCounterSemester(val as OrdinalSemesterName)}
-                options={adminService
-                  .getDepartmentSemesters(counterDept)
-                  .map((s) => ({ value: s, label: s }))}
+                value={effectiveCounterSemester}
+                onChange={setCounterSemester}
+                options={counterTermOptions.map((s) => ({ value: s, label: s }))}
                 size="md"
                 variant="surface2"
               />

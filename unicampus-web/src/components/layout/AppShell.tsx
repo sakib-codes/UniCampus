@@ -10,6 +10,11 @@ import { StudentRoleGate } from "@/components/layout/StudentRoleGate";
 import { PortalShell } from "@/components/shell/PortalShell";
 import { PageTransition } from "@/components/common/PageTransition";
 import type { PortalRole } from "@/lib/navigation";
+import {
+  isPublicAuthRoute,
+  isSharedPortalRoute,
+  normalizePathname,
+} from "@/lib/routeAccess";
 import { Eye, LogOut } from "lucide-react";
 import { Collapse } from "@/components/ui/Collapse";
 import { useAdminAuth } from "@/context/AdminAuthContext";
@@ -49,6 +54,13 @@ const GlobalCallOverlay = dynamic(
     ),
   { ssr: false }
 );
+const GlobalNoticeToastListener = dynamic(
+  () =>
+    import("@/components/common/GlobalNoticeToastListener").then(
+      (mod) => mod.GlobalNoticeToastListener
+    ),
+  { ssr: false }
+);
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -67,7 +79,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [isMessagingOpen, setIsMessagingOpen] = useState(false);
   const [messagingPeerName, setMessagingPeerName] = useState<string | null>(null);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
-  const [adminSettings, setAdminSettings] = useState(() => readAdminSettings());
+  const [adminSettings, setAdminSettings] = useState<{
+    maintenanceMode: boolean;
+    maintenanceReason: string;
+  }>(() => ({
+    maintenanceMode: false,
+    maintenanceReason: "",
+  }));
   const pendingKeyRef = useRef<string | null>(null);
   const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -75,7 +93,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const handleSettingsUpdate = () => {
       setAdminSettings(readAdminSettings());
     };
-    void hydrateAdminSettingsFromSupabase();
+    queueMicrotask(handleSettingsUpdate);
+    void hydrateAdminSettingsFromSupabase().then(handleSettingsUpdate);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, handleSettingsUpdate);
     window.addEventListener("storage", handleSettingsUpdate);
     return () => {
@@ -84,24 +103,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const isSplash =
-    pathname === "/splash" ||
-    pathname === "/" ||
-    pathname === "/login" ||
-    pathname === "/register" ||
-    pathname === "/forgot-password" ||
-    pathname === "/guardian";
-  const isAdmin = pathname === "/admin" || pathname.startsWith("/admin/");
-  const isTeacherPath = pathname === "/teacher" || pathname.startsWith("/teacher/");
+  const normalizedPath = normalizePathname(pathname);
+  const isSplash = isPublicAuthRoute(normalizedPath);
+  const isAdminPath =
+    normalizedPath === "/admin" || normalizedPath.startsWith("/admin/");
+  const isTeacherPath =
+    normalizedPath === "/teacher" || normalizedPath.startsWith("/teacher/");
+  const isAdminUser = currentUser?.role === "admin" && !isPreviewing;
   const isTeacherUser = currentUser?.role === "teacher";
-  const isSharedRoute =
-    pathname === "/messages" ||
-    pathname === "/settings" ||
-    pathname === "/teachers" ||
-    pathname.startsWith("/teachers/");
+  const isSharedRoute = isSharedPortalRoute(normalizedPath);
 
-  const isTeacher = isTeacherPath || (isTeacherUser && isSharedRoute && !isAdmin);
-  const normalizedPath = pathname?.replace(/\/$/, "") || "";
+  const isAdmin = isAdminPath || (isAdminUser && isSharedRoute);
+  const isTeacher = !isAdmin && (isTeacherPath || (isTeacherUser && isSharedRoute));
   const isMessages = normalizedPath === "/messages";
   const isFullBleed =
     normalizedPath === "/messages" ||
@@ -161,19 +174,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           router.push("/teacher/dashboard");
         } else if (key === "a" && userIsAdmin) {
           router.push("/admin/dashboard");
-        } else if (key === "r") {
+        } else if (key === "r" && currentUser?.role === "student") {
           router.push("/routine");
-        } else if (key === "n") {
+        } else if (key === "n" && currentUser?.role === "student") {
           router.push("/notices");
         } else if (key === "t") {
           router.push("/teachers");
-        } else if (key === "s") {
+        } else if (key === "s" && currentUser?.role === "student") {
           router.push("/students");
-        } else if (key === "m") {
+        } else if (key === "m" && currentUser?.role === "student") {
           router.push("/dashboard/progress");
         } else if (key === "c") {
           router.push("/messages");
-        } else if (key === "p") {
+        } else if (key === "p" && currentUser?.role === "student") {
           router.push("/profile");
         }
         return;
@@ -309,7 +322,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 exitPreview();
                 router.push("/admin/users");
               }}
-              className="min-h-[32px] px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-on-brand text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+              className="min-h-[44px] px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-on-brand text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Exit Preview</span>
@@ -357,6 +370,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         />
       ) : null}
       <GlobalCallOverlay />
+      <GlobalNoticeToastListener />
     </>
   );
 }

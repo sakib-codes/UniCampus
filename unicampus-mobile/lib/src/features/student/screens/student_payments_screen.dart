@@ -10,6 +10,7 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../auth/controllers/auth_controller.dart';
@@ -635,10 +636,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
               ),
               const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
               if (_loading)
-                const SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: Center(child: CircularProgressIndicator()),
-                )
+                const UcSliverLoadingIndicator()
               else if (_tabIndex == 0)
                 _buildInvoicesSliver(colors)
               else if (_tabIndex == 1)
@@ -779,6 +777,13 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                     ),
                     UcBadge(label: inv.status.toUpperCase(), variant: badgeVariant),
                     UcBadge(label: inv.semesterName),
+                    if (inv.billingModel.trim().isNotEmpty)
+                      UcBadge(
+                        label: inv.billingModel == 'per_credit'
+                            ? 'PER CREDIT (${inv.enrolledCredits.toStringAsFixed(1)} CR)'
+                            : inv.billingModel.replaceAll('_', ' ').toUpperCase(),
+                        variant: UcBadgeVariant.brand,
+                      ),
                   ],
                 ),
                 const SizedBox(height: AppSpacing.sm),

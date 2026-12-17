@@ -47,11 +47,13 @@ import { AcademicIdCard } from "@/components/common/AcademicIdCard";
 import { ExamAdmitCardModal } from "@/components/common/ExamAdmitCardModal";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
+import { resolveProgramTerminology } from "@/lib/programTerminology";
+import { resolveSafeCredits } from "@/components/progress/progressHelpers";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
   readAdminSettings,
 } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import {
   advisingService,
   calculateSubmissionCredits,
@@ -65,30 +67,7 @@ import {
 
 const STORAGE_KEY_PREFIX = "unicampus:student-profile";
 
-const DEMO_AFFILIATIONS: SyncStudentAffiliation[] = [
-  {
-    id: "demo-aff-1",
-    studentProfileId: "demo-student",
-    organizationName: "UniCampus Robotics Club",
-    roleTitle: "General Member",
-    category: "club",
-    startDate: "2nd Semester",
-    status: "active",
-    createdAt: "2026-01-15T00:00:00Z",
-    updatedAt: "2026-01-15T00:00:00Z",
-  },
-  {
-    id: "demo-aff-2",
-    studentProfileId: "demo-student",
-    organizationName: "Competitive Programming Wing",
-    roleTitle: "Lead Coordinator • CSE Association",
-    category: "society",
-    startDate: "4th Semester",
-    status: "active",
-    createdAt: "2026-02-10T00:00:00Z",
-    updatedAt: "2026-02-10T00:00:00Z",
-  },
-];
+const DEMO_AFFILIATIONS: SyncStudentAffiliation[] = [];
 
 const DEFAULT_PROFILE_DATA: StudentProfileData = {
   fullName: "",
@@ -164,11 +143,13 @@ export default function ProfilePage() {
 
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("unicampus:advising-updated", bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", syncMaintenance);
     return () => {
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("unicampus:advising-updated", bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
       window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", syncMaintenance);
     };
@@ -379,55 +360,78 @@ export default function ProfilePage() {
     void syncTick;
     return adminService.getDepartments();
   }, [syncTick]);
+  const programs = useMemo(() => {
+    void syncTick;
+    return adminService.getPrograms();
+  }, [syncTick]);
+  const allSubjects = useMemo(() => {
+    void syncTick;
+    return adminService.getSubjects();
+  }, [syncTick]);
   const studentIdentity = useMemo(
-    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
-    [currentUser, isDemoMode, departments]
+    () =>
+      resolveStudentIdentity(
+        currentUser,
+        isDemoMode,
+        departments,
+        programs,
+        allSubjects
+      ),
+    [allSubjects, currentUser, departments, isDemoMode, programs]
   );
   const facultyIdentity = useMemo(
-    () => resolveFacultyIdentity(currentUser, isDemoMode, departments),
-    [currentUser, isDemoMode, departments]
+    () =>
+      resolveFacultyIdentity(
+        currentUser,
+        isDemoMode,
+        departments,
+        allSubjects,
+        programs
+      ),
+    [allSubjects, currentUser, departments, isDemoMode, programs]
   );
+  const studentTerminology = useMemo(() => {
+    const prog =
+      programs.find(
+        (p) =>
+          p.id === studentIdentity.programId ||
+          p.slug === studentIdentity.programSlug
+      ) ?? adminService.getProgramByIdOrSlug(studentIdentity.programId || studentIdentity.programSlug);
+    return resolveProgramTerminology(prog);
+  }, [programs, studentIdentity.programId, studentIdentity.programSlug]);
   const enrolledCredits = useMemo(() => {
     void syncTick;
     const sub = advisingService.getStudentSubmission(studentIdentity.studentId);
     if (sub && sub.status === "approved" && sub.items.length > 0) {
       return calculateSubmissionCredits(sub.items);
     }
-    const subjects = adminService.getSubjects(studentIdentity.departmentId || undefined);
-    if (subjects.length > 0) {
-      return subjects.reduce((sum, s) => sum + (s.credit || 3), 0);
+    const deptSubjects = adminService.getSubjects(studentIdentity.departmentId || undefined);
+    const deptSemesters = adminService.getSemesters(studentIdentity.departmentId || undefined);
+    const targetSem = studentIdentity.semester
+      ? deptSemesters.find(
+          (sem) => sem.name.toLowerCase() === studentIdentity.semester.toLowerCase()
+        )
+      : undefined;
+    const scopedSubjects = targetSem
+      ? deptSubjects.filter((s) => s.semester_id === targetSem.id)
+      : deptSubjects;
+    if (scopedSubjects.length > 0) {
+      const defaultCr = studentIdentity.gradingScale === "gpa_5" ? 0 : 3;
+      return scopedSubjects.reduce(
+        (sum, s) => sum + resolveSafeCredits(s.credit, undefined, defaultCr),
+        0
+      );
     }
     return null;
-  }, [studentIdentity.departmentId, studentIdentity.studentId, syncTick]);
+  }, [
+    studentIdentity.departmentId,
+    studentIdentity.gradingScale,
+    studentIdentity.semester,
+    studentIdentity.studentId,
+    syncTick,
+  ]);
 
   const seededProfileData = useMemo<StudentProfileData>(() => {
-    if (isDemoMode) {
-      return {
-        fullName: studentIdentity.name,
-        avatarUrl: currentUser?.avatar_url || null,
-        bio:
-          currentUser?.bio ||
-          "Junior Computer Science & Engineering undergraduate focusing on distributed systems and competitive programming. Active member of UniCampus Robotics Club and ACM-ICPC problem solver.",
-        phone: currentUser?.phone || studentIdentity.phone,
-        emergencyPhone:
-          currentUser?.emergency_phone || studentIdentity.emergencyPhone,
-        presentAddress:
-          currentUser?.present_address || "Bashundhara R/A, Block C, Dhaka",
-        bloodGroup: currentUser?.blood_group || "B+",
-        githubUrl: "https://github.com/sakib360",
-        linkedinUrl: "https://linkedin.com/in/sakib-ahmed",
-        websiteUrl: "https://sakib.dev",
-        skills: [
-          "Data Structures",
-          "Algorithms",
-          "TypeScript",
-          "Next.js",
-          "Distributed Systems",
-          "Docker",
-        ],
-      };
-    }
-
     const social = extractStudentSocialLinks(currentUser?.social_links);
     return {
       ...DEFAULT_PROFILE_DATA,
@@ -444,13 +448,7 @@ export default function ProfilePage() {
       websiteUrl: social.websiteUrl,
       skills: social.skills,
     };
-  }, [
-    currentUser,
-    isDemoMode,
-    studentIdentity.emergencyPhone,
-    studentIdentity.name,
-    studentIdentity.phone,
-  ]);
+  }, [currentUser, studentIdentity.name]);
 
   const [profileData, setProfileData] = useState<StudentProfileData>(seededProfileData);
   const [resolvedAvatarUrl, setResolvedAvatarUrl] = useState<string | null>(null);
@@ -630,7 +628,7 @@ export default function ProfilePage() {
   const programName =
     currentUser?.program_name ||
     studentIdentity.programName ||
-    `B.Sc. in ${departmentName}`;
+    departmentName;
   const academicYearLabel = studentIdentity.batch;
   const semesterLabel = studentIdentity.semester;
   const phone = isTeacher
@@ -641,10 +639,9 @@ export default function ProfilePage() {
   const bloodGroup =
     currentUser?.blood_group ||
     profileData.bloodGroup ||
-    (isDemoMode ? "B+" : "");
-  const gender = currentUser?.gender || (isDemoMode ? "Male" : "");
-  const nationality =
-    currentUser?.nationality || (isDemoMode ? "Bangladeshi" : "");
+    "";
+  const gender = currentUser?.gender || "";
+  const nationality = currentUser?.nationality || "";
   const enrollmentStatus = useMemo(() => {
     if (currentUser?.account_status === "suspended") {
       return { label: "Account Suspended", toneClass: "text-danger" };
@@ -708,7 +705,7 @@ export default function ProfilePage() {
                   className="absolute inset-0 rounded-2xl bg-black/40 text-white opacity-0 group-hover:opacity-100 disabled:cursor-not-allowed flex flex-col items-center justify-center transition-opacity cursor-pointer"
                 >
                   <Camera className="w-5 h-5 mb-0.5" />
-                  <span className="text-[10px] font-medium">Edit</span>
+                  <span className="text-xs font-medium">Edit</span>
                 </button>
               )}
             </div>
@@ -863,14 +860,14 @@ export default function ProfilePage() {
               {/* Skills Chips */}
               {profileData.skills.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-fg-subtle mr-1">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-fg-subtle mr-1">
                     <Code className="w-3 h-3" />
                     <span>Skills:</span>
                   </span>
                   {profileData.skills.map((skill, idx) => (
                     <span
                       key={idx}
-                      className="px-2 py-0.5 rounded-md bg-canvas border border-line text-[11px] font-medium text-fg-muted"
+                      className="px-2 py-0.5 rounded-md bg-canvas border border-line text-xs font-medium text-fg-muted"
                     >
                       {skill}
                     </span>
@@ -1183,7 +1180,7 @@ export default function ProfilePage() {
                         disabled={maintenanceLocked}
                         onClick={() => setDeletingAff(aff)}
                         aria-label={`Delete ${aff.organizationName}`}
-                        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer disabled:opacity-50"
+                        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -1196,7 +1193,7 @@ export default function ProfilePage() {
             <div className="py-6 text-center space-y-2">
               <p className="text-xs font-medium text-fg">No campus affiliations yet</p>
               <p className="text-xs text-fg-muted">
-                Add your university clubs, research labs, sports teams, or student societies.
+                Add your campus clubs, research labs, sports teams, or student societies.
               </p>
             </div>
           )}
@@ -1285,7 +1282,7 @@ export default function ProfilePage() {
             section={isTeacher ? undefined : studentIdentity.sectionName}
             semesterName={semesterLabel}
             designation={isTeacher ? facultyIdentity.designation : undefined}
-            bloodGroup={bloodGroup || (isDemoMode ? "B+" : "N/A")}
+            bloodGroup={bloodGroup || "N/A"}
             phone={phone}
             emergencyPhone={emergencyPhone}
           />
@@ -1308,6 +1305,10 @@ export default function ProfilePage() {
         enrolledCredits={enrolledCredits}
         academicHold={Boolean(currentUser?.academic_hold)}
         financialHold={Boolean(currentUser?.financial_hold)}
+        studentIdLabel={studentTerminology.studentIdLabel}
+        termLabel={studentTerminology.termLabel}
+        unitLabel={studentTerminology.unitLabel}
+        courseLabel={studentTerminology.courseLabel}
       />
 
       {/* Interactive Edit Profile Modal */}

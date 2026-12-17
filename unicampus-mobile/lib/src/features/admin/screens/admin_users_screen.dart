@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../widgets/common/uc_loading_indicator.dart';
 
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/user_role.dart';
@@ -32,74 +33,16 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   ];
 
   late List<Map<String, dynamic>> _users;
-  List<Map<String, dynamic>> _departments = const [
-    {'id': 'dept_cse', 'code': 'CSE', 'name': 'Computer Science & Engineering'},
-    {'id': 'dept_bba', 'code': 'BBA', 'name': 'Business Administration'},
-    {'id': 'dept_eng', 'code': 'ENG', 'name': 'English Language & Literature'},
-    {'id': 'dept_acc', 'code': 'ACC', 'name': 'Accounting & Information Systems'},
-  ];
+  List<Map<String, dynamic>> _departments = const [];
   bool _isLoading = false;
   StreamSubscription<List<Map<String, dynamic>>>? _profilesSub;
 
   @override
   void initState() {
     super.initState();
-    _users = [
-      {
-        'id': 'demo_u1',
-        'name': 'Sadia Afrin',
-        'academic_id': '2023-1-60-015',
-        'role': 'STUDENT',
-        'dept': 'CSE',
-        'status': 'ACTIVE',
-        'email': 'sadia.cse@citycollege.edu.bd',
-        'academic_hold': false,
-        'financial_hold': false,
-        'hold_reason': '',
-      },
-      {
-        'id': 'demo_u2',
-        'name': 'Tanvir Ahmed',
-        'academic_id': 'T-CSE-109',
-        'role': 'FACULTY',
-        'dept': 'CSE',
-        'status': 'PENDING',
-        'email': 'tanvir.ahmed@citycollege.edu.bd',
-        'designation': 'Lecturer',
-        'base_salary': 48000.0,
-        'academic_hold': false,
-        'financial_hold': false,
-        'hold_reason': '',
-      },
-      {
-        'id': 'demo_u3',
-        'name': 'Naimur Rahman',
-        'academic_id': '2023-1-60-022',
-        'role': 'STUDENT',
-        'dept': 'CSE',
-        'status': 'ACTIVE',
-        'email': 'naimur.cse@citycollege.edu.bd',
-        'academic_hold': false,
-        'financial_hold': false,
-        'hold_reason': '',
-      },
-      {
-        'id': 'demo_u4',
-        'name': 'Farhana Yeasmin',
-        'academic_id': '2023-2-20-008',
-        'role': 'STUDENT',
-        'dept': 'BBA',
-        'status': 'PENDING',
-        'email': 'farhana.bba@citycollege.edu.bd',
-        'academic_hold': false,
-        'financial_hold': false,
-        'hold_reason': '',
-      },
-    ];
+    _users = [];
 
     if (SupabaseService.instance.isLiveMode) {
-      _users = [];
-      _departments = const [];
       _initLiveUsers();
     }
   }
@@ -183,11 +126,26 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     }
   }
 
+  bool get _isDeptAdmin {
+    final u = AuthController.instance.user;
+    return u.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+        (u.departmentId ?? '').isNotEmpty;
+  }
+
+  String get _scopedDeptId => AuthController.instance.user.departmentId ?? '';
+
   List<Map<String, dynamic>> get _filteredUsers {
     final query = _searchCtrl.text.trim().toLowerCase();
+    final isDeptAdmin = _isDeptAdmin;
+    final scopedDeptId = _scopedDeptId;
     return _users.where((u) {
       final status = (u['status'] ?? '').toString().toUpperCase();
       final role = (u['role'] ?? '').toString().toUpperCase();
+      final deptId = (u['department_id'] ?? '').toString();
+      if (isDeptAdmin) {
+        if (role == 'ADMIN') return false;
+        if (deptId != scopedDeptId) return false;
+      }
       if (_selectedFilter == 1 && status != 'PENDING') return false;
       if (_selectedFilter == 2 && role != 'STUDENT') return false;
       if (_selectedFilter == 3 && role != 'FACULTY') return false;
@@ -201,7 +159,15 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     }).toList();
   }
 
+  bool _canManageUser(Map<String, dynamic> user) {
+    if (!_isDeptAdmin) return true;
+    final role = (user['role'] ?? '').toString().toUpperCase();
+    final deptId = (user['department_id'] ?? '').toString();
+    return role != 'ADMIN' && deptId == _scopedDeptId;
+  }
+
   Future<void> _approveUser(Map<String, dynamic> user) async {
+    if (!_canManageUser(user)) return;
     final uid = (user['id'] ?? '').toString();
     final name = (user['name'] ?? 'User').toString();
     final roleStr = (user['role'] ?? 'STUDENT').toString().toUpperCase();
@@ -267,13 +233,19 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   }
 
   void _openProvisionUserSheet(AppColors colors) {
+    final scopedDepts = _isDeptAdmin
+        ? _departments
+            .where((d) => (d['id'] ?? '').toString() == _scopedDeptId)
+            .toList()
+        : _departments;
     pushFormScreen<void>(
       context,
       title: 'New Campus Account',
       builder: (ctx) {
         return _ProvisionUserSheet(
           colors: colors,
-          departments: _departments,
+          departments: scopedDepts,
+          lockDepartment: _isDeptAdmin,
           onDemoCreated: (created) {
             setState(() => _users.insert(0, created));
             ScaffoldMessenger.of(context).showSnackBar(
@@ -293,6 +265,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   }
 
   void _openManageUserSheet(AppColors colors, Map<String, dynamic> user) {
+    if (!_canManageUser(user)) return;
     pushFormScreen<void>(
       context,
       title: 'Manage User Account',
@@ -300,6 +273,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         return _ManageUserSheet(
           colors: colors,
           user: user,
+          isDeptAdmin: _isDeptAdmin,
           onDemoUpdated: (updated) {
             setState(() {
               final idx = _users.indexWhere((u) => u['id'] == updated['id']);
@@ -422,7 +396,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           const SizedBox(height: AppSpacing.md),
           Expanded(
             child: _isLoading && visibleUsers.isEmpty
-                ? const Center(child: CircularProgressIndicator())
+                ? const UcLoadingIndicator()
                 : visibleUsers.isEmpty
                     ? Center(
                         child: SingleChildScrollView(
@@ -566,12 +540,14 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
 class _ProvisionUserSheet extends StatefulWidget {
   final AppColors colors;
   final List<Map<String, dynamic>> departments;
+  final bool lockDepartment;
   final ValueChanged<Map<String, dynamic>> onDemoCreated;
   final Future<void> Function() onLiveCreated;
 
   const _ProvisionUserSheet({
     required this.colors,
     required this.departments,
+    this.lockDepartment = false,
     required this.onDemoCreated,
     required this.onLiveCreated,
   });
@@ -584,11 +560,9 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _emailCtrl = TextEditingController();
   final TextEditingController _passwordCtrl =
-      TextEditingController(text: 'Campus@2026');
-  final TextEditingController _designationCtrl =
-      TextEditingController(text: 'Lecturer');
-  final TextEditingController _salaryCtrl =
-      TextEditingController(text: '48000');
+      TextEditingController();
+  final TextEditingController _designationCtrl = TextEditingController();
+  final TextEditingController _salaryCtrl = TextEditingController();
   UserRole _role = UserRole.student;
   late String _deptCode;
   bool _submitting = false;
@@ -596,9 +570,13 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
   @override
   void initState() {
     super.initState();
+    final fallbackCode =
+        (AuthController.instance.user.departmentCode ?? '').trim();
     _deptCode = widget.departments.isNotEmpty
-        ? (widget.departments.first['code'] ?? 'CSE').toString()
-        : 'CSE';
+        ? (widget.departments.first['code'] ??
+                (fallbackCode.isNotEmpty ? fallbackCode : 'CSE'))
+            .toString()
+        : (fallbackCode.isNotEmpty ? fallbackCode : 'CSE');
   }
 
   @override
@@ -658,7 +636,9 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
       await supabase.provisionInvitedUser(
         fullName: name,
         email: email,
-        password: password.length >= 6 ? password : 'Campus@2026',
+        password: password.length >= 6
+            ? password
+            : 'Uc${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}!',
         role: _role,
         departmentId: deptId,
         departmentCode: _deptCode,
@@ -770,11 +750,13 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
                           Text('$code — $name', overflow: TextOverflow.ellipsis),
                     );
                   }).toList(),
-                  onChanged: (v) {
-                    if (v != null) setState(() => _deptCode = v);
-                  },
+                  onChanged: widget.lockDepartment
+                      ? null
+                      : (v) {
+                          if (v != null) setState(() => _deptCode = v);
+                        },
                 ),
-              if (_role == UserRole.teacher) ...[
+              if (_role == UserRole.teacher && !widget.lockDepartment) ...[
                 const SizedBox(height: AppSpacing.sm),
                 TextField(
                   controller: _designationCtrl,
@@ -787,6 +769,12 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
                   decoration: const InputDecoration(
                     labelText: 'Base Salary (BDT)',
                   ),
+                ),
+              ] else if (_role == UserRole.teacher) ...[
+                const SizedBox(height: AppSpacing.sm),
+                TextField(
+                  controller: _designationCtrl,
+                  decoration: const InputDecoration(labelText: 'Designation'),
                 ),
               ],
               const SizedBox(height: AppSpacing.lg),
@@ -807,12 +795,14 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
 class _ManageUserSheet extends StatefulWidget {
   final AppColors colors;
   final Map<String, dynamic> user;
+  final bool isDeptAdmin;
   final ValueChanged<Map<String, dynamic>> onDemoUpdated;
   final Future<void> Function(String message) onLiveUpdated;
 
   const _ManageUserSheet({
     required this.colors,
     required this.user,
+    this.isDeptAdmin = false,
     required this.onDemoUpdated,
     required this.onLiveUpdated,
   });
@@ -870,7 +860,8 @@ class _ManageUserSheetState extends State<_ManageUserSheet> {
         'academic_hold': _academicHold,
         'financial_hold': _financialHold,
         'hold_reason': reason,
-        if (_isFaculty && parsedSalary != null) 'base_salary': parsedSalary,
+        if (_isFaculty && !widget.isDeptAdmin && parsedSalary != null)
+          'base_salary': parsedSalary,
       });
       if (mounted) Navigator.of(context).pop();
       return;
@@ -887,7 +878,8 @@ class _ManageUserSheetState extends State<_ManageUserSheet> {
           'academic_hold': _academicHold,
           'financial_hold': _financialHold,
           'hold_reason': reason.isEmpty ? null : reason,
-          if (_isFaculty && parsedSalary != null) 'base_salary': parsedSalary,
+          if (_isFaculty && !widget.isDeptAdmin && parsedSalary != null)
+            'base_salary': parsedSalary,
         },
         isAdmin: true,
       );
@@ -1015,7 +1007,7 @@ class _ManageUserSheetState extends State<_ManageUserSheet> {
                 controller: _holdReasonCtrl,
                 decoration: const InputDecoration(labelText: 'Hold Reason'),
               ),
-              if (_isFaculty) ...[
+              if (_isFaculty && !widget.isDeptAdmin) ...[
                 const SizedBox(height: AppSpacing.sm),
                 TextField(
                   controller: _salaryCtrl,
@@ -1038,21 +1030,22 @@ class _ManageUserSheetState extends State<_ManageUserSheet> {
                 runSpacing: 8,
                 children: [
                   if (status != 'SUSPENDED')
-                    OutlinedButton(
+                    UcButton(
+                      label: 'Suspend',
+                      variant: UcButtonVariant.dangerTonal,
+                      height: 44,
                       onPressed: _saving
                           ? null
                           : () => _setAccountStatus('suspended', false),
-                      child: Text(
-                        'Suspend',
-                        style: TextStyle(color: colors.danger),
-                      ),
                     ),
                   if (status != 'ACTIVE')
-                    OutlinedButton(
+                    UcButton(
+                      label: 'Reactivate',
+                      variant: UcButtonVariant.outline,
+                      height: 44,
                       onPressed: _saving
                           ? null
                           : () => _setAccountStatus('active', true),
-                      child: const Text('Reactivate'),
                     ),
                   if (status != 'REJECTED')
                     TextButton(

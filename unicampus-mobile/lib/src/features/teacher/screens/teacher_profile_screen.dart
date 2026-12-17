@@ -11,10 +11,12 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../auth/reset_password_screen.dart';
 import '../../student/screens/id_card_request_screen.dart';
 import '../../student/screens/settings_screen.dart';
+import '../../student/utils/external_link_helper.dart';
 import 'teacher_payroll_screen.dart';
 
 class TeacherProfileScreen extends StatefulWidget {
@@ -49,6 +51,57 @@ class TeacherProfileScreen extends StatefulWidget {
       });
     }
     return entries;
+  }
+
+  @visibleForTesting
+  static List<Map<String, dynamic>> buildCoursesTaught({
+    required List<Map<String, dynamic>> subjects,
+    required List<Map<String, dynamic>> routineRows,
+  }) {
+    final subjectsByCode = <String, Map<String, dynamic>>{};
+    for (final s in subjects) {
+      final rawCode = SchemaNormalizer.subjectCode(s, normalize: false);
+      final norm = AdvisingEngine.normalizeCourseCode(rawCode);
+      if (norm.isNotEmpty) {
+        subjectsByCode[norm] = s;
+      }
+    }
+
+    final courses = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final r in routineRows) {
+      final rawCode = SchemaNormalizer.subjectCode(r, normalize: false);
+      final normCode = AdvisingEngine.normalizeCourseCode(rawCode);
+      if (normCode.isEmpty) continue;
+      final sec = (r['section'] ?? 'Section A').toString().trim();
+      final key = '$normCode|${sec.toLowerCase()}';
+      if (!seen.add(key)) continue;
+
+      final subj = subjectsByCode[normCode];
+      final displayCode = rawCode.trim().isNotEmpty ? rawCode.trim() : normCode;
+      final title = SchemaNormalizer.subjectTitle(
+        r,
+        fallback: SchemaNormalizer.subjectTitle(
+          subj ?? const {},
+          fallback: displayCode,
+        ),
+      );
+      final credits = SchemaNormalizer.credit(subj ?? r, fallback: 3.0);
+      final dayStr = BdCalendar.shortDayName(r['day_of_week'] ?? r['day']);
+      final start = (r['start_time'] ?? '').toString().trim();
+      final end = (r['end_time'] ?? '').toString().trim();
+      final timePart = [start, end].where((t) => t.isNotEmpty).join(' - ');
+
+      courses.add(<String, dynamic>{
+        'code': displayCode,
+        'title': title,
+        'section': sec,
+        'credits': credits,
+        'room': (r['room'] ?? 'TBA').toString(),
+        'schedule': timePart.isNotEmpty ? '$dayStr • $timePart' : dayStr,
+      });
+    }
+    return courses;
   }
 
   @override
@@ -112,42 +165,23 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
       ]);
       if (!mounted) return;
 
-      final subjectsByCode = <String, Map<String, dynamic>>{};
-      for (final s in results[0]) {
-        final code = (s['code'] ?? '').toString().trim();
-        if (code.isNotEmpty) subjectsByCode[code] = s;
-      }
-
-      final routineRows = results[1];
-      final courses = <Map<String, dynamic>>[];
-      final seen = <String>{};
-      for (final r in routineRows) {
-        final code = (r['course_code'] ?? '').toString().trim();
-        if (code.isEmpty) continue;
-        final sec = (r['section'] ?? 'Section A').toString().trim();
-        final key = '$code|$sec';
-        if (!seen.add(key)) continue;
-        final subj = subjectsByCode[code];
-        courses.add(<String, dynamic>{
-          'code': code,
-          'title': (r['course_title'] ?? subj?['title'] ?? code).toString(),
-          'section': sec,
-          'credits': subj?['credits'] ?? 3.0,
-          'room': (r['room'] ?? 'TBA').toString(),
-          'schedule':
-              '${r['day_of_week'] ?? ''} • ${r['start_time'] ?? ''} - ${r['end_time'] ?? ''}',
-        });
-      }
+      final courses = TeacherProfileScreen.buildCoursesTaught(
+        subjects: results[0],
+        routineRows: results[1],
+      );
 
       setState(() {
         _coursesTaught = courses;
         _officeSlots = _parseOfficeSlots(_user.officeHours);
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _officeSlots = _parseOfficeSlots(_user.officeHours);
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to load faculty profile: $e')),
+      );
     }
   }
 
@@ -516,13 +550,9 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
                                               ),
                                               tooltip: 'Upload Profile Photo',
                                               icon: _uploadingAvatar
-                                                  ? const SizedBox(
-                                                      width: 16,
-                                                      height: 16,
-                                                      child:
-                                                          CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                      ),
+                                                  ? const UcLoadingIndicator.inline(
+                                                      size: 16,
+                                                      strokeWidth: 2,
                                                     )
                                                   : Icon(
                                                       Icons.camera_alt_outlined,
@@ -787,49 +817,49 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
                                   runSpacing: 8,
                                   children: [
                                     if (scholarUrl.isNotEmpty)
-                                      OutlinedButton.icon(
-                                        style: OutlinedButton.styleFrom(
-                                          minimumSize: const Size(44, 44),
-                                        ),
-                                        onPressed: () => _copyValue(
-                                          'Google Scholar URL',
-                                          scholarUrl,
-                                        ),
+                                      UcButton(
+                                        label: 'Google Scholar',
+                                        variant: UcButtonVariant.outline,
+                                        height: 44,
                                         icon: const Icon(
                                           Icons.school_outlined,
                                           size: 16,
                                         ),
-                                        label: const Text('Google Scholar'),
+                                        onPressed: () => openExternalUrlOrCopy(
+                                          context,
+                                          rawUrl: scholarUrl,
+                                          label: 'Google Scholar URL',
+                                        ),
                                       ),
                                     if (orcidUrl.isNotEmpty)
-                                      OutlinedButton.icon(
-                                        style: OutlinedButton.styleFrom(
-                                          minimumSize: const Size(44, 44),
-                                        ),
-                                        onPressed: () => _copyValue(
-                                          'ORCID URL',
-                                          orcidUrl,
-                                        ),
+                                      UcButton(
+                                        label: 'ORCID',
+                                        variant: UcButtonVariant.outline,
+                                        height: 44,
                                         icon: const Icon(
                                           Icons.fingerprint,
                                           size: 16,
                                         ),
-                                        label: const Text('ORCID'),
+                                        onPressed: () => openExternalUrlOrCopy(
+                                          context,
+                                          rawUrl: orcidUrl,
+                                          label: 'ORCID URL',
+                                        ),
                                       ),
                                     if (rgUrl.isNotEmpty)
-                                      OutlinedButton.icon(
-                                        style: OutlinedButton.styleFrom(
-                                          minimumSize: const Size(44, 44),
-                                        ),
-                                        onPressed: () => _copyValue(
-                                          'ResearchGate URL',
-                                          rgUrl,
-                                        ),
+                                      UcButton(
+                                        label: 'ResearchGate',
+                                        variant: UcButtonVariant.outline,
+                                        height: 44,
                                         icon: const Icon(
                                           Icons.science_outlined,
                                           size: 16,
                                         ),
-                                        label: const Text('ResearchGate'),
+                                        onPressed: () => openExternalUrlOrCopy(
+                                          context,
+                                          rawUrl: rgUrl,
+                                          label: 'ResearchGate URL',
+                                        ),
                                       ),
                                   ],
                                 ),

@@ -1,15 +1,78 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_form_screen.dart';
 import '../../auth/controllers/auth_controller.dart';
 
 class TeacherMaterialsScreen extends StatefulWidget {
   const TeacherMaterialsScreen({super.key});
+
+  @visibleForTesting
+  static bool canDeleteMaterial({
+    required Map<String, dynamic> materialRow,
+    required UserProfile user,
+    bool isLiveMode = true,
+  }) {
+    if (!isLiveMode) return true;
+    final rowDept = (materialRow['department_id'] ?? '').toString().trim();
+    final userDept = (user.departmentId ?? '').trim();
+    if (rowDept.isNotEmpty && userDept.isNotEmpty && rowDept != userDept) {
+      return false;
+    }
+    final rowInstId = (materialRow['instructor_id'] ?? '').toString().trim();
+    final userId = user.id.trim();
+    if (rowInstId.isNotEmpty) {
+      return userId.isNotEmpty && rowInstId == userId;
+    }
+    final rowInstName =
+        (materialRow['instructor_name'] ?? '').toString().trim().toLowerCase();
+    final userName = user.name.trim().toLowerCase();
+    if (rowInstName.isNotEmpty && userName.isNotEmpty) {
+      return rowInstName == userName;
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic> buildMaterialInsertPayload({
+    required String title,
+    required String courseCode,
+    required Map<String, String> courseTitleByCode,
+    required String moduleTag,
+    required String type,
+    required String format,
+    required String fileSize,
+    required String? fileUrl,
+    required UserProfile user,
+    required String uid,
+  }) {
+    final trimmedCode = courseCode.trim();
+    final normCode = AdvisingEngine.normalizeCourseCode(trimmedCode);
+    final resolvedTitle = courseTitleByCode[normCode] ??
+        courseTitleByCode[trimmedCode] ??
+        trimmedCode;
+    final cleanModule = moduleTag.trim();
+    return <String, dynamic>{
+      'title': title.trim(),
+      'course_code': trimmedCode,
+      'course_title': resolvedTitle,
+      'module_tag': cleanModule.isNotEmpty ? cleanModule : 'Course Resource',
+      'type': type,
+      'format': format,
+      'file_size': fileSize,
+      'file_url': fileUrl,
+      if (SupabaseService.isValidUuid(uid)) 'instructor_id': uid,
+      'instructor_name': user.name,
+      if (SupabaseService.isValidUuid(user.departmentId))
+        'department_id': user.departmentId,
+    };
+  }
 
   @override
   State<TeacherMaterialsScreen> createState() => _TeacherMaterialsScreenState();
@@ -17,6 +80,8 @@ class TeacherMaterialsScreen extends StatefulWidget {
 
 class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
   List<CourseMaterial> _materials = List.from(MockData.materials);
+  Map<String, Map<String, dynamic>> _materialMetaById = const {};
+  Map<String, String> _courseTitleByCode = const {};
   bool _isLoading = false;
 
   @override
@@ -31,14 +96,70 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
   Future<void> _loadLiveMaterials() async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
+    final user = AuthController.instance.user;
+    final uid = supabase.currentUser?.id ?? user.id;
+    final hasValidDept = SupabaseService.isValidUuid(user.departmentId);
+    final hasValidUid = SupabaseService.isValidUuid(uid);
+    if (!hasValidDept && !hasValidUid) {
+      setState(() {
+        _materials = const [];
+        _materialMetaById = const {};
+        _courseTitleByCode = const {};
+      });
+      return;
+    }
+
     setState(() => _isLoading = true);
     try {
-      final rows = await supabase.fetchCourseMaterials();
+      final results = await Future.wait([
+        supabase.fetchCourseMaterials(
+          departmentId: hasValidDept ? user.departmentId : null,
+          instructorId: hasValidDept ? null : uid,
+        ),
+        supabase.fetchSubjects(departmentId: user.departmentId),
+        supabase.fetchClassRoutines(
+          teacherId: hasValidUid ? uid : null,
+        ),
+      ]);
       if (!mounted) return;
+      final rows = results[0];
+      final subjects = results[1];
+      final routines = results[2];
+
+      final titleMap = <String, String>{};
+      for (final s in subjects) {
+        final code = SchemaNormalizer.subjectCode(s, normalize: false);
+        final norm = AdvisingEngine.normalizeCourseCode(code);
+        final title = SchemaNormalizer.subjectTitle(s, fallback: code);
+        if (norm.isNotEmpty && title.isNotEmpty) {
+          titleMap[norm] = title;
+        }
+      }
+      for (final r in routines) {
+        final code = SchemaNormalizer.subjectCode(r, normalize: false);
+        final norm = AdvisingEngine.normalizeCourseCode(code);
+        final title = SchemaNormalizer.subjectTitle(r, fallback: code);
+        if (norm.isNotEmpty && title.isNotEmpty) {
+          titleMap.putIfAbsent(norm, () => title);
+        }
+      }
+
+      final metaById = <String, Map<String, dynamic>>{
+        for (final row in rows)
+          if ((row['id'] ?? '').toString().isNotEmpty)
+            row['id'].toString(): row,
+      };
       setState(() {
         _materials = rows.map(CourseMaterial.fromSupabase).toList();
+        _materialMetaById = metaById;
+        _courseTitleByCode = titleMap;
       });
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load materials: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -51,6 +172,7 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
       builder: (ctx) {
         return _UploadMaterialSheet(
           colors: colors,
+          courseTitleByCode: _courseTitleByCode,
           onDemoInsert: (mat) {
             setState(() => _materials.insert(0, mat));
           },
@@ -60,8 +182,35 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
     );
   }
 
+  bool _canDelete(CourseMaterial mat) {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode) return true;
+    final user = AuthController.instance.user.copyWith(
+      id: supabase.currentUser?.id ?? AuthController.instance.user.id,
+    );
+    final row = _materialMetaById[mat.id] ??
+        <String, dynamic>{
+          'instructor_name': mat.uploadedBy,
+        };
+    return TeacherMaterialsScreen.canDeleteMaterial(
+      materialRow: row,
+      user: user,
+      isLiveMode: true,
+    );
+  }
+
   Future<void> _deleteMaterial(CourseMaterial mat) async {
     final supabase = SupabaseService.instance;
+    if (supabase.isLiveMode && !_canDelete(mat)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Only the uploading instructor can delete this material.'),
+          ),
+        );
+      }
+      return;
+    }
     if (supabase.isLiveMode && supabase.client != null) {
       try {
         await supabase.deleteCourseMaterial(mat.id);
@@ -86,11 +235,18 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
   Widget build(BuildContext context) {
     final colors = context.appColors;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Faculty Course Materials Manager'),
-      ),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(
+            AppLocale.pick(
+              'Faculty Course Materials Manager',
+              'শিক্ষক পাঠ্যসামগ্রী ব্যবস্থাপক',
+            ),
+          ),
+        ),
       body: ListView(
         padding: const EdgeInsets.all(AppSpacing.lg),
         children: [
@@ -133,7 +289,7 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
           ),
           const SizedBox(height: AppSpacing.md),
           if (_isLoading)
-            const Center(child: CircularProgressIndicator())
+            const UcLoadingIndicator(minHeight: 220)
           else if (_materials.isEmpty)
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.lg),
@@ -176,12 +332,16 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
                           ],
                         ),
                       ),
-                      IconButton(
-                        icon:
-                            const Icon(Icons.delete_outline, color: Colors.red),
-                        tooltip: 'Delete Material',
-                        onPressed: () => _deleteMaterial(mat),
-                      ),
+                      if (_canDelete(mat))
+                        IconButton(
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(Icons.delete_outline, color: colors.danger),
+                          tooltip: 'Delete Material',
+                          onPressed: () => _deleteMaterial(mat),
+                        ),
                     ],
                   ),
                 ),
@@ -189,17 +349,20 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
             }),
         ],
       ),
+    ),
     );
   }
 }
 
 class _UploadMaterialSheet extends StatefulWidget {
   final AppColors colors;
+  final Map<String, String> courseTitleByCode;
   final ValueChanged<CourseMaterial> onDemoInsert;
   final Future<void> Function() onReloadLive;
 
   const _UploadMaterialSheet({
     required this.colors,
+    this.courseTitleByCode = const {},
     required this.onDemoInsert,
     required this.onReloadLive,
   });
@@ -209,11 +372,9 @@ class _UploadMaterialSheet extends StatefulWidget {
 }
 
 class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
-  final TextEditingController _courseCtrl =
-      TextEditingController(text: 'CSE-3101');
+  final TextEditingController _courseCtrl = TextEditingController();
   final TextEditingController _titleCtrl = TextEditingController();
-  final TextEditingController _moduleCtrl =
-      TextEditingController(text: 'Module 04');
+  final TextEditingController _moduleCtrl = TextEditingController();
   String _selectedType = 'Slides';
   PlatformFile? _pickedFile;
   bool _isUploading = false;
@@ -318,7 +479,14 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
                 ),
               ),
               const SizedBox(height: AppSpacing.md),
-              OutlinedButton.icon(
+              UcButton(
+                label: _pickedFile == null
+                    ? 'Choose File (PDF, PPTX, ZIP, SQL)'
+                    : _pickedFile!.name,
+                variant: UcButtonVariant.outline,
+                width: double.infinity,
+                height: 44,
+                icon: const Icon(Icons.attach_file, size: 16),
                 onPressed: () async {
                   final picked = await SupabaseService.instance.pickSingleFile(
                     type: FileType.custom,
@@ -340,13 +508,6 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
                     });
                   }
                 },
-                icon: const Icon(Icons.attach_file, size: 16),
-                label: Text(
-                  _pickedFile == null
-                      ? 'Choose File (PDF, PPTX, ZIP, SQL)'
-                      : _pickedFile!.name,
-                  overflow: TextOverflow.ellipsis,
-                ),
               ),
               const SizedBox(height: AppSpacing.lg),
               UcButton(
@@ -355,6 +516,15 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
                 isLoading: _isUploading,
                 onPressed: () async {
                   final title = _titleCtrl.text.trim();
+                  final supabase = SupabaseService.instance;
+                  if (supabase.isLiveMode && _courseCtrl.text.trim().isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Please enter a course code.'),
+                      ),
+                    );
+                    return;
+                  }
                   if (title.isEmpty || _pickedFile == null) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
@@ -364,7 +534,6 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
                     );
                     return;
                   }
-                  final supabase = SupabaseService.instance;
                   final bytes =
                       await supabase.readPlatformFileBytes(_pickedFile!);
                   if (bytes == null) {
@@ -390,6 +559,7 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
                   final format = _mapFormat(_pickedFile!.name);
                   final sizeStr = _formatSize(sizeBytes);
                   final user = AuthController.instance.user;
+                  final uid = supabase.currentUser?.id ?? user.id;
 
                   setState(() => _isUploading = true);
                   if (supabase.isLiveMode && supabase.client != null) {
@@ -400,19 +570,20 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
                             '${_courseCtrl.text.trim()}/${DateTime.now().millisecondsSinceEpoch}_${_pickedFile!.name}',
                         bytes: bytes,
                       );
-                      await supabase.insertCourseMaterial({
-                        'title': title,
-                        'course_code': _courseCtrl.text.trim(),
-                        'course_title': _moduleCtrl.text.trim(),
-                        'module_tag': _moduleCtrl.text.trim(),
-                        'type': _selectedType,
-                        'format': format,
-                        'file_size': sizeStr,
-                        'file_url': fileUrl,
-                        'instructor_name': user.name,
-                        if (SupabaseService.isValidUuid(user.departmentId))
-                          'department_id': user.departmentId,
-                      });
+                      await supabase.insertCourseMaterial(
+                        TeacherMaterialsScreen.buildMaterialInsertPayload(
+                          title: title,
+                          courseCode: _courseCtrl.text,
+                          courseTitleByCode: widget.courseTitleByCode,
+                          moduleTag: _moduleCtrl.text,
+                          type: _selectedType,
+                          format: format,
+                          fileSize: sizeStr,
+                          fileUrl: fileUrl,
+                          user: user,
+                          uid: uid,
+                        ),
+                      );
                       await widget.onReloadLive();
                     } catch (e) {
                       if (mounted) {

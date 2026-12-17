@@ -64,7 +64,11 @@ export function AdminNoticeComposeModal({
       onClose={onClose}
       className="max-w-xl"
       title={editingNotice ? "Edit University Notice" : "Dispatch New Announcement"}
-      description="Publish to campus dashboards and push notification services"
+      description={
+        isDeptAdmin
+          ? `Publish to ${adminDepartmentName || "department"} dashboards and push notification services`
+          : "Publish to campus dashboards and push notification services"
+      }
       footer={
         <>
           <Button variant="secondary" size="sm" onClick={onClose}>
@@ -133,7 +137,12 @@ export function AdminNoticeComposeModal({
                 value={formTargetRole}
                 onChange={(val) => onTargetRoleChange(val as NoticeTargetRole)}
                 options={[
-                  { value: "all", label: "Everyone (All Campus)" },
+                  {
+                    value: "all",
+                    label: isDeptAdmin
+                      ? `Everyone (${adminDepartmentName || "Department"})`
+                      : "Everyone (All Campus)",
+                  },
                   { value: "student", label: "Students Only" },
                   { value: "teacher", label: "Faculty Only" },
                 ]}

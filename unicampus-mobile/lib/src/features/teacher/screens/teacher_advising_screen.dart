@@ -9,6 +9,7 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
@@ -78,6 +79,152 @@ class TeacherAdvisingScreen extends StatefulWidget {
         (!facultyDeptSupportsAdvising && facultyDeptExists);
   }
 
+  @visibleForTesting
+  static List<AdvisingCourse> buildOfferingsFromSupabase(
+    List<Map<String, dynamic>> subjects,
+    List<Map<String, dynamic>> routines, {
+    List<AdvisingSubmission> submissions = const [],
+    String departmentName = '',
+  }) {
+    if (subjects.isEmpty) return const [];
+
+    final enrolledByCourseSection = <String, int>{};
+    for (final sub in submissions) {
+      if (sub.status != 'approved' && sub.status != 'submitted') continue;
+      for (final item in sub.items) {
+        final normCode = AdvisingEngine.normalizeCourseCode(item.courseCode);
+        final secKey = item.sectionId.trim().toLowerCase();
+        if (normCode.isNotEmpty && secKey.isNotEmpty) {
+          final key = '$normCode::$secKey';
+          enrolledByCourseSection[key] =
+              (enrolledByCourseSection[key] ?? 0) + 1;
+        }
+      }
+    }
+
+    final sectionsByCode = <String, List<CourseSection>>{};
+    for (final r in routines) {
+      final rawCode = SchemaNormalizer.subjectCode(r, normalize: false);
+      final code = AdvisingEngine.normalizeCourseCode(rawCode);
+      if (code.isEmpty) continue;
+      final sectionName = (r['section'] ?? 'Section A').toString().trim();
+      final slug = AdvisingEngine.deriveSectionSlug(sectionName);
+      final sectionId = '${code.toLowerCase()}-sec-$slug';
+      final day = BdCalendar.fullDayName(
+        r['day_of_week'] ?? r['day'],
+        fallbackIndex: 1,
+      );
+      final start = (r['start_time'] ?? '10:00 AM').toString().trim();
+      final end = (r['end_time'] ?? '11:30 AM').toString().trim();
+
+      final list = sectionsByCode.putIfAbsent(code, () => []);
+      final existingIdx = list.indexWhere((s) => s.id == sectionId);
+      if (existingIdx >= 0) {
+        final prev = list[existingIdx];
+        if (!prev.days.contains(day)) {
+          list[existingIdx] = CourseSection(
+            id: prev.id,
+            sectionName: prev.sectionName,
+            instructor: prev.instructor,
+            days: [...prev.days, day],
+            timeSlot: prev.timeSlot,
+            startMinutes: prev.startMinutes,
+            endMinutes: prev.endMinutes,
+            room: prev.room,
+            totalSeats: prev.totalSeats,
+            enrolledSeats: prev.enrolledSeats,
+          );
+        }
+      } else {
+        list.add(
+          CourseSection(
+            id: sectionId,
+            sectionName: sectionName,
+            instructor: (r['teacher_name'] ?? 'Faculty').toString(),
+            days: [day],
+            timeSlot: '$start - $end',
+            startMinutes: AdvisingEngine.parseTimeMinutes(start),
+            endMinutes: AdvisingEngine.parseTimeMinutes(end),
+            room: (r['room'] ?? 'TBA').toString(),
+            totalSeats: int.tryParse((r['capacity'] ?? '').toString()) ?? 45,
+            enrolledSeats:
+                enrolledByCourseSection['$code::${sectionId.toLowerCase()}'] ??
+                    0,
+          ),
+        );
+      }
+    }
+
+    return subjects.map((s) {
+      final rawCode = SchemaNormalizer.subjectCode(s, normalize: false);
+      final code = AdvisingEngine.normalizeCourseCode(rawCode);
+      final credits = SchemaNormalizer.credit(s, fallback: 3.0);
+      final title = SchemaNormalizer.subjectTitle(s, fallback: code);
+      final rawPrereqs = s['prerequisites'];
+      final prereqs = rawPrereqs is List
+          ? rawPrereqs.map((e) => e.toString()).toList()
+          : const <String>[];
+      final rawCat = (s['category'] ?? '').toString().trim();
+      final category = rawCat.isNotEmpty
+          ? rawCat
+          : ((s['credit_mode']?.toString() == 'closed' ||
+                  s['type']?.toString() == 'Lab')
+              ? 'Core Requirement'
+              : 'Open Elective');
+
+      return AdvisingCourse(
+        code: code,
+        title: title,
+        credits: credits,
+        type: (s['type'] ?? 'Theory').toString(),
+        category: category,
+        department: departmentName,
+        creditMode: (s['credit_mode'] ?? 'open').toString(),
+        isLocked: s['credit_mode']?.toString() == 'closed',
+        prerequisites: prereqs,
+        sections: sectionsByCode[code] ?? const [],
+      );
+    }).toList();
+  }
+
+  @visibleForTesting
+  static List<Map<String, dynamic>> filterPublishedGradesForPrereqs(
+    List<Map<String, dynamic>> grades, {
+    List<Map<String, dynamic>> examTerms = const [],
+  }) {
+    final unpublishedTermIds = <String>{};
+    final unpublishedTermNames = <String>{};
+    for (final t in examTerms) {
+      if (t['is_published'] == false) {
+        final tid = SchemaNormalizer.normalizeExamTermId(t['id']);
+        if (tid != null) unpublishedTermIds.add(tid);
+        final tName = (t['name'] ?? '').toString().trim().toLowerCase();
+        if (tName.isNotEmpty) unpublishedTermNames.add(tName);
+      }
+    }
+
+    return grades.where((g) {
+      final isSubmitted = g['is_submitted'] == true || g['isSubmitted'] == true;
+      if (!isSubmitted) return false;
+      final nestedTerm = g['exam_terms'];
+      if (nestedTerm is Map && nestedTerm['is_published'] == false) {
+        return false;
+      }
+      final termId = SchemaNormalizer.normalizeExamTermId(g);
+      final termName = (g['exam_term_name'] ?? g['examTermName'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (termId != null && unpublishedTermIds.contains(termId)) return false;
+      if (termId == null &&
+          termName.isNotEmpty &&
+          unpublishedTermNames.contains(termName)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
   @override
   State<TeacherAdvisingScreen> createState() => _TeacherAdvisingScreenState();
 }
@@ -94,6 +241,9 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
 
   List<AdvisingSubmission> _submissions = const [];
   List<AdvisingCourse> _offerings = const [];
+  List<Map<String, dynamic>> _rawFacultySubjects = const [];
+  List<Map<String, dynamic>> _rawRoutines = const [];
+  List<Map<String, dynamic>> _examTerms = const [];
   Map<String, List<Map<String, dynamic>>> _gradesByStudentId = const {};
   Map<String, Map<String, dynamic>> _departmentsByCode = const {};
   Map<String, dynamic>? _activeProgram;
@@ -152,6 +302,7 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
         supabase.fetchAdvisingSubmissions(
           departmentCode: _user.departmentCode,
         ),
+        supabase.fetchExamTerms(),
       ]);
 
       if (!mounted) return;
@@ -160,6 +311,7 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
       final allSubjects = results[2];
       final routines = results[3];
       final rawSubs = results[4];
+      final examTerms = results[5];
 
       final deptMap = <String, Map<String, dynamic>>{};
       Map<String, dynamic>? facultyDept;
@@ -209,20 +361,32 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
               ));
 
       final parsedSubs = rawSubs.map(AdvisingSubmission.fromSupabase).toList();
-      final builtOfferings =
-          _buildOfferingsFromSupabase(facultySubjects, routines);
+      final builtOfferings = TeacherAdvisingScreen.buildOfferingsFromSupabase(
+        facultySubjects,
+        routines,
+        submissions: parsedSubs,
+        departmentName: _user.department,
+      );
 
-      // Fetch student grades for prerequisite verification in Live Mode
+      // Fetch student grades in parallel for prerequisite verification in Live Mode
       final gradeMap = <String, List<Map<String, dynamic>>>{};
-      for (final sub in parsedSubs) {
-        if (SupabaseService.isValidUuid(sub.studentProfileId)) {
+      final gradeTargets = parsedSubs
+          .where((sub) => SupabaseService.isValidUuid(sub.studentProfileId))
+          .toList();
+      final fetchedGrades = await Future.wait(
+        gradeTargets.map((sub) async {
           try {
             final grades = await supabase.fetchStudentGrades(
               studentProfileId: sub.studentProfileId,
             );
-            gradeMap[sub.studentId] = grades;
-          } catch (_) {}
-        }
+            return MapEntry(sub.studentId, grades);
+          } catch (_) {
+            return MapEntry(sub.studentId, <Map<String, dynamic>>[]);
+          }
+        }),
+      );
+      for (final entry in fetchedGrades) {
+        gradeMap[entry.key] = entry.value;
       }
 
       if (!mounted) return;
@@ -230,13 +394,16 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
         _isClosedCurriculum = closed;
         _departmentsByCode = deptMap;
         _activeProgram = program;
+        _rawFacultySubjects = facultySubjects;
+        _rawRoutines = routines;
+        _examTerms = examTerms;
         _submissions = parsedSubs;
         _offerings = builtOfferings;
         _gradesByStudentId = gradeMap;
       });
 
       _subStream?.cancel();
-      _subStream = supabase.streamAdvisingSubmissions().listen((rows) {
+      _subStream = supabase.streamAdvisingSubmissions().listen((rows) async {
         if (!mounted) return;
         final deptFilter = _user.departmentCode?.trim().toUpperCase();
         final next = rows
@@ -246,7 +413,41 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
                 deptFilter.isEmpty ||
                 s.departmentCode.toUpperCase() == deptFilter)
             .toList();
-        setState(() => _submissions = next);
+        final missing = next
+            .where((s) =>
+                SupabaseService.isValidUuid(s.studentProfileId) &&
+                !_gradesByStudentId.containsKey(s.studentId))
+            .toList();
+        final nextGrades = Map<String, List<Map<String, dynamic>>>.from(_gradesByStudentId);
+        if (missing.isNotEmpty) {
+          final fetched = await Future.wait(
+            missing.map((sub) async {
+              try {
+                final g = await supabase.fetchStudentGrades(
+                  studentProfileId: sub.studentProfileId,
+                );
+                return MapEntry(sub.studentId, g);
+              } catch (_) {
+                return MapEntry(sub.studentId, <Map<String, dynamic>>[]);
+              }
+            }),
+          );
+          for (final entry in fetched) {
+            nextGrades[entry.key] = entry.value;
+          }
+        }
+        if (!mounted) return;
+        final nextOfferings = TeacherAdvisingScreen.buildOfferingsFromSupabase(
+          _rawFacultySubjects,
+          _rawRoutines,
+          submissions: next,
+          departmentName: _user.department,
+        );
+        setState(() {
+          _submissions = next;
+          _offerings = nextOfferings;
+          _gradesByStudentId = nextGrades;
+        });
       }, onError: (_) {});
     } catch (e) {
       if (!mounted) return;
@@ -256,88 +457,6 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
         setState(() => _loading = false);
       }
     }
-  }
-
-  List<AdvisingCourse> _buildOfferingsFromSupabase(
-    List<Map<String, dynamic>> subjects,
-    List<Map<String, dynamic>> routines,
-  ) {
-    if (subjects.isEmpty) return const [];
-    final sectionsByCode = <String, List<CourseSection>>{};
-    for (final r in routines) {
-      final code = AdvisingEngine.normalizeCourseCode(
-        (r['course_code'] ?? '').toString(),
-      );
-      if (code.isEmpty) continue;
-      final sectionName = (r['section'] ?? 'Section A').toString().trim();
-      final slug = AdvisingEngine.deriveSectionSlug(sectionName);
-      final sectionId = '${code.toLowerCase()}-sec-$slug';
-      final day = (r['day_of_week'] ?? 'Monday').toString().trim();
-      final start = (r['start_time'] ?? '10:00 AM').toString().trim();
-      final end = (r['end_time'] ?? '11:30 AM').toString().trim();
-
-      final list = sectionsByCode.putIfAbsent(code, () => []);
-      final existingIdx = list.indexWhere((s) => s.id == sectionId);
-      if (existingIdx >= 0) {
-        final prev = list[existingIdx];
-        if (!prev.days.contains(day)) {
-          list[existingIdx] = CourseSection(
-            id: prev.id,
-            sectionName: prev.sectionName,
-            instructor: prev.instructor,
-            days: [...prev.days, day],
-            timeSlot: prev.timeSlot,
-            startMinutes: prev.startMinutes,
-            endMinutes: prev.endMinutes,
-            room: prev.room,
-            totalSeats: prev.totalSeats,
-            enrolledSeats: prev.enrolledSeats,
-          );
-        }
-      } else {
-        list.add(
-          CourseSection(
-            id: sectionId,
-            sectionName: sectionName,
-            instructor: (r['teacher_name'] ?? 'Faculty').toString(),
-            days: [day],
-            timeSlot: '$start - $end',
-            startMinutes: AdvisingEngine.parseTimeMinutes(start),
-            endMinutes: AdvisingEngine.parseTimeMinutes(end),
-            room: (r['room'] ?? 'TBA').toString(),
-            totalSeats: 45,
-            enrolledSeats: 20,
-          ),
-        );
-      }
-    }
-
-    return subjects.map((s) {
-      final code = AdvisingEngine.normalizeCourseCode(
-        (s['code'] ?? '').toString(),
-      );
-      final rawCredits = s['credits'];
-      final credits = rawCredits is num
-          ? rawCredits.toDouble()
-          : double.tryParse(rawCredits?.toString() ?? '') ?? 3.0;
-      final rawPrereqs = s['prerequisites'];
-      final prereqs = rawPrereqs is List
-          ? rawPrereqs.map((e) => e.toString()).toList()
-          : const <String>[];
-
-      return AdvisingCourse(
-        code: code,
-        title: (s['title'] ?? s['name'] ?? code).toString(),
-        credits: credits,
-        type: (s['type'] ?? 'Theory').toString(),
-        category: (s['category'] ?? 'Core Requirement').toString(),
-        department: _user.department,
-        creditMode: (s['credit_mode'] ?? 'open').toString(),
-        isLocked: s['credit_mode']?.toString() == 'closed',
-        prerequisites: prereqs,
-        sections: sectionsByCode[code] ?? const [],
-      );
-    }).toList();
   }
 
   AdvisingCourse? _findOffering(String courseCode) {
@@ -377,6 +496,25 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
     AdvisingSubmission sub,
     double totalCredits,
   ) async {
+    final hasMissingPrereqs = sub.items.any((item) {
+      final offering = _findOffering(item.courseCode);
+      return !_evaluatePrereq(sub, offering).prereqMet;
+    });
+    if (hasMissingPrereqs) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Cannot approve plan with unmet prerequisite courses.',
+              ),
+            ),
+          );
+      }
+      return;
+    }
+
     setState(() => _busyId = sub.id);
     const defaultNote = 'Approved by Faculty Advisor. Courses enrolled.';
     final supabase = SupabaseService.instance;
@@ -667,10 +805,7 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
                       ),
                     ),
                     if (_loading && _submissions.isEmpty)
-                      const SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(child: CircularProgressIndicator()),
-                      )
+                      const UcSliverLoadingIndicator()
                     else if (_error != null && _submissions.isEmpty)
                       SliverFillRemaining(
                         hasScrollBody: false,
@@ -719,9 +854,20 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
                               sub.items,
                               _offerings,
                             );
+                            final hasMissingPrereqs = sub.items.any((item) {
+                              final offering = _findOffering(item.courseCode);
+                              return !_evaluatePrereq(sub, offering).prereqMet;
+                            });
+                            final isGpa5 =
+                                (_activeProgram?['grading_scale'] ?? '')
+                                            .toString() ==
+                                        'gpa_5' ||
+                                    sub.cgpa > 4.0;
                             final isBusy = _busyId == sub.id;
-                            final canApprove =
-                                clashes.isEmpty && !isOverCap && !isBusy;
+                            final canApprove = clashes.isEmpty &&
+                                !isOverCap &&
+                                !hasMissingPrereqs &&
+                                !isBusy;
 
                             return UcCard(
                               padding: const EdgeInsets.all(AppSpacing.md),
@@ -766,7 +912,7 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
                                   ),
                                   const SizedBox(height: 6),
                                   Text(
-                                    '${sub.departmentCode} • ${sub.semesterName} • CGPA ${sub.cgpa.toStringAsFixed(2)} (Max ${sub.maxCredits.toStringAsFixed(1)} Cr)',
+                                    '${sub.departmentCode} • ${sub.semesterName} • ${isGpa5 ? 'GPA' : 'CGPA'} ${sub.cgpa.toStringAsFixed(2)} (Max ${sub.maxCredits.toStringAsFixed(1)} Cr)',
                                     style: AppTypography.metadata(context),
                                   ),
                                   const SizedBox(height: AppSpacing.sm),
@@ -913,20 +1059,13 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
                                       spacing: AppSpacing.sm,
                                       runSpacing: AppSpacing.sm,
                                       children: [
-                                        OutlinedButton(
-                                          style: OutlinedButton.styleFrom(
-                                            minimumSize: const Size(44, 44),
-                                            foregroundColor: colors.danger,
-                                            side: BorderSide(
-                                              color: colors.danger
-                                                  .withValues(alpha: 0.4),
-                                            ),
-                                          ),
+                                        UcButton(
+                                          label: 'Return for Revision',
+                                          variant: UcButtonVariant.dangerTonal,
+                                          height: 44,
                                           onPressed: isBusy
                                               ? null
                                               : () => _openRevisionSheet(sub),
-                                          child:
-                                              const Text('Return for Revision'),
                                         ),
                                         UcButton(
                                           label: 'Approve & Enroll',
@@ -975,9 +1114,14 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
       );
     }
     final grades = _gradesByStudentId[sub.studentId] ?? const [];
+    final publishedGrades =
+        TeacherAdvisingScreen.filterPublishedGradesForPrereqs(
+      grades,
+      examTerms: _examTerms,
+    );
     return AdvisingEngine.evaluatePrerequisites(
       offering.prerequisites,
-      grades,
+      publishedGrades,
     );
   }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../widgets/common/uc_loading_indicator.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_form_screen.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
@@ -27,9 +29,6 @@ class _TeachersScreenState extends State<TeachersScreen> {
   int _selectedDeptIndex = 0;
   List<String> _departments = [
     'All Faculty',
-    'CSE',
-    'EEE',
-    'BBA',
     'In Office',
   ];
 
@@ -39,6 +38,20 @@ class _TeachersScreenState extends State<TeachersScreen> {
   List<Map<String, dynamic>> _inquiries = [];
   StreamSubscription<List<Map<String, dynamic>>>? _inquiriesSub;
   bool _isLoading = false;
+  String? _loadError;
+
+  void _syncDepartments() {
+    final deptCodes = _faculty
+        .map((t) => t.department.trim())
+        .where((d) => d.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    _departments = ['All Faculty', ...deptCodes.take(4), 'In Office'];
+    if (_selectedDeptIndex >= _departments.length) {
+      _selectedDeptIndex = 0;
+    }
+  }
 
   @override
   void initState() {
@@ -46,6 +59,8 @@ class _TeachersScreenState extends State<TeachersScreen> {
     if (SupabaseService.instance.isLiveMode) {
       _faculty = const [];
       _loadLiveDirectoryAndInquiries();
+    } else {
+      _syncDepartments();
     }
   }
 
@@ -53,34 +68,61 @@ class _TeachersScreenState extends State<TeachersScreen> {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
     final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final dir = await supabase.getCampusDirectory();
       final inq = await supabase.fetchStudentInquiries(studentProfileId: uid);
+      List<Map<String, dynamic>> routineRows = const [];
+      try {
+        routineRows = await supabase.fetchClassRoutines();
+      } catch (_) {}
       if (!mounted) return;
-      final teachers = dir
-          .where((p) => p.role == UserRole.teacher)
-          .map(
-            (p) => FacultyMember(
-              id: p.id,
-              name: p.name,
-              designation: p.designation ?? 'Faculty Member',
-              department: p.departmentCode ?? p.department,
-              email: p.email,
-              phone: p.phone ?? 'Department Office',
-              room: p.officeRoom ?? 'Faculty Wing',
-              status: p.availabilityStatus ?? 'In Office',
-              avatar: p.avatarUrl,
-              courses: const ['Academic Advising'],
-              officeHours: p.officeHours ?? 'By Appointment',
-            ),
-          )
-          .toList();
-      final deptCodes = teachers.map((t) => t.department).toSet().toList()..sort();
+
+      final coursesByTeacherId = <String, Set<String>>{};
+      final coursesByTeacherName = <String, Set<String>>{};
+      for (final r in routineRows) {
+        final code =
+            (r['subject_code'] ?? r['course_code'] ?? '').toString().trim();
+        if (code.isEmpty) continue;
+        final tid = (r['teacher_id'] ?? '').toString().trim();
+        final tname = (r['teacher_name'] ?? '').toString().trim().toLowerCase();
+        if (tid.isNotEmpty) {
+          coursesByTeacherId.putIfAbsent(tid, () => <String>{}).add(code);
+        }
+        if (tname.isNotEmpty) {
+          coursesByTeacherName.putIfAbsent(tname, () => <String>{}).add(code);
+        }
+      }
+
+      final teachers = dir.where((p) => p.role == UserRole.teacher).map((p) {
+        final assigned = <String>{
+          ...?coursesByTeacherId[p.id],
+          ...?coursesByTeacherName[p.name.trim().toLowerCase()],
+        }.toList()
+          ..sort();
+        return FacultyMember(
+          id: p.id,
+          name: p.name,
+          designation: p.designation ?? 'Faculty Member',
+          department: p.departmentCode ?? p.department,
+          email: p.email,
+          phone: p.phone ?? 'Department Office',
+          room: p.officeRoom ?? 'Faculty Wing',
+          status: p.availabilityStatus ?? 'In Office',
+          avatar: p.avatarUrl,
+          courses: assigned,
+          officeHours: p.officeHours ?? 'By Appointment',
+        );
+      }).toList();
+
       setState(() {
         _faculty = teachers;
-        _departments = ['All Faculty', ...deptCodes.take(4), 'In Office'];
+        _syncDepartments();
         _inquiries = List<Map<String, dynamic>>.from(inq);
+        _loadError = null;
       });
 
       _inquiriesSub?.cancel();
@@ -90,7 +132,9 @@ class _TeachersScreenState extends State<TeachersScreen> {
         if (!mounted) return;
         setState(() => _inquiries = rows);
       }, onError: (_) {});
-    } catch (_) {
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = 'Could not load faculty directory: $e');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -126,10 +170,17 @@ class _TeachersScreenState extends State<TeachersScreen> {
       return matchesDept && matchesQuery;
     }).toList();
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Faculty & Teachers Directory'),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(
+            AppLocale.pick(
+              'Faculty & Teachers Directory',
+              'শিক্ষক ও অনুষদ তালিকা',
+            ),
+          ),
         actions: [
           IconButton(
             icon: const Icon(Icons.assignment_ind_outlined),
@@ -190,8 +241,16 @@ class _TeachersScreenState extends State<TeachersScreen> {
           // Faculty List
           Expanded(
             child: _isLoading && _faculty.isEmpty
-                ? const Center(child: CircularProgressIndicator())
-                : filteredFaculty.isEmpty
+                ? const UcLoadingIndicator()
+                : (_loadError != null && _faculty.isEmpty)
+                    ? UcEmptyState(
+                        icon: Icons.error_outline,
+                        title: 'Unable to Load Faculty Directory',
+                        subtitle: _loadError!,
+                        actionLabel: 'Retry',
+                        onAction: _loadLiveDirectoryAndInquiries,
+                      )
+                    : filteredFaculty.isEmpty
                     ? Center(
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.all(AppSpacing.lg),
@@ -228,6 +287,7 @@ class _TeachersScreenState extends State<TeachersScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -318,7 +378,7 @@ class _TeachersScreenState extends State<TeachersScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: colors.brand,
                             ),
@@ -357,7 +417,7 @@ class _TeachersScreenState extends State<TeachersScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: 'monospace',
-                            fontSize: 11,
+                            fontSize: 12,
                             color: colors.fgMuted,
                           ),
                         ),
@@ -378,7 +438,7 @@ class _TeachersScreenState extends State<TeachersScreen> {
                     child: Text(
                       'Copy',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: colors.brand,
                       ),
@@ -394,7 +454,11 @@ class _TeachersScreenState extends State<TeachersScreen> {
           Row(
             children: [
               Expanded(
-                child: OutlinedButton.icon(
+                child: UcButton(
+                  label: 'Message',
+                  variant: UcButtonVariant.outline,
+                  height: 44,
+                  icon: const Icon(Icons.chat_bubble_outline, size: 16),
                   onPressed: () {
                     final myUid = SupabaseService.instance.currentUser?.id ??
                         AuthController.instance.user.id;
@@ -423,19 +487,18 @@ class _TeachersScreenState extends State<TeachersScreen> {
                       ),
                     );
                   },
-                  icon: const Icon(Icons.chat_bubble_outline, size: 16),
-                  label: const Text('Message', style: TextStyle(fontSize: 12)),
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
-                child: OutlinedButton.icon(
+                child: UcButton(
+                  label: 'Office Hours',
+                  variant: UcButtonVariant.outline,
+                  height: 44,
+                  icon: const Icon(Icons.info_outline, size: 16),
                   onPressed: () {
                     _showTeacherDetailSheet(context, teacher, colors);
                   },
-                  icon: const Icon(Icons.info_outline, size: 16),
-                  label:
-                      const Text('Office Hours', style: TextStyle(fontSize: 12)),
                 ),
               ),
             ],
@@ -591,16 +654,22 @@ class _TeachersScreenState extends State<TeachersScreen> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
-                                color: colors.successSoft,
+                                color: teacher.status.toLowerCase() ==
+                                        'in office'
+                                    ? colors.successSoft
+                                    : colors.surface2,
                                 borderRadius:
                                     BorderRadius.circular(AppRadius.xs),
                               ),
                               child: Text(
-                                'Available Today',
+                                teacher.status,
                                 style: TextStyle(
-                                  fontSize: 10,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w700,
-                                  color: colors.success,
+                                  color: teacher.status.toLowerCase() ==
+                                          'in office'
+                                      ? colors.success
+                                      : colors.fgMuted,
                                 ),
                               ),
                             ),
@@ -620,7 +689,7 @@ class _TeachersScreenState extends State<TeachersScreen> {
                         Text(
                           'Walk-ins welcome during office hours or book via message.',
                           style: TextStyle(
-                              fontSize: 11, color: colors.fgMuted),
+                              fontSize: 12, color: colors.fgMuted),
                         ),
                       ],
                     ),
@@ -637,28 +706,35 @@ class _TeachersScreenState extends State<TeachersScreen> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: teacher.courses.map((c) {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: colors.brandSoft,
-                          borderRadius: BorderRadius.circular(AppRadius.pill),
-                        ),
-                        child: Text(
-                          c,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: colors.brand,
+                  if (teacher.courses.isEmpty)
+                    Text(
+                      'No courses assigned this semester.',
+                      style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: teacher.courses.map((c) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: colors.brandSoft,
+                            borderRadius:
+                                BorderRadius.circular(AppRadius.pill),
                           ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
+                          child: Text(
+                            c,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: colors.brand,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
                   const SizedBox(height: AppSpacing.xl),
 
                   // Consultation & Inquiry CTAs
@@ -827,7 +903,7 @@ class _TeachersScreenState extends State<TeachersScreen> {
                                 Text(
                                   '${inq['teacher_name'] ?? 'Faculty'} • ${inq['course_code'] ?? 'General'} • ${inq['inquiry_type'] ?? 'general'}',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12,
                                     color: colors.fgMuted,
                                   ),
                                 ),
@@ -929,7 +1005,7 @@ class _TeachersScreenState extends State<TeachersScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(label, style: TextStyle(fontSize: 11, color: colors.fgMuted)),
+              Text(label, style: TextStyle(fontSize: 12, color: colors.fgMuted)),
               const SizedBox(height: 2),
               Text(
                 value,
@@ -981,10 +1057,9 @@ class _InquiryComposerSheet extends StatefulWidget {
 }
 
 class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
-  late FacultyMember _selectedTeacher;
+  FacultyMember? _selectedTeacher;
   String _inquiryType = 'general';
-  final TextEditingController _courseCtrl =
-      TextEditingController(text: 'CSE-3101');
+  final TextEditingController _courseCtrl = TextEditingController();
   final TextEditingController _subjectCtrl = TextEditingController();
   final TextEditingController _messageCtrl = TextEditingController();
   PlatformFile? _pickedAttachment;
@@ -993,7 +1068,8 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
   @override
   void initState() {
     super.initState();
-    _selectedTeacher = widget.initialTeacher ?? widget.teacherList.first;
+    _selectedTeacher = widget.initialTeacher ??
+        (widget.teacherList.isNotEmpty ? widget.teacherList.first : null);
   }
 
   @override
@@ -1007,6 +1083,21 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
   @override
   Widget build(BuildContext context) {
     final colors = widget.colors;
+    if (widget.teacherList.isEmpty && _selectedTeacher == null) {
+      return const SafeArea(
+        child: UcEmptyState(
+          icon: Icons.school_outlined,
+          title: 'No faculty members available',
+          subtitle:
+              'Faculty profiles will appear here once added to the campus directory.',
+        ),
+      );
+    }
+
+    final effectiveTeacherList = widget.teacherList.isNotEmpty
+        ? widget.teacherList
+        : <FacultyMember>[_selectedTeacher!];
+
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -1047,8 +1138,13 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
               const SizedBox(height: AppSpacing.md),
               DropdownButtonFormField<String>(
                 isExpanded: true,
-                initialValue: _selectedTeacher.id,
-                items: widget.teacherList
+                initialValue: effectiveTeacherList
+                        .any((t) => t.id == _selectedTeacher?.id)
+                    ? _selectedTeacher!.id
+                    : (effectiveTeacherList.isNotEmpty
+                        ? effectiveTeacherList.first.id
+                        : null),
+                items: effectiveTeacherList
                     .map((t) => DropdownMenuItem(
                           value: t.id,
                           child: Text(t.name, overflow: TextOverflow.ellipsis),
@@ -1057,7 +1153,7 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
                 onChanged: (id) {
                   if (id == null) return;
                   final found =
-                      widget.teacherList.where((t) => t.id == id).firstOrNull;
+                      effectiveTeacherList.where((t) => t.id == id).firstOrNull;
                   if (found != null) {
                     setState(() => _selectedTeacher = found);
                   }
@@ -1124,7 +1220,14 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
                 ),
               ),
               const SizedBox(height: AppSpacing.sm),
-              OutlinedButton.icon(
+              UcButton(
+                label: _pickedAttachment == null
+                    ? 'Attach Supporting Document (Optional)'
+                    : _pickedAttachment!.name,
+                variant: UcButtonVariant.outline,
+                width: double.infinity,
+                height: 44,
+                icon: const Icon(Icons.attach_file, size: 16),
                 onPressed: () async {
                   final picked = await SupabaseService.instance.pickSingleFile(
                     type: FileType.custom,
@@ -1134,13 +1237,6 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
                     setState(() => _pickedAttachment = picked);
                   }
                 },
-                icon: const Icon(Icons.attach_file, size: 16),
-                label: Text(
-                  _pickedAttachment == null
-                      ? 'Attach Supporting Document (Optional)'
-                      : _pickedAttachment!.name,
-                  overflow: TextOverflow.ellipsis,
-                ),
               ),
               const SizedBox(height: AppSpacing.lg),
               UcButton(
@@ -1148,6 +1244,8 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
                 width: double.infinity,
                 isLoading: _isSubmitting,
                 onPressed: () async {
+                  final teacher = _selectedTeacher;
+                  if (teacher == null) return;
                   final subj = _subjectCtrl.text.trim();
                   final msg = _messageCtrl.text.trim();
                   if (subj.isEmpty || msg.isEmpty) {
@@ -1161,31 +1259,30 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
                   setState(() => _isSubmitting = true);
                   final supabase = SupabaseService.instance;
                   final user = AuthController.instance.user;
-                  String? attachmentUrl;
-                  if (supabase.isLiveMode &&
-                      supabase.client != null &&
-                      _pickedAttachment != null) {
-                    final bytes = await supabase
-                        .readPlatformFileBytes(_pickedAttachment!);
-                    if (bytes != null) {
-                      attachmentUrl = await supabase.uploadFile(
-                        bucket: SupabaseService.bucketAcademicDocuments,
-                        path:
-                            'inquiries/${DateTime.now().millisecondsSinceEpoch}_${_pickedAttachment!.name}',
-                        bytes: bytes,
-                      );
-                    }
-                  }
                   if (supabase.isLiveMode && supabase.client != null) {
                     final uid = supabase.currentUser?.id ?? user.id;
                     try {
+                      String? attachmentUrl;
+                      if (_pickedAttachment != null) {
+                        final bytes = await supabase
+                            .readPlatformFileBytes(_pickedAttachment!);
+                        if (bytes != null) {
+                          attachmentUrl = await supabase.uploadFile(
+                            bucket: SupabaseService.bucketAcademicDocuments,
+                            path:
+                                'inquiries/${DateTime.now().millisecondsSinceEpoch}_${_pickedAttachment!.name}',
+                            bytes: bytes,
+                          );
+                        }
+                      }
                       await supabase.createStudentInquiry({
-                        'student_profile_id': uid,
+                        if (SupabaseService.isValidUuid(uid))
+                          'student_profile_id': uid,
                         'student_id': user.studentId ?? user.campusId,
                         'student_name': user.name,
-                        if (SupabaseService.isValidUuid(_selectedTeacher.id))
-                          'teacher_profile_id': _selectedTeacher.id,
-                        'teacher_name': _selectedTeacher.name,
+                        if (SupabaseService.isValidUuid(teacher.id))
+                          'teacher_profile_id': teacher.id,
+                        'teacher_name': teacher.name,
                         'course_code': _courseCtrl.text.trim(),
                         'subject': subj,
                         'message': msg,
@@ -1207,7 +1304,7 @@ class _InquiryComposerSheetState extends State<_InquiryComposerSheet> {
                   } else {
                     widget.onLocalInsert({
                       'id': 'inq_${DateTime.now().millisecondsSinceEpoch}',
-                      'teacher_name': _selectedTeacher.name,
+                      'teacher_name': teacher.name,
                       'course_code': _courseCtrl.text.trim(),
                       'subject': subj,
                       'message': msg,

@@ -33,7 +33,7 @@ const DEFAULT_SECTION_OPTIONS: SelectOption[] = [
 
 export const SessionConfigBar = memo(function SessionConfigBar({
   selectedCourse,
-  courseName = "Design & Analysis of Algorithms",
+  courseName = "",
   selectedSection,
   sessionDate,
   sessionTopic,

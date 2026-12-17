@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
+  DEFAULT_ADMIN_SETTINGS,
   readAdminSettings,
 } from "@/lib/adminSettings";
 import {
@@ -17,13 +18,14 @@ import {
  */
 export function useInstitutionBranding(): InstitutionBranding {
   const [branding, setBranding] = useState<InstitutionBranding>(() =>
-    getInstitutionBranding(readAdminSettings())
+    getInstitutionBranding(DEFAULT_ADMIN_SETTINGS)
   );
 
   useEffect(() => {
     const sync = () => {
       setBranding(getInstitutionBranding(readAdminSettings()));
     };
+    queueMicrotask(sync);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, sync);
     window.addEventListener("storage", sync);
     return () => {

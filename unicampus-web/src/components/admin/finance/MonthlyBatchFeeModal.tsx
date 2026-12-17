@@ -1,37 +1,31 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Calendar, Percent, Receipt } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { AlertCircle, Calendar, Percent, Receipt } from "lucide-react";
 import { Badge, Button, Modal, Select } from "@/components/ui";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { adminService } from "@/lib/services/adminService";
 import {
   bdEducationService,
   WAIVER_PRESETS,
 } from "@/lib/services/bdEducationService";
+import {
+  buildMonthlyBatchRecords,
+  buildMonthlyFeeOptions,
+  executeLiveMonthlyBatch,
+  formatMonthYearLabel,
+} from "@/lib/financeUtils";
 import { upsertStudentInvoice } from "@/lib/supabase/invoiceSync";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
-import type { FeeLineItem, SemesterInvoice, StudentWaiverType } from "@/types/admin";
+import type { StudentWaiverType } from "@/types/admin";
+
+export { buildMonthlyBatchRecords, buildMonthlyFeeOptions };
 
 interface MonthlyBatchFeeModalProps {
   open: boolean;
   onClose: () => void;
   onComplete: (summary: string) => void;
 }
-
-const MONTHS = [
-  "January 2026",
-  "February 2026",
-  "March 2026",
-  "April 2026",
-  "May 2026",
-  "June 2026",
-  "July 2026",
-  "August 2026",
-  "September 2026",
-  "October 2026",
-  "November 2026",
-  "December 2026",
-];
 
 function createBatchStampAndToken() {
   const batchNow = new Date();
@@ -53,28 +47,66 @@ export function MonthlyBatchFeeModal({
   onClose,
   onComplete,
 }: MonthlyBatchFeeModalProps) {
-  const departments = adminService.getDepartments();
-  const [selectedDeptId, setSelectedDeptId] = useState(departments[0]?.id || "");
-  const [billingMonth, setBillingMonth] = useState("November 2026");
-  const [baseTuition, setBaseTuition] = useState("3500");
+  const { currentUser, isDeptAdmin, effectiveDeptId, isDemoMode } = useAdminAuth();
+  const [tick, setTick] = useState(0);
+  const departments = useMemo(() => {
+    void tick;
+    const all = adminService.getDepartments();
+    if (isDeptAdmin) {
+      return currentUser?.department_id
+        ? all.filter((d) => d.id === currentUser.department_id)
+        : [];
+    }
+    return all;
+  }, [currentUser?.department_id, isDeptAdmin, tick]);
+
+  const [selectedDeptId, setSelectedDeptId] = useState("");
+  const monthOptions = useMemo(() => buildMonthlyFeeOptions(), []);
+  const [billingMonth, setBillingMonth] = useState(() =>
+    formatMonthYearLabel(new Date())
+  );
+  const [baseTuition, setBaseTuition] = useState("");
   const [examOrSessionAddon, setExamOrSessionAddon] = useState("0");
   const [lateFine, setLateFine] = useState("0");
-  const [tick, setTick] = useState(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
 
-  const activeDeptId = selectedDeptId || departments[0]?.id || "";
+  const activeDeptId = isDeptAdmin
+    ? currentUser?.department_id || ""
+    : selectedDeptId ||
+      (effectiveDeptId && effectiveDeptId !== "all" ? effectiveDeptId : "") ||
+      departments[0]?.id ||
+      "";
   const activeDept = departments.find((d) => d.id === activeDeptId);
+
+  useEffect(() => {
+    if (!open || !activeDept) return;
+    queueMicrotask(() => {
+      const defaultFee =
+        activeDept.monthly_tuition_fee ?? activeDept.base_term_fee ?? null;
+      if (defaultFee !== null && defaultFee !== undefined) {
+        setBaseTuition(String(defaultFee));
+      }
+    });
+  }, [open, activeDept]);
 
   const targetStudents = useMemo(() => {
     void tick;
+    if (!activeDeptId) return [];
     return adminService
       .getProfiles()
       .filter(
         (p) =>
           p.role === "student" &&
           p.is_approved &&
-          (!activeDeptId || p.department_id === activeDeptId)
+          p.department_id === activeDeptId
       );
   }, [activeDeptId, tick]);
+
+  const eligibleCount = useMemo(
+    () => targetStudents.filter((st) => Boolean(st.student_id?.trim())).length,
+    [targetStudents]
+  );
 
   const baseAmt = Math.max(0, Number(baseTuition) || 0);
   const addonAmt = Math.max(0, Number(examOrSessionAddon) || 0);
@@ -93,123 +125,81 @@ export function MonthlyBatchFeeModal({
     setTick((t) => t + 1);
   };
 
-  const handleGenerateBatch = (e: React.FormEvent) => {
+  const handleGenerateBatch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (targetStudents.length === 0) return;
+    if (targetStudents.length === 0 || isSubmitting) return;
 
-    let totalGenerated = 0;
+    setBatchError(null);
     const { stamp, batchToken, dueDateStr } = createBatchStampAndToken();
+    const defaultTermLabel = activeDept
+      ? adminService.getDepartmentTermLabels(activeDept.id)[0]
+      : undefined;
 
-    for (let idx = 0; idx < targetStudents.length; idx++) {
-      const st = targetStudents[idx];
-      const waiverPct = st.waiver_percent ?? 0;
-      const discountedTuition = Math.round(baseAmt * (1 - waiverPct / 100));
-      const netAmount = Math.max(0, discountedTuition + addonAmt + fineAmt);
-      if (netAmount <= 0) continue;
+    const { records, skippedMissingId, skippedZeroCount } =
+      buildMonthlyBatchRecords({
+        students: targetStudents,
+        activeDept,
+        billingMonth,
+        baseAmt,
+        addonAmt,
+        fineAmt,
+        stamp,
+        batchToken,
+        dueDateStr,
+        defaultTermLabel,
+      });
 
-      const rowSuffix = String(idx + 1).padStart(2, "0");
-      const txnId = `TXN-${stamp}-${batchToken}-${rowSuffix}`;
-      const receiptNo = `REC-${stamp.slice(2)}-${batchToken}-${rowSuffix}`;
-      const deptName = activeDept?.name || st.department_name || "Primary Wing";
-      const semName = st.semester_name || "Class 1";
-      const studentIdStr = st.student_id || "STU-0001";
-
-      const lineItems: FeeLineItem[] = [
-        ...(discountedTuition > 0
-          ? [
-              {
-                id: `fee-monthly-tuition-${receiptNo}`,
-                label:
-                  waiverPct > 0
-                    ? `Monthly Tuition (${billingMonth}, ${waiverPct}% Waiver)`
-                    : `Monthly Tuition (${billingMonth})`,
-                category: "Tuition" as const,
-                amount: discountedTuition,
-              },
-            ]
-          : []),
-        ...(addonAmt > 0
-          ? [
-              {
-                id: `fee-monthly-addon-${receiptNo}`,
-                label: `Exam / Session Fee Add-on (${billingMonth})`,
-                category: "Exam" as const,
-                amount: addonAmt,
-              },
-            ]
-          : []),
-        ...(fineAmt > 0
-          ? [
-              {
-                id: `fee-monthly-fine-${receiptNo}`,
-                label: `Late Fine (${billingMonth})`,
-                category: "Late Fine" as const,
-                amount: fineAmt,
-              },
-            ]
-          : []),
-      ];
-
-      const monthlyInvoice: SemesterInvoice = {
-        id: `inv-monthly-${st.id}-${stamp}-${batchToken}-${rowSuffix}`,
-        invoice_no: receiptNo,
-        student_profile_id: st.id,
-        student_id: studentIdStr,
-        student_name: st.full_name,
-        department_id: activeDept?.id || st.department_id || null,
-        department_name: deptName,
-        semester_name: semName,
-        term_label: `${billingMonth} · ${semName}`,
-        invoice_type: "monthly",
-        billing_model: "monthly",
-        billing_period: billingMonth,
-        due_date: dueDateStr,
-        line_items: lineItems,
-        total_amount: netAmount,
-        paid_amount: 0,
-        due_amount: netAmount,
-        status: "Pending",
-        last_paid_at: null,
-      };
-
-      const txnPayload = {
-        transaction_id: txnId,
-        receipt_number: receiptNo,
-        user_name: st.full_name,
-        student_id: studentIdStr,
-        user_id: st.id,
-        department_name: deptName,
-        semester_name: semName,
-        billing_period: billingMonth,
-        type: "student_fee" as const,
-        amount: netAmount,
-        payment_method: "bKash" as const,
-        status: "Pending" as const,
-      };
-
-      if (supabaseSyncBridge.isLive()) {
-        void upsertStudentInvoice(monthlyInvoice, {
-          studentProfileId: st.id,
-          departmentId: activeDept?.id || st.department_id || null,
-          invoiceType: "monthly",
-        }).then((savedInv) => {
-          adminService.createTransaction({
-            ...txnPayload,
-            invoice_id: savedInv?.id || null,
-          });
-        });
-      } else {
-        adminService.createTransaction(txnPayload);
-      }
-      totalGenerated += 1;
+    if (records.length === 0) {
+      setBatchError(
+        skippedMissingId.length > 0 && skippedZeroCount === 0
+          ? "No eligible students have an assigned Student ID. Assign Student IDs before generating monthly bills."
+          : "All eligible students had ৳0 net payable amount. Enter a positive tuition or fee amount."
+      );
+      return;
     }
 
-    onComplete(
-      `Generated ${totalGenerated} monthly tuition bills for ${billingMonth} (${
-        activeDept?.code || "All"
-      }) with automatic student waivers applied.`
-    );
-    onClose();
+    setIsSubmitting(true);
+    try {
+      let totalGenerated = 0;
+      let failedCount = 0;
+
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        const result = await executeLiveMonthlyBatch(records, {
+          upsertInvoice: upsertStudentInvoice,
+          createTransaction: (txn) => adminService.createTransaction(txn),
+        });
+        totalGenerated = result.succeededCount;
+        failedCount = result.failedCount;
+      } else {
+        for (const rec of records) {
+          adminService.createTransaction(rec.txnPayload);
+        }
+        totalGenerated = records.length;
+      }
+
+      if (totalGenerated === 0 && failedCount > 0) {
+        setBatchError(
+          `Failed to save ${failedCount} monthly invoice${failedCount === 1 ? "" : "s"} to Supabase. No ledger transactions were recorded.`
+        );
+        return;
+      }
+
+      const skippedTotal = skippedMissingId.length + skippedZeroCount;
+      const parts = [
+        `Generated ${totalGenerated} monthly tuition bill${totalGenerated === 1 ? "" : "s"} for ${billingMonth} (${activeDept?.code || "All"})`,
+      ];
+      if (skippedTotal > 0) {
+        parts.push(`${skippedTotal} skipped`);
+      }
+      if (failedCount > 0) {
+        parts.push(`${failedCount} failed`);
+      }
+
+      onComplete(`${parts.join(" · ")}.`);
+      onClose();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -221,6 +211,13 @@ export function MonthlyBatchFeeModal({
       description="Issue monthly tuition, session/exam add-ons, and automatically apply Full-Free, Half-Free, Sibling, or Govt. Stipend (উপবৃত্তি) discounts."
     >
       <form onSubmit={handleGenerateBatch} className="space-y-4">
+        {batchError && (
+          <div className="p-3 rounded-xl bg-danger-light border border-danger/30 text-danger text-xs font-medium flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{batchError}</span>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-medium text-fg-muted mb-1">
@@ -228,11 +225,14 @@ export function MonthlyBatchFeeModal({
             </label>
             <Select
               value={activeDeptId}
+              disabled={isDeptAdmin}
               onChange={(val) => {
+                if (isDeptAdmin) return;
                 setSelectedDeptId(val);
                 const d = departments.find((item) => item.id === val);
-                if (d?.monthly_tuition_fee) {
-                  setBaseTuition(String(d.monthly_tuition_fee));
+                const nextFee = d?.monthly_tuition_fee ?? d?.base_term_fee;
+                if (nextFee !== null && nextFee !== undefined) {
+                  setBaseTuition(String(nextFee));
                 }
               }}
               options={departments.map((d) => ({
@@ -248,7 +248,7 @@ export function MonthlyBatchFeeModal({
             <Select
               value={billingMonth}
               onChange={setBillingMonth}
-              options={MONTHS.map((m) => ({ value: m, label: m }))}
+              options={monthOptions.map((m) => ({ value: m, label: m }))}
             />
           </div>
         </div>
@@ -310,6 +310,7 @@ export function MonthlyBatchFeeModal({
             </p>
           ) : (
             targetStudents.map((st) => {
+              const hasStudentId = Boolean(st.student_id?.trim());
               const waiverType = st.waiver_type || "none";
               const waiverPct = st.waiver_percent ?? 0;
               const net = Math.max(
@@ -322,11 +323,14 @@ export function MonthlyBatchFeeModal({
                   className="p-2.5 rounded-xl bg-surface border border-line flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="font-semibold text-fg truncate">
-                      {st.full_name}
+                    <div className="font-semibold text-fg truncate flex items-center gap-1.5">
+                      <span>{st.full_name}</span>
+                      {!hasStudentId && (
+                        <Badge variant="warning">Missing Student ID (Skipped)</Badge>
+                      )}
                     </div>
                     <div className="font-mono text-fg-muted">
-                      {st.student_id || "Pending ID"}
+                      {st.student_id?.trim() || "Missing ID"}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -355,16 +359,17 @@ export function MonthlyBatchFeeModal({
         </div>
 
         <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" variant="secondary" onClick={onClose}>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={isSubmitting}>
             Cancel
           </Button>
           <Button
             type="submit"
             variant="primary"
-            disabled={targetStudents.length === 0}
+            loading={isSubmitting}
+            disabled={eligibleCount === 0 || isSubmitting}
           >
             <Receipt className="w-4 h-4" />
-            <span>Generate {targetStudents.length} Bills</span>
+            <span>Generate {eligibleCount} Bills</span>
           </Button>
         </div>
       </form>

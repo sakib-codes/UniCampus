@@ -14,12 +14,7 @@
  */
 
 import { normalizeCourseCode } from "@/components/advising/advisingData";
-import {
-  ACTIVE_TERM,
-  CANONICAL_COURSES,
-  CANONICAL_FACULTY,
-  CANONICAL_STUDENT,
-} from "@/lib/canonicalCampus";
+import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import { advisingService } from "@/lib/services/advisingService";
 import { getSupabaseClient } from "@/lib/supabase/client";
@@ -41,7 +36,12 @@ export {
   normalizeAttendanceSection,
 };
 
-export type AttendanceStatus = "present" | "late" | "absent" | "unscanned";
+export type AttendanceStatus =
+  | "present"
+  | "late"
+  | "absent"
+  | "excused"
+  | "unscanned";
 export type CheckInMethod = "QR" | "PIN" | "MANUAL" | "--";
 
 export interface StudentRosterRecord {
@@ -114,80 +114,7 @@ const STORAGE_SESSIONS_MAP_KEY = "unicampus_attendance_sessions_map_v3";
 const STORAGE_ACTIVE_KEY = "unicampus_active_attendance_key_v3";
 const CHANNEL_NAME = "unicampus_attendance_channel_v1";
 
-export const DEFAULT_INITIAL_ROSTER: StudentRosterRecord[] = [
-  {
-    id: "stud-1",
-    name: CANONICAL_STUDENT.name,
-    studentId: CANONICAL_STUDENT.studentId,
-    avatarText: "SA",
-    avatarBg: "bg-brand/20",
-    avatarTextCol: "text-brand",
-    rankBadge: "Section A",
-    checkInTime: "--:--:--",
-    checkInMethod: "--",
-    status: "unscanned",
-  },
-  {
-    id: "stud-2",
-    name: "Anika Tabassum",
-    studentId: "211-15-4425",
-    avatarText: "AT",
-    avatarBg: "bg-success/20",
-    avatarTextCol: "text-success",
-    rankBadge: "Section A • CR Assistant",
-    checkInTime: "10:16:45 AM",
-    checkInMethod: "QR",
-    status: "present",
-  },
-  {
-    id: "stud-3",
-    name: "Tanvir Mahmud",
-    studentId: "211-15-4428",
-    avatarText: "TM",
-    avatarBg: "bg-warning/20",
-    avatarTextCol: "text-warning",
-    rankBadge: "Section A",
-    checkInTime: "10:29:08 AM",
-    checkInMethod: "PIN",
-    status: "late",
-  },
-  {
-    id: "stud-4",
-    name: "Rifat Chowdhury",
-    studentId: "211-15-4430",
-    avatarText: "RC",
-    avatarBg: "bg-surface-2",
-    avatarTextCol: "text-fg-muted",
-    rankBadge: "Section A",
-    checkInTime: "--:--:--",
-    checkInMethod: "--",
-    status: "unscanned",
-  },
-  {
-    id: "stud-5",
-    name: "Mehrin Sultana",
-    studentId: "211-15-4432",
-    avatarText: "MS",
-    avatarBg: "bg-brand/20",
-    avatarTextCol: "text-brand",
-    rankBadge: "Section A",
-    checkInTime: "10:17:19 AM",
-    checkInMethod: "QR",
-    status: "present",
-  },
-  {
-    id: "stud-6",
-    name: "Farhan Sadik",
-    studentId: "211-15-4435",
-    avatarText: "FS",
-    avatarBg: "bg-brand/20",
-    avatarTextCol: "text-brand",
-    rankBadge: "Section A • Competitive Prog Lead",
-    checkInTime: "10:18:04 AM",
-    checkInMethod: "QR",
-    status: "present",
-  },
-];
+export const DEFAULT_INITIAL_ROSTER: StudentRosterRecord[] = [];
 
 /**
  * Generate a cryptographically structured attendance token
@@ -211,31 +138,34 @@ export function generateSessionPin(): string {
  * Initialize default session data
  */
 export function createDefaultSession(): ActiveAttendanceSession {
-  const course = CANONICAL_COURSES["CSE-3101"];
   const section = `Section A (${ACTIVE_TERM})`;
-  const dbSessionId = buildAttendanceSessionKey(course.code, section);
-  const initialToken = generateToken(course.code, "A", 1);
+  const dbSessionId = buildAttendanceSessionKey("SESSION", section);
+  const initialToken = generateToken("SESSION", "A", 1);
   return {
     dbSessionId,
-    sessionId: "SES-CSE3101-A-LIVE",
+    sessionId: "SES-LIVE",
     departmentId: null,
     instructorId: null,
-    courseCode: course.code,
-    courseName: course.title,
+    courseCode: "",
+    courseName: "",
     section,
-    room: "Room 402",
-    instructor: CANONICAL_FACULTY.name,
-    topic: "Lecture 09: Shortest Paths & Dijkstra's Algorithm",
-    dateStr: "Today (10:15 AM - 11:45 AM)",
+    room: "",
+    instructor: "",
+    topic: "",
+    dateStr: `Today, ${new Date().toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    })}`,
     currentToken: initialToken,
-    currentPin: "482915",
+    currentPin: generateSessionPin(),
     validTokens: [initialToken],
     rotationCount: 1,
     expiresAt: Date.now() + 15000,
     totalSeconds: 15,
     isRotating: true,
-    isLive: true,
-    totalEnrolled: 45,
+    isLive: false,
+    totalEnrolled: 0,
   };
 }
 
@@ -269,7 +199,7 @@ export function createCourseSession(params: {
     courseCode: cleanCode,
     courseName: params.courseName,
     section: normalizedSec,
-    room: params.room || "Room 402",
+    room: params.room || "Classroom",
     instructor: params.instructor,
     topic: params.topic || `${cleanCode}: ${params.courseName}`,
     dateStr:
@@ -475,13 +405,19 @@ export function buildLiveRosterFromProfiles(
 ): StudentRosterRecord[] {
   const approvedStudents = adminService
     .getProfiles()
-    .filter(
-      (p) =>
-        p.role === "student" &&
-        p.is_approved &&
-        p.account_status !== "rejected" &&
-        p.account_status !== "suspended"
-    );
+    .filter((p) => {
+      if (
+        p.role !== "student" ||
+        !p.is_approved ||
+        p.account_status === "rejected" ||
+        p.account_status === "suspended"
+      ) {
+        return false;
+      }
+      const nameLower = (p.full_name || "").trim().toLowerCase();
+      const emailLower = (p.email || "").trim().toLowerCase();
+      return !nameLower.startsWith("e2e ") && !emailLower.includes("e2e");
+    });
 
   const deptScoped = departmentId
     ? approvedStudents.filter((p) => p.department_id === departmentId)
@@ -578,38 +514,26 @@ export function getRoster(
     if (!hasDemoLeak) return stored;
   }
 
-  if (isLive) {
-    const sessionDept =
-      departmentId ?? (targetKey ? map[targetKey]?.session?.departmentId : undefined);
-    const sessionCourse =
-      courseCode ?? (targetKey ? map[targetKey]?.session?.courseCode : undefined);
-    const sessionSection =
-      sectionName ?? (targetKey ? map[targetKey]?.session?.section : undefined);
-    const liveRoster = buildLiveRosterFromProfiles(
-      sessionDept,
-      sessionCourse,
-      sessionSection
-    );
-    if (liveRoster.length > 0 && targetKey && map[targetKey]) {
-      map[targetKey] = {
-        ...map[targetKey],
-        roster: liveRoster,
-        updatedAt: Date.now(),
-      };
-      writeSessionsMap(map);
-    }
-    return liveRoster;
-  }
-
-  if (targetKey && map[targetKey]) {
+  const sessionDept =
+    departmentId ?? (targetKey ? map[targetKey]?.session?.departmentId : undefined);
+  const sessionCourse =
+    courseCode ?? (targetKey ? map[targetKey]?.session?.courseCode : undefined);
+  const sessionSection =
+    sectionName ?? (targetKey ? map[targetKey]?.session?.section : undefined);
+  const liveRoster = buildLiveRosterFromProfiles(
+    sessionDept,
+    sessionCourse,
+    sessionSection
+  );
+  if (liveRoster.length > 0 && targetKey && map[targetKey]) {
     map[targetKey] = {
       ...map[targetKey],
-      roster: DEFAULT_INITIAL_ROSTER,
+      roster: liveRoster,
       updatedAt: Date.now(),
     };
     writeSessionsMap(map);
   }
-  return DEFAULT_INITIAL_ROSTER;
+  return liveRoster;
 }
 
 /**
@@ -651,7 +575,13 @@ function mergeRecordsIntoRoster(
 
   for (const rec of records) {
     const normalizedStatus: AttendanceStatus =
-      rec.status === "excused" ? "present" : (rec.status as AttendanceStatus);
+      rec.status === "present" ||
+      rec.status === "late" ||
+      rec.status === "absent" ||
+      rec.status === "excused" ||
+      rec.status === "unscanned"
+        ? rec.status
+        : "unscanned";
     const idx = merged.findIndex(
       (r) =>
         r.id === rec.studentProfileId ||
@@ -1212,12 +1142,49 @@ export async function fetchStudentAttendanceSummary(params: {
   studentId?: string;
 }): Promise<StudentAttendanceSummary> {
   if (!supabaseSyncBridge.isLive()) {
-    return {
-      totalClasses: 0,
-      attendedClasses: 0,
-      overallPct: null,
-      byCourse: {},
-    };
+    if (typeof window === "undefined") {
+      return {
+        totalClasses: 0,
+        attendedClasses: 0,
+        overallPct: null,
+        byCourse: {},
+      };
+    }
+    const map = readSessionsMap();
+    const targetProfileId = params.studentProfileId?.trim();
+    const targetStudentId = params.studentId?.trim().toLowerCase();
+    const localRecords: SyncAttendanceRecordRow[] = [];
+    for (const [entryKey, entry] of Object.entries(map)) {
+      const roster = Array.isArray(entry?.roster) ? entry.roster : [];
+      const sess = entry?.session;
+      if (!sess) continue;
+      for (const rec of roster) {
+        const matchesProfile = Boolean(targetProfileId && rec.id === targetProfileId);
+        const matchesStudentId = Boolean(
+          targetStudentId &&
+            rec.studentId &&
+            rec.studentId.trim().toLowerCase() === targetStudentId
+        );
+        if (!matchesProfile && !matchesStudentId) continue;
+        localRecords.push({
+          id: `${entryKey}:${rec.id}`,
+          sessionId: sess.dbSessionId || entryKey,
+          courseCode: sess.courseCode,
+          courseTitle: sess.courseName,
+          section: sess.section,
+          dateStr: sess.dateStr,
+          attendanceDate: sess.dateStr,
+          studentProfileId: rec.id,
+          studentId: rec.studentId,
+          studentName: rec.name,
+          status: rec.status,
+          checkInMethod: rec.checkInMethod,
+          checkInTime: rec.checkInTime,
+          checkedInAt: sess.dateStr,
+        });
+      }
+    }
+    return computeAttendanceSummary(localRecords);
   }
   const records = await supabaseSyncBridge.fetchAttendanceRecords({
     studentProfileId: params.studentProfileId,
@@ -1237,34 +1204,9 @@ export interface AttendanceAlertItem {
   atRiskStudents: string[];
 }
 
-export function getAttendanceAlerts(departmentId?: string): AttendanceAlertItem[] {
-  if (supabaseSyncBridge.isLive()) {
-    return [];
-  }
-
-  const alerts: AttendanceAlertItem[] = [
-    {
-      courseCode: "CSE-3101",
-      courseName: "Design & Analysis of Algorithms",
-      section: "Section B",
-      departmentId: "dept-cse",
-      averageAttendance: 71.4,
-      lowAttendanceCount: 4,
-      atRiskStudents: ["Farhan Sadik", "Nusrat Jahan", "Tanvir Ahmed", "Sadia Sultana"],
-    },
-    {
-      courseCode: "EEE-2101",
-      courseName: "Analog Electronics & Circuitry",
-      section: "Section A",
-      departmentId: "dept-eee",
-      averageAttendance: 68.5,
-      lowAttendanceCount: 5,
-      atRiskStudents: ["Rashedul Islam", "Farzana Yeasmin", "Mahmudul Hasan"],
-    },
-  ];
-
-  if (!departmentId || departmentId === "all") return alerts;
-  return alerts.filter((a) => a.departmentId === departmentId);
+export function getAttendanceAlerts(_departmentId?: string): AttendanceAlertItem[] {
+  void _departmentId;
+  return [];
 }
 
 /**

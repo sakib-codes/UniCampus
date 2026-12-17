@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme.dart';
 
 import '../../widgets/brand_logo.dart';
+import '../../widgets/common/uc_button.dart';
 import '../auth/login_screen.dart';
 import 'onboarding_illustrations.dart';
 
@@ -121,7 +122,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         'UniCampus',
                         style: TextStyle(
                           fontSize: 20,
-                          fontWeight: FontWeight.w900,
+                          fontWeight: FontWeight.w700,
                           color: colors.fg,
                           letterSpacing: -0.3,
                         ),
@@ -191,14 +192,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   children: [
                     // Dynamic Title
                     AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
+                      duration: const Duration(milliseconds: 180),
                       child: Text(
                         _pages[_currentPage].title,
                         key: ValueKey<int>(_currentPage),
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 22,
-                          fontWeight: FontWeight.w900,
+                          fontWeight: FontWeight.w700,
                           color: colors.fg,
                           height: 1.25,
                           letterSpacing: -0.3,
@@ -209,7 +210,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
                     // Dynamic Description
                     AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
+                      duration: const Duration(milliseconds: 180),
                       child: Text(
                         _pages[_currentPage].description,
                         key: ValueKey<int>(_currentPage + 100),
@@ -230,7 +231,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       children: List.generate(
                         _pages.length,
                         (index) => AnimatedContainer(
-                          duration: const Duration(milliseconds: 300),
+                          duration: const Duration(milliseconds: 180),
                           margin: const EdgeInsets.symmetric(horizontal: 3),
                           width: _currentPage == index ? 22 : 6,
                           height: 6,
@@ -271,29 +272,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             ),
                           ),
                         Expanded(
-                          child: SizedBox(
+                          child: UcButton(
+                            label: _pages[_currentPage].buttonText,
+                            onPressed: _onNextPressed,
                             height: 56,
-                            child: ElevatedButton(
-                              onPressed: _onNextPressed,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF605BFF),
-                                foregroundColor: Colors.white,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                shadowColor: const Color(0xFF605BFF)
-                                    .withValues(alpha: 0.4),
-                              ),
-                              child: Text(
-                                _pages[_currentPage].buttonText,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 0.2,
-                                ),
-                              ),
-                            ),
+                            borderRadius: 20,
                           ),
                         ),
                       ],

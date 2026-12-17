@@ -5,6 +5,7 @@ import { CheckCircle2, FileDown, Send } from "lucide-react";
 import { Badge, Button, PageHeader, Select, Toast } from "@/components/ui";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
+import { bdEducationService } from "@/lib/services/bdEducationService";
 import {
   advisingService,
   type AdvisingSubmissionRecord,
@@ -100,14 +101,14 @@ type ExtendedSlotData = SlotData & {
 };
 
 export default function AdminRoutinePage() {
-  const { isDeptAdmin, currentUser } = useAdminAuth();
-  const isDemoMode = !supabaseSyncBridge.isLive();
+  const { isDeptAdmin, currentUser, isDemoMode: authIsDemoMode } = useAdminAuth();
+  const isDemoMode = authIsDemoMode || !supabaseSyncBridge.isLive();
   const [building, setBuilding] = useState<BuildingType>("all");
   const [workingDays, setWorkingDays] = useState<string[]>(["Sun", "Mon", "Tue", "Wed", "Thu"]);
   const [selectedDay, setSelectedDay] = useState("Sun");
   const [semesterScope, setSemesterScope] = useState<"all" | "target">("all");
   const [targetSemester, setTargetSemester] = useState<OrdinalSemesterName>(() =>
-    supabaseSyncBridge.isLive() ? "1st Semester" : "6th Semester"
+    isDemoMode ? "6th Semester" : "1st Semester"
   );
   const [capacityFilter, setCapacityFilter] = useState("all");
   const [deptFilter, setDeptFilter] = useState("all");
@@ -115,10 +116,10 @@ export default function AdminRoutinePage() {
   const [showUtilization, setShowUtilization] = useState(true);
 
   const [activeSlotId, setActiveSlotId] = useState<string>(() =>
-    supabaseSyncBridge.isLive() ? "" : "slot-cse-402"
+    isDemoMode ? "slot-cse-402" : ""
   );
   const [slots, setSlots] = useState<ExtendedSlotData[]>(() =>
-    supabaseSyncBridge.isLive() ? [] : INITIAL_SLOTS
+    isDemoMode ? INITIAL_SLOTS : []
   );
   const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
   const [liveSubjects, setLiveSubjects] = useState<Subject[]>([]);
@@ -148,10 +149,15 @@ export default function AdminRoutinePage() {
 
   // Lock department filter if dept admin
   useEffect(() => {
-    if (isDeptAdmin && currentUser) {
+    if (isDeptAdmin && currentUser?.department_id) {
       queueMicrotask(() => {
-        const code = currentUser.department_id?.replace("dept-", "").toLowerCase() || "cse";
-        setDeptFilter(code);
+        const depts = adminService.getDepartments();
+        const matched = depts.find((d) => d.id === currentUser.department_id);
+        if (matched) {
+          setDeptFilter(matched.code.toLowerCase());
+        } else if (currentUser.department_id.startsWith("dept-")) {
+          setDeptFilter(currentUser.department_id.replace("dept-", "").toLowerCase());
+        }
       });
     }
   }, [isDeptAdmin, currentUser]);
@@ -186,44 +192,60 @@ export default function AdminRoutinePage() {
       if (storedRoutines && storedRoutines.length > 0) {
         const convertedSlots: ExtendedSlotData[] = storedRoutines.map((r, i) => {
           const day = DAY_NAMES[r.day_of_week] || "Mon";
-          const timeRange = `${r.start_time} - ${r.end_time}`;
+          const startTime = r.start_time ?? "";
+          const endTime = r.end_time ?? "";
+          const roomName = r.room ?? "";
+          const subjectCode = r.subject_code ?? "";
+          const subjectTitle = r.subject_title ?? "";
+          const timeRange = `${startTime} - ${endTime}`;
           const slotIndex = Math.max(
             0,
             TIME_SLOTS.findIndex(
               (ts) =>
-                ts.label.includes(r.start_time) ||
-                ts.label.startsWith(r.start_time.slice(0, 5))
+                ts.label.includes(startTime) ||
+                ts.label.startsWith(startTime.slice(0, 5))
             )
           );
-          const roomMatch = ROOMS.find((rm) => rm.name.toLowerCase() === r.room.toLowerCase());
-          const deptType: DeptType = r.room.toLowerCase().includes("lab")
+          const roomMatch = ROOMS.find(
+            (rm) => rm.name.toLowerCase() === roomName.toLowerCase()
+          );
+          const matchedDept = depts.find(
+            (d) => d.name.trim().toLowerCase() === (r.department_name || "").trim().toLowerCase()
+          );
+          const departmentCode = (
+            matchedDept?.code ||
+            subjectCode.split("-")[0] ||
+            "cse"
+          ).toLowerCase();
+          const deptType: DeptType = roomName.toLowerCase().includes("lab")
             ? "lab"
-            : r.department_name.toLowerCase().includes("eee")
+            : departmentCode === "eee"
             ? "eee"
-            : r.department_name.toLowerCase().includes("bba")
+            : departmentCode === "bba"
             ? "bba"
-            : r.department_name.toLowerCase().includes("pharm")
+            : departmentCode === "pharm"
             ? "pharm"
-            : r.department_name.toLowerCase().includes("eng")
+            : departmentCode === "eng"
             ? "eng"
             : "cse";
 
           return {
             id: r.id || `slot-rtn-${i}`,
-            room: r.room,
+            room: roomName,
             roomCapacity: roomMatch?.capacity || 60,
             roomType: roomMatch?.type || "Tiered Lecture Hall",
             slotIndex: slotIndex >= 0 ? slotIndex : 0,
             slotSpan: 1,
             day,
             timeRange,
-            courseCode: r.subject_code,
-            courseName: r.subject_title,
+            courseCode: subjectCode,
+            courseName: subjectTitle,
             section: r.section || "Section A",
             instructor: r.teacher_name || "Faculty Member",
             teacherId: r.teacher_id || null,
             semesterName: r.semester_name,
-            instructorDept: r.department_name,
+            instructorDept: r.department_name ?? "",
+            departmentCode,
             initials: r.teacher_name
               ? r.teacher_name
                   .split(" ")
@@ -233,7 +255,7 @@ export default function AdminRoutinePage() {
                   .toUpperCase()
               : "FM",
             enrolled: computeCourseEnrolledCount(
-              r.subject_code,
+              subjectCode,
               r.department_name,
               r.semester_name,
               profs,
@@ -269,25 +291,83 @@ export default function AdminRoutinePage() {
     };
   }, [currentUser?.department_id, isDeptAdmin]);
 
+  const deptAdminDept = useMemo(() => {
+    if (!isDeptAdmin || !currentUser?.department_id) return null;
+    return liveDepartments.find((d) => d.id === currentUser.department_id) ?? null;
+  }, [isDeptAdmin, currentUser, liveDepartments]);
+
+  const activeScopeDept = useMemo(() => {
+    if (isDeptAdmin) return deptAdminDept;
+    if (deptFilter === "all") return null;
+    return (
+      liveDepartments.find(
+        (d) =>
+          d.code.toLowerCase() === deptFilter.toLowerCase() ||
+          d.id === deptFilter
+      ) ?? null
+    );
+  }, [isDeptAdmin, deptAdminDept, deptFilter, liveDepartments]);
+
+  const deptScopedSlots = useMemo(() => {
+    if (isDeptAdmin) {
+      if (!deptAdminDept) return [];
+      const code = deptAdminDept.code.toLowerCase();
+      const name = deptAdminDept.name.trim().toLowerCase();
+      return slots.filter(
+        (s) =>
+          s.departmentCode?.toLowerCase() === code ||
+          s.instructorDept.trim().toLowerCase() === name
+      );
+    }
+    if (deptFilter !== "all") {
+      const code = deptFilter.toLowerCase();
+      return slots.filter(
+        (s) =>
+          s.departmentCode?.toLowerCase() === code ||
+          (activeScopeDept &&
+            s.instructorDept.trim().toLowerCase() ===
+              activeScopeDept.name.trim().toLowerCase())
+      );
+    }
+    return slots;
+  }, [isDeptAdmin, deptAdminDept, deptFilter, activeScopeDept, slots]);
+
+  const availableSemesters = useMemo(() => {
+    const targetDeptId =
+      activeScopeDept?.id ??
+      (isDeptAdmin ? currentUser?.department_id : liveDepartments[0]?.id);
+    return adminService.getDepartmentTermLabels(targetDeptId);
+  }, [activeScopeDept?.id, isDeptAdmin, currentUser?.department_id, liveDepartments]);
+
+  const resolvedTargetSemester = useMemo<OrdinalSemesterName>(() => {
+    if (availableSemesters.includes(targetSemester)) {
+      return targetSemester;
+    }
+    return (availableSemesters[0] as OrdinalSemesterName) || targetSemester;
+  }, [availableSemesters, targetSemester]);
+
   const displayedSlots = useMemo(() => {
-    if (semesterScope === "all") return slots;
-    return slots.filter((s) => !s.semesterName || s.semesterName === targetSemester);
-  }, [semesterScope, slots, targetSemester]);
+    if (semesterScope === "all") return deptScopedSlots;
+    return deptScopedSlots.filter(
+      (s) => !s.semesterName || s.semesterName === resolvedTargetSemester
+    );
+  }, [semesterScope, deptScopedSlots, resolvedTargetSemester]);
 
   const activeSlot = useMemo(
     () =>
       displayedSlots.find((s) => s.id === activeSlotId) ??
       displayedSlots[0] ??
-      slots.find((s) => s.id === activeSlotId) ??
-      slots[0] ??
+      deptScopedSlots.find((s) => s.id === activeSlotId) ??
+      deptScopedSlots[0] ??
       null,
-    [displayedSlots, slots, activeSlotId]
+    [displayedSlots, deptScopedSlots, activeSlotId]
   );
 
   const timetableConflicts = useMemo(() => {
     const conflictingSlotIds = new Set<string>();
     const conflictsBySlotId = new Map<string, string[]>();
     const allMessages: string[] = [];
+    const scopedIdSet = new Set(deptScopedSlots.map((s) => s.id));
 
     const appendMsg = (slotId: string, msg: string) => {
       conflictingSlotIds.add(slotId);
@@ -306,6 +386,9 @@ export default function AdminRoutinePage() {
       for (let j = i + 1; j < slots.length; j += 1) {
         const b = slots[j];
         if (a.day !== b.day) continue;
+        if (isDeptAdmin && !scopedIdSet.has(a.id) && !scopedIdSet.has(b.id)) {
+          continue;
+        }
 
         const [s2Raw, e2Raw] = splitTimeRange(b.timeRange);
         const s2 = parseRoutineTimeToMinutes(s2Raw);
@@ -354,7 +437,7 @@ export default function AdminRoutinePage() {
       allMessages,
       totalConflicts: allMessages.length,
     };
-  }, [slots]);
+  }, [deptScopedSlots, isDeptAdmin, slots]);
 
   const conflictInfo = useMemo(() => {
     if (!activeSlot) return { hasConflict: false, message: "", conflicts: [] as string[] };
@@ -366,8 +449,44 @@ export default function AdminRoutinePage() {
     };
   }, [activeSlot, timetableConflicts]);
 
+  const mergedRooms = useMemo<RoomItem[]>(() => {
+    const byName = new Map<string, RoomItem>();
+    for (const r of ROOMS) {
+      byName.set(r.name.trim().toLowerCase(), r);
+    }
+
+    const addDynamicRoom = (rawName: string | undefined, capacity?: number) => {
+      const cleanName = (rawName || "").trim();
+      if (!cleanName || cleanName.toUpperCase() === "TBA") return;
+      const key = cleanName.toLowerCase();
+      if (byName.has(key)) return;
+      const isLab = key.includes("lab");
+      byName.set(key, {
+        id: `dyn-${key.replace(/[^a-z0-9]+/g, "-")}`,
+        name: cleanName,
+        capacity: typeof capacity === "number" && capacity > 0 ? capacity : 45,
+        util: "Live",
+        type: isLab ? "Laboratory" : "Assigned Classroom",
+        isLab: isLab ? true : undefined,
+        building: isLab ? "lab" : "bldg-1",
+      } as RoomItem);
+    };
+
+    const sections = bdEducationService.getSections(
+      isDeptAdmin ? currentUser?.department_id : activeScopeDept?.id
+    );
+    for (const sec of sections) {
+      addDynamicRoom(sec.room_number, sec.capacity);
+    }
+    for (const slot of deptScopedSlots) {
+      addDynamicRoom(slot.room, slot.roomCapacity);
+    }
+
+    return Array.from(byName.values());
+  }, [activeScopeDept?.id, currentUser?.department_id, deptScopedSlots, isDeptAdmin]);
+
   const filteredRooms = useMemo(() => {
-    return ROOMS.filter((room) => {
+    return mergedRooms.filter((room) => {
       if (building !== "all" && room.building !== building) {
         return false;
       }
@@ -385,23 +504,15 @@ export default function AdminRoutinePage() {
       }
       return true;
     });
-  }, [building, capacityFilter]);
+  }, [building, capacityFilter, mergedRooms]);
 
   const triggerToast = useCallback((msg: string) => {
     setToastMessage(msg);
   }, []);
 
-  const availableSemesters = useMemo(
-    () =>
-      adminService.getDepartmentSemesters(
-        deptFilter === "all" ? liveDepartments[0]?.id : deptFilter
-      ),
-    [deptFilter, liveDepartments]
-  );
-
   const dynamicCourseOptions = useMemo<(RoutineCourseOption & { deptType: DeptType; isLab: boolean; semesterName?: OrdinalSemesterName })[]>(() => {
     if (liveSubjects.length === 0) {
-      return supabaseSyncBridge.isLive()
+      return !isDemoMode
         ? []
         : COURSE_OPTIONS.map((c) => ({
             ...c,
@@ -412,14 +523,20 @@ export default function AdminRoutinePage() {
     const deptMap = new Map(liveDepartments.map((d) => [d.id, d]));
 
     const filtered = liveSubjects.filter((sub) => {
+      if (isDeptAdmin) {
+        return Boolean(currentUser?.department_id && sub.department_id === currentUser.department_id);
+      }
       if (deptFilter !== "all") {
+        if (activeScopeDept) {
+          return sub.department_id === activeScopeDept.id;
+        }
         const d = deptMap.get(sub.department_id);
-        if (d && d.code.toLowerCase() !== deptFilter.toLowerCase()) return false;
+        return Boolean(d && d.code.toLowerCase() === deptFilter.toLowerCase());
       }
       return true;
     });
 
-    const source = filtered.length > 0 ? filtered : liveSubjects;
+    const source = isDeptAdmin || deptFilter !== "all" ? filtered : liveSubjects;
     return source.map((sub) => {
       const dept = deptMap.get(sub.department_id);
       const matchedTeacher =
@@ -460,16 +577,21 @@ export default function AdminRoutinePage() {
         semesterName: semMap.get(sub.semester_id),
       };
     });
-  }, [deptFilter, liveDepartments, liveFaculty, liveSemesters, liveSubjects]);
+  }, [activeScopeDept, currentUser, deptFilter, isDemoMode, isDeptAdmin, liveDepartments, liveFaculty, liveSemesters, liveSubjects]);
 
   const facultySelectOptions = useMemo(() => {
     const deptMap = new Map(liveDepartments.map((d) => [d.id, d.name]));
-    return liveFaculty.map((f) => ({
+    const scoped = isDeptAdmin
+      ? liveFaculty.filter((f) => currentUser?.department_id && f.department_id === currentUser.department_id)
+      : activeScopeDept
+      ? liveFaculty.filter((f) => f.department_id === activeScopeDept.id)
+      : liveFaculty;
+    return scoped.map((f) => ({
       id: f.id,
       name: f.full_name,
       deptName: f.department_name || deptMap.get(f.department_id) || "Faculty",
     }));
-  }, [liveDepartments, liveFaculty]);
+  }, [activeScopeDept, currentUser, isDeptAdmin, liveDepartments, liveFaculty]);
 
   const persistSingleSlot = useCallback(
     (slot: ExtendedSlotData) => {
@@ -477,28 +599,33 @@ export default function AdminRoutinePage() {
       const resolvedTeacher =
         liveFaculty.find((f) => f.id === slot.teacherId) ||
         liveFaculty.find((f) => f.full_name.toLowerCase() === slot.instructor.toLowerCase());
-      adminService.publishRoutines([
-        {
-          id: slot.id,
-          subject_code: slot.courseCode,
-          subject_title: slot.courseName,
-          day_of_week: DAY_MAP[slot.day] ?? 0,
-          start_time: startTime.trim(),
-          end_time: endTime.trim(),
-          room: slot.room,
-          section: slot.section,
-          teacher_name: slot.instructor,
-          teacher_id: resolvedTeacher?.id || slot.teacherId || null,
-          department_name:
-            slot.instructorDept ||
-            liveDepartments[0]?.name ||
-            "Computer Science & Engineering",
-          semester_name: slot.semesterName || targetSemester,
-          meeting_url: sanitizeHttpUrl(slot.meetingUrl),
-        },
-      ]);
+      const mappedSlot = {
+        id: slot.id,
+        subject_code: slot.courseCode,
+        subject_title: slot.courseName,
+        day_of_week: DAY_MAP[slot.day] ?? 0,
+        start_time: startTime.trim(),
+        end_time: endTime.trim(),
+        room: slot.room,
+        section: slot.section,
+        teacher_name: slot.instructor,
+        teacher_id: resolvedTeacher?.id || slot.teacherId || null,
+        department_name:
+          slot.instructorDept ||
+          liveDepartments[0]?.name ||
+          "",
+        semester_name: slot.semesterName || resolvedTargetSemester,
+        meeting_url: sanitizeHttpUrl(slot.meetingUrl),
+      };
+      const existingRoutines = adminService.getRoutines();
+      const existingIdx = existingRoutines.findIndex((r) => r.id === mappedSlot.id);
+      const mergedRoutines =
+        existingIdx >= 0
+          ? existingRoutines.map((r, i) => (i === existingIdx ? mappedSlot : r))
+          : [...existingRoutines, mappedSlot];
+      adminService.publishRoutines(mergedRoutines);
     },
-    [liveDepartments, liveFaculty, targetSemester]
+    [liveDepartments, liveFaculty, resolvedTargetSemester]
   );
 
   const handleUpdateSlot = useCallback(() => {
@@ -537,13 +664,13 @@ export default function AdminRoutinePage() {
                 courseName: match.title,
                 instructor: match.instructor,
                 teacherId: match.teacherId ?? null,
-                semesterName: match.semesterName || s.semesterName || targetSemester,
+                semesterName: match.semesterName || s.semesterName || resolvedTargetSemester,
                 instructorDept: match.instructorDept,
                 initials: match.initials,
                 enrolled: computeCourseEnrolledCount(
                   match.code,
                   match.instructorDept,
-                  match.semesterName || s.semesterName || targetSemester,
+                  match.semesterName || s.semesterName || resolvedTargetSemester,
                   liveProfiles,
                   advisingSubmissions
                 ),
@@ -553,7 +680,7 @@ export default function AdminRoutinePage() {
         )
       );
     },
-    [activeSlot, advisingSubmissions, dynamicCourseOptions, liveProfiles, targetSemester]
+    [activeSlot, advisingSubmissions, dynamicCourseOptions, liveProfiles, resolvedTargetSemester]
   );
 
   const handleInstructorChange = useCallback(
@@ -633,13 +760,13 @@ export default function AdminRoutinePage() {
         return;
       }
       const semMatches = dynamicCourseOptions.filter(
-        (c) => !c.semesterName || c.semesterName === targetSemester
+        (c) => !c.semesterName || c.semesterName === resolvedTargetSemester
       );
       const pool = semMatches.length > 0 ? semMatches : dynamicCourseOptions;
       const picked =
         pool.find((c) => Boolean(room.isLab) === c.isLab) || pool[0];
 
-      const newId = supabaseSyncBridge.isLive()
+      const newId = !isDemoMode
         ? crypto.randomUUID()
         : `slot-new-${room.id}-${selectedDay.toLowerCase()}-${slotIdx}-${Date.now()}`;
       const created: ExtendedSlotData = {
@@ -656,13 +783,14 @@ export default function AdminRoutinePage() {
         section: "Section A",
         instructor: picked.instructor,
         teacherId: picked.teacherId ?? null,
-        semesterName: picked.semesterName || targetSemester,
+        semesterName: picked.semesterName || resolvedTargetSemester,
         instructorDept: picked.instructorDept,
+        departmentCode: activeScopeDept?.code.toLowerCase() || (deptFilter !== "all" ? deptFilter.toLowerCase() : ""),
         initials: picked.initials,
         enrolled: computeCourseEnrolledCount(
           picked.code,
           picked.instructorDept,
-          picked.semesterName || targetSemester,
+          picked.semesterName || resolvedTargetSemester,
           liveProfiles,
           advisingSubmissions
         ),
@@ -675,7 +803,7 @@ export default function AdminRoutinePage() {
         `Assigned ${picked.code} (${created.semesterName}) to ${room.name} (${selectedDay} ${TIME_SLOTS[slotIdx].label}).`
       );
     },
-    [advisingSubmissions, dynamicCourseOptions, liveProfiles, selectedDay, targetSemester, triggerToast]
+    [activeScopeDept?.code, advisingSubmissions, deptFilter, dynamicCourseOptions, isDemoMode, liveProfiles, resolvedTargetSemester, selectedDay, triggerToast]
   );
 
   const handleBreakClick = useCallback(() => {
@@ -696,11 +824,11 @@ export default function AdminRoutinePage() {
     ];
     const escape = (v: string | number | null | undefined) =>
       `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = slots.map((s) =>
+    const rows = deptScopedSlots.map((s) =>
       [
         escape(s.day),
         escape(s.timeRange),
-        escape(s.semesterName || targetSemester),
+        escape(s.semesterName || resolvedTargetSemester),
         escape(s.instructorDept),
         escape(s.courseCode),
         escape(s.courseName),
@@ -714,16 +842,16 @@ export default function AdminRoutinePage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `unicampus-routine-${targetSemester.toLowerCase().replace(/\s+/g, "-")}.csv`;
+    link.download = `unicampus-routine-${resolvedTargetSemester.toLowerCase().replace(/\s+/g, "-")}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    triggerToast(`Exported ${slots.length} timetable slots to CSV.`);
-  }, [slots, targetSemester, triggerToast]);
+    triggerToast(`Exported ${deptScopedSlots.length} timetable slots to CSV.`);
+  }, [deptScopedSlots, resolvedTargetSemester, triggerToast]);
 
   const handlePublishConfirm = useCallback(() => {
-    const invalidSlot = slots.find(
+    const invalidSlot = deptScopedSlots.find(
       (s) => Boolean(s.meetingUrl?.trim()) && !sanitizeHttpUrl(s.meetingUrl)
     );
     if (invalidSlot) {
@@ -735,7 +863,7 @@ export default function AdminRoutinePage() {
       return;
     }
 
-    const mappedRoutines = slots.map((s) => {
+    const toRoutineRow = (s: ExtendedSlotData) => {
       const [startTime, endTime] = splitTimeRange(s.timeRange);
       const resolvedTeacher =
         liveFaculty.find((f) => f.id === s.teacherId) ||
@@ -753,21 +881,27 @@ export default function AdminRoutinePage() {
         teacher_id: resolvedTeacher?.id || s.teacherId || null,
         department_name:
           s.instructorDept ||
+          activeScopeDept?.name ||
           liveDepartments[0]?.name ||
-          "Computer Science & Engineering",
-        semester_name: (s.semesterName || targetSemester) as OrdinalSemesterName,
+          "Academic Department",
+        semester_name: (s.semesterName || resolvedTargetSemester) as OrdinalSemesterName,
         meeting_url: sanitizeHttpUrl(s.meetingUrl),
       };
-    });
+    };
 
-    adminService.publishRoutines(mappedRoutines);
+    const scopedIds = new Set(deptScopedSlots.map((s) => s.id));
+    const otherSlots = slots.filter((s) => !scopedIds.has(s.id));
+    const mappedScoped = deptScopedSlots.map(toRoutineRow);
+    const mergedForStore = [...mappedScoped, ...otherSlots.map(toRoutineRow)];
+
+    adminService.publishRoutines(mergedForStore);
     setIsPublishModalOpen(false);
     triggerToast(
-      `Published ${mappedRoutines.length} timetable ${
-        mappedRoutines.length === 1 ? "slot" : "slots"
-      } (${targetSemester}) to Student & Faculty portals.`
+      `Published ${mappedScoped.length} timetable ${
+        mappedScoped.length === 1 ? "slot" : "slots"
+      } (${resolvedTargetSemester}) to Student & Faculty portals.`
     );
-  }, [liveDepartments, liveFaculty, slots, targetSemester, triggerToast]);
+  }, [activeScopeDept?.name, deptScopedSlots, liveDepartments, liveFaculty, resolvedTargetSemester, slots, triggerToast]);
 
   return (
     <div className="w-full space-y-5 antialiased selection:bg-brand/30 pb-6">
@@ -792,14 +926,14 @@ export default function AdminRoutinePage() {
                 ? `${timetableConflicts.totalConflicts} ${
                     timetableConflicts.totalConflicts === 1 ? "Conflict" : "Conflicts"
                   } Detected`
-                : `0 Conflicts · ${slots.length} ${slots.length === 1 ? "Section" : "Sections"} Assigned`}
+                : `0 Conflicts · ${deptScopedSlots.length} ${deptScopedSlots.length === 1 ? "Section" : "Sections"} Assigned`}
             </Badge>
           </span>
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Select
-              value={targetSemester}
+              value={resolvedTargetSemester}
               onChange={(v) => setTargetSemester(v as OrdinalSemesterName)}
               ariaLabel="Select target semester"
               variant="surface"
@@ -817,8 +951,8 @@ export default function AdminRoutinePage() {
               variant="surface"
               className="min-w-[205px]"
               options={[
-                { value: "all", label: `${ACTIVE_TERM} • All Semesters` },
-                { value: "target", label: `${ACTIVE_TERM} • ${targetSemester} Only` },
+                { value: "all", label: `${ACTIVE_TERM} • All Terms` },
+                { value: "target", label: `${ACTIVE_TERM} • ${resolvedTargetSemester} Only` },
               ]}
             />
 
@@ -846,9 +980,10 @@ export default function AdminRoutinePage() {
                     } detected: ${timetableConflicts.allMessages[0]}`
                   );
                 } else {
+                  const checkedCount = isDeptAdmin ? deptScopedSlots.length : slots.length;
                   triggerToast(
-                    `Conflict check verified 0 lecturer or room overlaps across ${slots.length} assigned ${
-                      slots.length === 1 ? "slot" : "slots"
+                    `Conflict check verified 0 lecturer or room overlaps across ${checkedCount} assigned ${
+                      checkedCount === 1 ? "slot" : "slots"
                     }.`
                   );
                 }
@@ -888,7 +1023,7 @@ export default function AdminRoutinePage() {
         onCapacityFilterChange={setCapacityFilter}
         deptFilter={deptFilter}
         onDeptFilterChange={setDeptFilter}
-        departments={liveDepartments}
+        departments={isDeptAdmin && deptAdminDept ? [deptAdminDept] : liveDepartments}
         highlightConflicts={highlightConflicts}
         onHighlightConflictsChange={setHighlightConflicts}
         showUtilization={showUtilization}
@@ -946,10 +1081,10 @@ export default function AdminRoutinePage() {
       <PublishTimetableModal
         open={isPublishModalOpen}
         onClose={() => setIsPublishModalOpen(false)}
-        assignedCount={slots.length}
+        assignedCount={deptScopedSlots.length}
         studentCount={liveCounts.students}
         facultyCount={liveCounts.faculty}
-        targetSemester={targetSemester}
+        targetSemester={resolvedTargetSemester}
         onConfirm={handlePublishConfirm}
       />
     </div>

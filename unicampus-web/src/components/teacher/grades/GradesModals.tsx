@@ -4,6 +4,8 @@ import React from "react";
 import { Lock, Upload } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { CANONICAL_FACULTY } from "@/lib/canonicalCampus";
+import type { GradingScale } from "@/types/admin";
+import type { BdAssessmentLimits } from "./gradesData";
 
 export interface SubmitGradesModalProps {
   open: boolean;
@@ -13,6 +15,8 @@ export interface SubmitGradesModalProps {
   selectedSemester: string;
   enrolledCount: number;
   instructorName?: string;
+  avgGpa?: number;
+  gradingScale?: GradingScale;
 }
 
 export function SubmitGradesModal({
@@ -23,7 +27,10 @@ export function SubmitGradesModal({
   selectedSemester,
   enrolledCount,
   instructorName = CANONICAL_FACULTY.name,
+  avgGpa = 0,
+  gradingScale = "cgpa_4",
 }: SubmitGradesModalProps) {
+  const maxGpa = gradingScale === "gpa_5" ? 5.0 : 4.0;
   return (
     <Modal
       open={open}
@@ -76,7 +83,7 @@ export function SubmitGradesModal({
           <div className="flex justify-between gap-2 text-fg-muted">
             <span>Class Average GPA:</span>
             <span className="font-sans font-semibold text-success tabular-nums">
-              3.64 / 4.00
+              {avgGpa.toFixed(2)} / {maxGpa.toFixed(2)}
             </span>
           </div>
           <div className="flex justify-between gap-2 text-fg-muted">
@@ -97,16 +104,36 @@ export interface ImportCsvModalProps {
   open: boolean;
   onClose: () => void;
   onImportFile?: (file: File) => void;
+  gradingScale?: GradingScale;
+  bdLimits?: BdAssessmentLimits;
 }
 
-export function ImportCsvModal({ open, onClose, onImportFile }: ImportCsvModalProps) {
+export function ImportCsvModal({
+  open,
+  onClose,
+  onImportFile,
+  gradingScale = "cgpa_4",
+  bdLimits,
+}: ImportCsvModalProps) {
   const fileRef = React.useRef<HTMLInputElement>(null);
+  const columnsText =
+    gradingScale === "gpa_5"
+      ? [
+          "RollNo",
+          bdLimits && bdLimits.classTest > 0 ? `ClassTest(${bdLimits.classTest})` : null,
+          bdLimits && bdLimits.mcq > 0 ? `MCQ(${bdLimits.mcq})` : null,
+          `CQ(${bdLimits?.cq ?? 50})`,
+          bdLimits && bdLimits.practical > 0 ? `Practical(${bdLimits.practical})` : null,
+        ]
+          .filter(Boolean)
+          .join(", ")
+      : "StudentID, Attendance, Quiz, Midterm, Lab, Final";
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Import Marks Spreadsheet"
-      description="Upload a UTF-8 formatted CSV file containing columns: StudentID, Attendance, Quiz, Midterm, Lab, Final."
+      description={`Upload a UTF-8 formatted CSV file containing columns: ${columnsText}.`}
       size="sm"
       footer={
         <button
@@ -145,7 +172,7 @@ export function ImportCsvModal({ open, onClose, onImportFile }: ImportCsvModalPr
           Drag and drop your marks CSV here, or <span className="text-brand underline">browse</span>
         </div>
         <div className="text-xs text-fg-muted mt-1">
-          Supports .CSV (StudentID, Attendance, Quiz, Midterm, Lab, Final)
+          Supports .CSV ({columnsText})
         </div>
       </button>
     </Modal>

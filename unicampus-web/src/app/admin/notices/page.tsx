@@ -9,9 +9,8 @@ import {
   Pin,
   Trash2,
   Eye,
-  Check,
 } from "lucide-react";
-import { Select } from "@/components/ui";
+import { Select, Toast } from "@/components/ui";
 import { adminService } from "@/lib/services/adminService";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Notice, NoticeTargetRole, Department } from "@/types/admin";
@@ -56,7 +55,7 @@ export default function AdminNoticesPage() {
   const canModifyNotice = useCallback(
     (notice: Notice) => {
       if (!isDeptAdmin) return true;
-      if (!currentUser?.department_id) return true;
+      if (!currentUser?.department_id) return false;
       return notice.department_id === currentUser.department_id;
     },
     [isDeptAdmin, currentUser]
@@ -142,16 +141,35 @@ export default function AdminNoticesPage() {
   }, []);
 
   const scopedNotices = useMemo(() => {
+    if (isDeptAdmin && !currentUser?.department_id) {
+      return [];
+    }
+    const scopeDeptId =
+      isDeptAdmin && currentUser?.department_id
+        ? currentUser.department_id
+        : effectiveDeptId !== "all"
+        ? effectiveDeptId
+        : null;
+    if (!scopeDeptId) return notices;
+    const scopeDept = departments.find((d) => d.id === scopeDeptId);
+    const scopeDeptName = (scopeDept?.name || adminDepartmentName || "").trim().toLowerCase();
+
     return notices.filter((notice) => {
-      if (isDeptAdmin && currentUser?.department_id) {
-        if (notice.department_id && notice.department_id !== currentUser.department_id)
-          return false;
-      } else if (effectiveDeptId !== "all") {
-        if (notice.department_id && notice.department_id !== effectiveDeptId) return false;
+      if (notice.department_id) {
+        return notice.department_id === scopeDeptId;
       }
-      return true;
+      const nDeptName = (notice.department_name || "").trim().toLowerCase();
+      if (
+        !nDeptName ||
+        nDeptName === "campus wide" ||
+        nDeptName === "all departments" ||
+        nDeptName === "general"
+      ) {
+        return true;
+      }
+      return Boolean(scopeDeptName && nDeptName === scopeDeptName);
     });
-  }, [notices, isDeptAdmin, currentUser, effectiveDeptId]);
+  }, [notices, departments, isDeptAdmin, currentUser, effectiveDeptId, adminDepartmentName]);
 
   const filteredNotices = useMemo(() => {
     return scopedNotices.filter((notice) => {
@@ -171,10 +189,15 @@ export default function AdminNoticesPage() {
   }, [scopedNotices, activeTab, selectedCategory, searchQuery]);
 
   const toggleSelectAll = useCallback(() => {
+    const modifiableIds = filteredNotices
+      .filter(canModifyNotice)
+      .map((n) => n.id);
     setSelectedNoticeIds((prev) =>
-      prev.length === filteredNotices.length ? [] : filteredNotices.map((n) => n.id)
+      modifiableIds.length > 0 && prev.length === modifiableIds.length
+        ? []
+        : modifiableIds
     );
-  }, [filteredNotices]);
+  }, [canModifyNotice, filteredNotices]);
 
   const handleOpenCompose = () => {
     setEditingNotice(null);
@@ -255,7 +278,7 @@ export default function AdminNoticesPage() {
       setNotices(updated);
       showToast("Announcement details modified successfully.");
     } else {
-      const newNotice = adminService.createNotice({
+      adminService.createNotice({
         title: formTitle,
         body: formBody,
         category: formCategory,
@@ -268,7 +291,7 @@ export default function AdminNoticesPage() {
           ? "Central Executive Registrar"
           : `${adminDepartmentName || deptName} Admin Office`,
       });
-      setNotices([newNotice, ...notices]);
+      setNotices(adminService.getNotices());
       showToast("New notice broadcasted to portal.");
     }
 
@@ -280,11 +303,12 @@ export default function AdminNoticesPage() {
 
   return (
     <div className="w-full space-y-6 pb-12">
-      {toastMessage && (
-        <div className="fixed top-6 right-8 z-50 bg-success text-on-brand px-4 py-2.5 rounded-xl shadow-xl flex items-center gap-2 text-xs font-semibold border border-success/30">
-          <Check className="w-4 h-4" /> {toastMessage}
-        </div>
-      )}
+      <Toast
+        open={Boolean(toastMessage)}
+        message={toastMessage ?? ""}
+        tone="success"
+        onClose={() => setToastMessage(null)}
+      />
 
       {/* Header Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl bg-surface border border-line p-5">
@@ -372,7 +396,7 @@ export default function AdminNoticesPage() {
           <button
             type="button"
             onClick={() => setActiveTab("all")}
-            className={`relative min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer z-10 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+            className={`relative min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer z-10 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
               activeTab === "all" ? "text-fg" : "text-fg-muted hover:text-fg"
             }`}
           >
@@ -388,7 +412,7 @@ export default function AdminNoticesPage() {
           <button
             type="button"
             onClick={() => setActiveTab("pinned")}
-            className={`relative min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer z-10 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+            className={`relative min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer z-10 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
               activeTab === "pinned"
                 ? "text-warning"
                 : "text-warning/80 hover:text-warning"
@@ -415,7 +439,7 @@ export default function AdminNoticesPage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search announcements..."
-              className="w-full min-h-[40px] pl-9 pr-3.5 py-2 rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-xs focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
+              className="w-full min-h-[44px] pl-9 pr-3.5 py-2 rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-xs focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
             />
           </div>
 

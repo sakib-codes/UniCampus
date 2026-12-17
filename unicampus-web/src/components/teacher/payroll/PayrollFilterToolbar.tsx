@@ -9,6 +9,7 @@ interface PayrollFilterToolbarProps {
   onSearchChange: (query: string) => void;
   selectedYear: string;
   onYearChange: (year: string) => void;
+  availableYears?: readonly string[];
   selectedStatus: string;
   onStatusChange: (status: string) => void;
   fromDate: string;
@@ -24,6 +25,7 @@ export function PayrollFilterToolbar({
   onSearchChange,
   selectedYear,
   onYearChange,
+  availableYears,
   selectedStatus,
   onStatusChange,
   fromDate,
@@ -108,8 +110,16 @@ export function PayrollFilterToolbar({
             onChange={onYearChange}
             options={[
               { value: "all", label: "All Years" },
-              { value: "2026", label: "2026 (Active Fiscal Year)" },
-              { value: "2025", label: "2025 (Historical)" },
+              ...(availableYears && availableYears.length > 0
+                ? availableYears
+                : [String(new Date().getFullYear())]
+              ).map((yr, idx) => ({
+                value: yr,
+                label:
+                  idx === 0
+                    ? `${yr} (Latest Fiscal Year)`
+                    : `${yr} (Historical)`,
+              })),
             ]}
             size="md"
             variant="surface2"

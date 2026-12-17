@@ -5,12 +5,7 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/Button";
 import { Tabs, TabPanel } from "@/components/ui/Tabs";
-import {
-  ACTIVE_TERM,
-  CAMPUS_METRICS,
-  CANONICAL_COURSES,
-  CANONICAL_FACULTY,
-} from "@/lib/canonicalCampus";
+import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 
 export interface ProductHeroProps {
   onOpenDemoModal: () => void;
@@ -97,12 +92,12 @@ export default function ProductHero({ onOpenDemoModal }: ProductHeroProps) {
                 <div className="space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 rounded-2xl bg-surface border border-line">
                     <div>
-                      <span className="text-xs font-medium text-brand">Up next · Starts in 18 min</span>
+                      <span className="text-xs font-medium text-brand">Up next · Live session</span>
                       <h3 className="text-lg font-semibold text-fg mt-0.5">
-                        {CANONICAL_COURSES["CSE-3101"].title}
+                        Scheduled Lecture Session
                       </h3>
                       <p className="text-xs text-fg-muted mt-1">
-                        10:15 AM – 11:45 AM · Room 402 · {CANONICAL_FACULTY.name}
+                        Synced with Department Timetable &amp; Room Allocation
                       </p>
                     </div>
                     <Button variant="primary" size="sm" onClick={onOpenDemoModal}>
@@ -120,18 +115,18 @@ export default function ProductHero({ onOpenDemoModal }: ProductHeroProps) {
                         <div className="py-2.5 flex justify-between items-center gap-2">
                           <div>
                             <p className="font-medium text-fg">
-                              Algorithms · {CANONICAL_COURSES["CSE-3101"].code}
+                              Core Theory Lecture
                             </p>
-                            <p className="text-fg-muted">Room 402 · 10:15 AM</p>
+                            <p className="text-fg-muted">Scheduled Classroom · Morning Slot</p>
                           </div>
                           <span className="text-brand font-medium shrink-0">Up next</span>
                         </div>
                         <div className="py-2.5 flex justify-between items-center gap-2">
                           <div>
                             <p className="font-medium text-fg">
-                              {CANONICAL_COURSES["CSE-3103"].title} · {CANONICAL_COURSES["CSE-3103"].code}
+                              Laboratory Sessional
                             </p>
-                            <p className="text-fg-muted">Room 301 · 01:00 PM</p>
+                            <p className="text-fg-muted">Department Lab · Afternoon Slot</p>
                           </div>
                           <span className="text-fg-muted shrink-0">Upcoming</span>
                         </div>
@@ -152,7 +147,7 @@ export default function ProductHero({ onOpenDemoModal }: ProductHeroProps) {
                         </div>
                         <div className="py-2.5">
                           <span className="text-fg-muted">Academics</span>
-                          <p className="font-medium text-fg mt-0.5">Course pre-registration window opens next Monday</p>
+                          <p className="font-medium text-fg mt-0.5">Course pre-registration window opens soon</p>
                         </div>
                       </div>
                     </div>
@@ -164,12 +159,12 @@ export default function ProductHero({ onOpenDemoModal }: ProductHeroProps) {
                 <div className="space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 rounded-2xl bg-surface border border-line">
                     <div>
-                      <span className="text-xs font-medium text-success">Class starts in 25 min</span>
+                      <span className="text-xs font-medium text-success">Live attendance ready</span>
                       <h3 className="text-lg font-semibold text-fg mt-0.5">
-                        {CANONICAL_COURSES["CSE-3101"].code} · {CANONICAL_COURSES["CSE-3101"].title}
+                        Dynamic QR &amp; PIN Attendance Hub
                       </h3>
                       <p className="text-xs text-fg-muted mt-1">
-                        Room 402 · Section A · 45 enrolled students · Office: {CANONICAL_FACULTY.office}
+                        Real-time roster sync across enrolled sections
                       </p>
                     </div>
                     <Button variant="primary" size="sm" onClick={onOpenDemoModal}>
@@ -179,21 +174,21 @@ export default function ProductHero({ onOpenDemoModal }: ProductHeroProps) {
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div className="p-4 rounded-2xl bg-surface border border-line">
-                      <p className="text-xs text-fg-muted">Assigned students</p>
-                      <p className="text-2xl font-semibold text-fg mt-1 tabular-nums">129</p>
+                      <p className="text-xs text-fg-muted">Assigned courses</p>
+                      <p className="text-2xl font-semibold text-fg mt-1 tabular-nums">Live</p>
                       <p className="text-xs text-success mt-0.5">
-                        {CANONICAL_FACULTY.courses.join(", ")}
+                        Synced from curriculum registry
                       </p>
                     </div>
                     <div className="p-4 rounded-2xl bg-surface border border-line">
-                      <p className="text-xs text-fg-muted">Average attendance</p>
-                      <p className="text-2xl font-semibold text-fg mt-1 tabular-nums">89.0%</p>
-                      <p className="text-xs text-success mt-0.5">+3.2% vs dept avg</p>
+                      <p className="text-xs text-fg-muted">Attendance tracking</p>
+                      <p className="text-2xl font-semibold text-fg mt-1 tabular-nums">QR + PIN</p>
+                      <p className="text-xs text-success mt-0.5">Rotating proxy-safe tokens</p>
                     </div>
                     <div className="p-4 rounded-2xl bg-surface border border-line">
-                      <p className="text-xs text-fg-muted">Pending grading</p>
-                      <p className="text-2xl font-semibold text-fg mt-1">2 tasks</p>
-                      <p className="text-xs text-warning mt-0.5">Quiz 2 &amp; Lab 4</p>
+                      <p className="text-xs text-fg-muted">Gradebook engine</p>
+                      <p className="text-2xl font-semibold text-fg mt-1">GPA 5.0 / 4.0</p>
+                      <p className="text-xs text-warning mt-0.5">Auto-tabulated marks</p>
                     </div>
                   </div>
                 </div>
@@ -203,35 +198,29 @@ export default function ProductHero({ onOpenDemoModal }: ProductHeroProps) {
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div className="p-4 rounded-2xl bg-surface border border-line">
-                      <p className="text-xs text-fg-muted">Total students</p>
-                      <p className="text-xl font-semibold text-fg mt-1 tabular-nums">
-                        {CAMPUS_METRICS.students.toLocaleString("en-US")}
-                      </p>
-                      <p className="text-xs text-success mt-0.5">+6.4% enrollment</p>
+                      <p className="text-xs text-fg-muted">Admissions</p>
+                      <p className="text-xl font-semibold text-fg mt-1">Dossier Review</p>
+                      <p className="text-xs text-success mt-0.5">OTP &amp; payment proof</p>
                     </div>
                     <div className="p-4 rounded-2xl bg-surface border border-line">
-                      <p className="text-xs text-fg-muted">Active faculty</p>
-                      <p className="text-xl font-semibold text-fg mt-1 tabular-nums">
-                        {CAMPUS_METRICS.faculty.toLocaleString("en-US")}
-                      </p>
+                      <p className="text-xs text-fg-muted">Timetable</p>
+                      <p className="text-xl font-semibold text-fg mt-1">Conflict Check</p>
                       <p className="text-xs text-fg-muted mt-0.5">
-                        {CAMPUS_METRICS.departmentsCount} departments
+                        Room &amp; faculty matrix
                       </p>
                     </div>
                     <div className="p-4 rounded-2xl bg-surface border border-line">
-                      <p className="text-xs text-fg-muted">Portal users</p>
-                      <p className="text-xl font-semibold text-fg mt-1 tabular-nums">
-                        {CAMPUS_METRICS.totalUsers.toLocaleString("en-US")}
-                      </p>
+                      <p className="text-xs text-fg-muted">Results &amp; Certs</p>
+                      <p className="text-xl font-semibold text-fg mt-1">Bilingual</p>
                       <p className="text-xs text-success mt-0.5">
-                        {CAMPUS_METRICS.admins} admins • {ACTIVE_TERM}
+                        EN / বাংলা • {ACTIVE_TERM}
                       </p>
                     </div>
                     <div className="p-4 rounded-2xl bg-surface border border-line">
-                      <p className="text-xs text-fg-muted">Tuition collected</p>
-                      <p className="text-xl font-semibold text-fg mt-1 tabular-nums">৳143,500</p>
+                      <p className="text-xs text-fg-muted">Finance &amp; Payroll</p>
+                      <p className="text-xl font-semibold text-fg mt-1">Live Ledger</p>
                       <p className="text-xs text-success mt-0.5">
-                        {ACTIVE_TERM} ledger
+                        bKash &amp; SSLCommerz
                       </p>
                     </div>
                   </div>
@@ -239,10 +228,10 @@ export default function ProductHero({ onOpenDemoModal }: ProductHeroProps) {
                   <div className="p-4 sm:p-5 rounded-2xl bg-surface border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <h4 className="text-sm font-semibold text-fg">User approvals &amp; governance</h4>
-                      <p className="text-xs text-fg-muted mt-0.5">5 student &amp; faculty accounts awaiting credential verification</p>
+                      <p className="text-xs text-fg-muted mt-0.5">Role-scoped account verification, holds, and audit trails</p>
                     </div>
                     <Button variant="secondary" size="sm" onClick={onOpenDemoModal}>
-                      Review queue
+                      Sign in to console
                     </Button>
                   </div>
                 </div>

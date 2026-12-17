@@ -67,7 +67,7 @@ import {
   INITIAL_STUDENT_FORM,
   INITIAL_TEACHER_FORM,
   getDesignationsForTier,
-  getProgramsForDepartment,
+  resolveHydratedDeptSelection,
   type StudentRegistrationForm,
   type TeacherRegistrationForm,
 } from "@/components/register/registerConstants";
@@ -323,32 +323,35 @@ export default function RegisterPage() {
     currentDepts: Department[]
   ) => {
     const matchingDepts = filterDepartmentsForProgram(currentDepts, program);
-    const defaultDept = matchingDepts[0];
     const defaultTerm = (program.term_labels[0] ||
       "1st Semester") as AcademicTermName;
     const isSchool = isSchoolOrCollegeTier(program.tier_category);
-    const defaultDegree = isSchool
-      ? program.name
-      : getProgramsForDepartment(
-          defaultDept?.code,
-          defaultDept?.name,
-          program.tier_category
-        )[0] || program.name;
 
-    setStudentForm((prev) => ({
-      ...prev,
-      programId: program.id,
-      deptId: defaultDept?.id || prev.deptId,
-      programName: defaultDegree,
-      semesterName: program.term_labels.includes(prev.semesterName)
-        ? prev.semesterName
-        : defaultTerm,
-      academicGroup:
-        program.tier_category === "higher_secondary" ||
-        program.tier_category === "secondary"
-          ? prev.academicGroup || "Science"
-          : "",
-    }));
+    setStudentForm((prev) => {
+      const hydrated = resolveHydratedDeptSelection({
+        matchingDepartments: matchingDepts,
+        currentDeptId: prev.deptId,
+        currentProgramName: prev.programName,
+        programName: program.name,
+        programTier: program.tier_category,
+        isSchoolOrCollege: isSchool,
+      });
+
+      return {
+        ...prev,
+        programId: program.id,
+        deptId: hydrated.deptId,
+        programName: hydrated.programName,
+        semesterName: program.term_labels.includes(prev.semesterName)
+          ? prev.semesterName
+          : defaultTerm,
+        academicGroup:
+          program.tier_category === "higher_secondary" ||
+          program.tier_category === "secondary"
+            ? prev.academicGroup || "Science"
+            : "",
+      };
+    });
   };
 
   const applyProgramToTeacherForm = (
@@ -356,39 +359,70 @@ export default function RegisterPage() {
     currentDepts: Department[]
   ) => {
     const matchingDepts = filterDepartmentsForProgram(currentDepts, program);
-    const defaultDept = matchingDepts[0];
     const validDesignations = getDesignationsForTier(program.tier_category, true);
 
-    setTeacherForm((prev) => ({
-      ...prev,
-      programId: program.id,
-      deptId: defaultDept?.id || prev.deptId,
-      designation: validDesignations.includes(prev.designation)
-        ? prev.designation
-        : validDesignations[0],
-    }));
+    setTeacherForm((prev) => {
+      const hydrated = resolveHydratedDeptSelection({
+        matchingDepartments: matchingDepts,
+        currentDeptId: prev.deptId,
+      });
+
+      return {
+        ...prev,
+        programId: program.id,
+        deptId: hydrated.deptId,
+        designation: validDesignations.includes(prev.designation)
+          ? prev.designation
+          : validDesignations[0],
+      };
+    });
   };
 
-  // Auto-select enabled program when programs/departments hydrate
+  // Auto-select enabled program & department when programs/departments hydrate (resolving two-phase race)
   useEffect(() => {
     if (enabledPrograms.length === 0) return;
-    const studentValid = enabledPrograms.some(
+
+    const studentProgram =
+      enabledPrograms.find((p) => p.id === studentForm.programId) ||
+      enabledPrograms[0];
+    const studentProgramValid = enabledPrograms.some(
       (p) => p.id === studentForm.programId
     );
-    if (!studentValid) {
+    const studentDepts = filterDepartmentsForProgram(departments, studentProgram);
+    const studentDeptNeedsHydration =
+      studentDepts.length > 0 &&
+      !studentDepts.some((d) => d.id === studentForm.deptId);
+
+    if (!studentProgramValid || studentDeptNeedsHydration) {
       queueMicrotask(() => {
-        applyProgramToStudentForm(enabledPrograms[0], departments);
+        applyProgramToStudentForm(studentProgram, departments);
       });
     }
-    const teacherValid = enabledPrograms.some(
+
+    const teacherProgram =
+      enabledPrograms.find((p) => p.id === teacherForm.programId) ||
+      enabledPrograms[0];
+    const teacherProgramValid = enabledPrograms.some(
       (p) => p.id === teacherForm.programId
     );
-    if (!teacherValid) {
+    const teacherDepts = filterDepartmentsForProgram(departments, teacherProgram);
+    const teacherDeptNeedsHydration =
+      teacherDepts.length > 0 &&
+      !teacherDepts.some((d) => d.id === teacherForm.deptId);
+
+    if (!teacherProgramValid || teacherDeptNeedsHydration) {
       queueMicrotask(() => {
-        applyProgramToTeacherForm(enabledPrograms[0], departments);
+        applyProgramToTeacherForm(teacherProgram, departments);
       });
     }
-  }, [enabledPrograms, departments, studentForm.programId, teacherForm.programId]);
+  }, [
+    enabledPrograms,
+    departments,
+    studentForm.programId,
+    studentForm.deptId,
+    teacherForm.programId,
+    teacherForm.deptId,
+  ]);
 
   // Auto-detect Google OAuth handoff (/register?oauth=google)
   useEffect(() => {
@@ -510,7 +544,7 @@ export default function RegisterPage() {
         presentAddress: profile.present_address || "",
         permanentAddress: profile.permanent_address || "",
         programId: profile.program_id || enabledPrograms[0]?.id || "",
-        deptId: profile.department_id || "dept-cse",
+        deptId: profile.department_id || "",
         designation: q?.designation || "Lecturer",
         employmentType: q?.employment_type || "Full-Time",
         experienceYears: q?.experience_years || "2",
@@ -553,8 +587,8 @@ export default function RegisterPage() {
         presentAddress: profile.present_address || "",
         permanentAddress: profile.permanent_address || "",
         programId: profile.program_id || enabledPrograms[0]?.id || "",
-        deptId: profile.department_id || "dept-cse",
-        programName: profile.program_name || INITIAL_STUDENT_FORM.programName,
+        deptId: profile.department_id || "",
+        programName: profile.program_name || "",
         academicGroup: profile.academic_group || "Science",
         semesterName: (profile.semester_name as AcademicTermName) || "1st Semester",
         jscBoard: jsc?.board || "Dhaka",
@@ -993,7 +1027,7 @@ export default function RegisterPage() {
           phone: studentForm.phone.trim(),
           role: "student" as UserRoleType,
           program_id: program?.id || null,
-          department_id: selectedDept?.id || studentForm.deptId || "dept-general",
+          department_id: selectedDept?.id || studentForm.deptId || "",
           department_name:
             selectedDept?.name || program?.name || "General Academic Unit",
           program_name: isSchool
@@ -1097,7 +1131,7 @@ export default function RegisterPage() {
           phone: teacherForm.phone.trim(),
           role: "teacher" as UserRoleType,
           program_id: program?.id || selectedDept?.program_id || null,
-          department_id: selectedDept?.id || teacherForm.deptId || "dept-general",
+          department_id: selectedDept?.id || teacherForm.deptId || "",
           department_name:
             selectedDept?.name || program?.name || "General Academic Unit",
           student_id: null,
@@ -1143,7 +1177,8 @@ export default function RegisterPage() {
 
         const deptCode =
           selectedDept?.code ||
-          teacherForm.deptId.replace(/^dept-/, "").toUpperCase();
+          teacherForm.deptId.replace(/^dept-/, "").toUpperCase() ||
+          "GEN";
         let profile: Profile;
 
         if (supabaseSyncBridge.isLive()) {
@@ -1576,7 +1611,7 @@ export default function RegisterPage() {
                                 (Optional)
                               </span>
                             </div>
-                            <p className="text-[11px] text-fg-muted">
+                            <p className="text-xs text-fg-muted">
                               Front-facing JPG/PNG printed on your digital ID card.
                             </p>
                             <label className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-lg bg-surface border border-line hover:border-brand text-xs font-semibold text-fg cursor-pointer transition-colors">
@@ -1617,7 +1652,7 @@ export default function RegisterPage() {
                                 </label>
                                 {password.length > 0 && (
                                   <span
-                                    className={`text-[11px] font-semibold ${
+                                    className={`text-xs font-semibold ${
                                       password.length >= 10 &&
                                       /[0-9]/.test(password)
                                         ? "text-success"
@@ -1686,7 +1721,7 @@ export default function RegisterPage() {
                               />
                               {confirmPassword.length > 0 &&
                                 password !== confirmPassword && (
-                                  <p className="text-[11px] text-danger mt-1">
+                                  <p className="text-xs text-danger mt-1">
                                     Passwords do not match yet.
                                   </p>
                                 )}

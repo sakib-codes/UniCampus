@@ -3,7 +3,14 @@
 import React, { useState } from "react";
 import { Award, BookOpen, Calendar, ChevronDown, Users } from "lucide-react";
 import type { GradingScale } from "@/types/admin";
-import { COURSE_OPTIONS, SEMESTER_OPTIONS } from "./gradesData";
+import {
+  BD_SPLIT_PRESETS,
+  COURSE_OPTIONS,
+  SEMESTER_OPTIONS,
+  type BdAssessmentLimits,
+  type BdSplitPresetKey,
+  type StudentMarkEntry,
+} from "./gradesData";
 
 export interface GradesOverviewRowProps {
   selectedCourse: string;
@@ -14,12 +21,16 @@ export interface GradesOverviewRowProps {
   onSelectSection?: (section: string) => void;
   sectionOptions?: readonly string[];
   enrolledCount: number;
+  rows?: StudentMarkEntry[];
   courseOptions?: readonly string[];
   semesterOptions?: readonly string[];
   examTermOptions?: { value: string; label: string }[];
   selectedExamTermId?: string;
   onSelectExamTerm?: (id: string) => void;
   gradingScale?: GradingScale;
+  bdLimits?: BdAssessmentLimits;
+  bdPresetKey?: BdSplitPresetKey;
+  onSelectBdPreset?: (key: BdSplitPresetKey) => void;
 }
 
 export function GradesOverviewRow({
@@ -31,12 +42,16 @@ export function GradesOverviewRow({
   onSelectSection,
   sectionOptions = ["Section A"],
   enrolledCount,
+  rows = [],
   courseOptions = COURSE_OPTIONS,
   semesterOptions = SEMESTER_OPTIONS,
   examTermOptions = [],
   selectedExamTermId = "",
   onSelectExamTerm,
   gradingScale = "cgpa_4",
+  bdLimits = BD_SPLIT_PRESETS.standard_lab,
+  bdPresetKey,
+  onSelectBdPreset,
 }: GradesOverviewRowProps) {
   const [courseDropdownOpen, setCourseDropdownOpen] = useState(false);
   const [semesterDropdownOpen, setSemesterDropdownOpen] = useState(false);
@@ -46,6 +61,33 @@ export function GradesOverviewRow({
     examTermOptions.find((t) => t.value === selectedExamTermId)?.label ||
     examTermOptions[0]?.label ||
     "Exam Term";
+
+  const totalRows = rows.length;
+  const maxScale = gradingScale === "gpa_5" ? 5.0 : 4.0;
+  const avgGpa =
+    totalRows > 0
+      ? rows.reduce((sum, r) => sum + (Number.isFinite(r.gpa) ? r.gpa : 0), 0) /
+        totalRows
+      : 0;
+  const passingCount = rows.filter((r) => r.gpa > 0).length;
+  const passingRate = totalRows > 0 ? (passingCount / totalRows) * 100 : 0;
+  const meanRatio = Math.min(1, Math.max(0, avgGpa / maxScale));
+  const meanSvgX = Math.round(30 + meanRatio * 260);
+  const meanLeftPct = Math.round(14 + meanRatio * 72);
+
+  const countAPlus = rows.filter((r) => r.letterGrade === "A+").length;
+  const countA = rows.filter((r) => r.letterGrade === "A").length;
+  const countAMinus = rows.filter((r) => r.letterGrade === "A-").length;
+  const countBPlus = rows.filter((r) => r.letterGrade === "B+").length;
+  const countB = rows.filter((r) => r.letterGrade === "B").length;
+  const countCD = rows.filter(
+    (r) => r.letterGrade === "C" || r.letterGrade === "D"
+  ).length;
+  const countF = rows.filter((r) => r.letterGrade === "F").length;
+  const countOther = rows.filter(
+    (r) => !["A+", "A", "A-", "B+", "B"].includes(r.letterGrade)
+  ).length;
+  const activePresetKey = bdPresetKey ?? bdLimits.key;
 
   return (
     <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
@@ -80,31 +122,39 @@ export function GradesOverviewRow({
                   setExamTermDropdownOpen(false);
                 }}
                 aria-expanded={courseDropdownOpen}
-                className="flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="flex items-center gap-2 h-10 px-3.5 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-xs font-semibold cursor-pointer transition-colors outline-none focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
               >
-                <BookOpen className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
-                <span>{selectedCourse}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-fg-muted ml-1" aria-hidden="true" />
+                <BookOpen className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
+                <span className={selectedCourse ? "text-fg truncate max-w-[220px]" : "text-fg-muted"}>
+                  {selectedCourse || "No courses assigned"}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-fg-muted ml-0.5 shrink-0" aria-hidden="true" />
               </button>
               {courseDropdownOpen && (
-                <div className="absolute left-0 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface-2 border border-line shadow-lg z-30 p-1.5">
-                  {courseOptions.map((course) => (
-                    <button
-                      key={course}
-                      type="button"
-                      onClick={() => {
-                        onSelectCourse(course);
-                        setCourseDropdownOpen(false);
-                      }}
-                      className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                        selectedCourse === course
-                          ? "bg-brand-soft text-brand font-semibold"
-                          : "text-fg-muted hover:bg-surface hover:text-fg"
-                      }`}
-                    >
-                      {course}
-                    </button>
-                  ))}
+                <div className="absolute left-0 mt-1.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface border border-line shadow-lg z-30 p-1.5">
+                  {courseOptions.length === 0 ? (
+                    <div className="px-3 py-2.5 text-xs text-fg-muted text-center">
+                      No courses assigned yet
+                    </div>
+                  ) : (
+                    courseOptions.map((course) => (
+                      <button
+                        key={course}
+                        type="button"
+                        onClick={() => {
+                          onSelectCourse(course);
+                          setCourseDropdownOpen(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer outline-none focus:outline-none focus:ring-2 focus:ring-brand/20 ${
+                          selectedCourse === course
+                            ? "bg-brand-soft text-brand font-semibold"
+                            : "text-fg-muted hover:bg-surface-2 hover:text-fg"
+                        }`}
+                      >
+                        {course}
+                      </button>
+                    ))
+                  )}
                 </div>
               )}
             </div>
@@ -120,31 +170,39 @@ export function GradesOverviewRow({
                   setExamTermDropdownOpen(false);
                 }}
                 aria-expanded={semesterDropdownOpen}
-                className="flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-fg text-xs font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                className="flex items-center gap-2 h-10 px-3.5 rounded-xl bg-surface-2 border border-line hover:border-brand/60 text-xs font-semibold cursor-pointer transition-colors outline-none focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
               >
-                <Calendar className="w-3.5 h-3.5 text-brand" aria-hidden="true" />
-                <span>{selectedSemester}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-fg-muted ml-1" aria-hidden="true" />
+                <Calendar className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
+                <span className={selectedSemester ? "text-fg" : "text-fg-muted"}>
+                  {selectedSemester || "No semester"}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-fg-muted ml-0.5 shrink-0" aria-hidden="true" />
               </button>
               {semesterDropdownOpen && (
-                <div className="absolute left-0 mt-1.5 w-56 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface-2 border border-line shadow-lg z-30 p-1.5">
-                  {semesterOptions.map((sem) => (
-                    <button
-                      key={sem}
-                      type="button"
-                      onClick={() => {
-                        onSelectSemester(sem);
-                        setSemesterDropdownOpen(false);
-                      }}
-                      className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                        selectedSemester === sem
-                          ? "bg-brand-soft text-brand font-semibold"
-                          : "text-fg-muted hover:bg-surface hover:text-fg"
-                      }`}
-                    >
-                      {sem}
-                    </button>
-                  ))}
+                <div className="absolute left-0 mt-1.5 w-56 max-w-[calc(100vw-2rem)] rounded-2xl bg-surface border border-line shadow-lg z-30 p-1.5">
+                  {semesterOptions.length === 0 ? (
+                    <div className="px-3 py-2.5 text-xs text-fg-muted text-center">
+                      No semesters available
+                    </div>
+                  ) : (
+                    semesterOptions.map((sem) => (
+                      <button
+                        key={sem}
+                        type="button"
+                        onClick={() => {
+                          onSelectSemester(sem);
+                          setSemesterDropdownOpen(false);
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer outline-none focus:outline-none focus:ring-2 focus:ring-brand/20 ${
+                          selectedSemester === sem
+                            ? "bg-brand-soft text-brand font-semibold"
+                            : "text-fg-muted hover:bg-surface-2 hover:text-fg"
+                        }`}
+                      >
+                        {sem}
+                      </button>
+                    ))
+                  )}
                 </div>
               )}
             </div>
@@ -237,15 +295,31 @@ export function GradesOverviewRow({
 
         {/* Assessment Weight Breakdown Pills */}
         <div className="pt-4 border-t border-line">
-          <div className="flex items-center justify-between mb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
             <span className="font-sans text-xs font-semibold text-fg-muted">
               Grading Policy &amp; Weights
             </span>
-            <span className="font-sans text-xs font-semibold text-brand tabular-nums">
-              {gradingScale === "gpa_5"
-                ? "BD Board 5.00 · 33% Separate Pass"
-                : "100% Normalized Basis"}
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              {gradingScale === "gpa_5" && onSelectBdPreset && (
+                <select
+                  aria-label="BD assessment weight preset"
+                  value={activePresetKey}
+                  onChange={(e) => onSelectBdPreset(e.target.value as BdSplitPresetKey)}
+                  className="h-8 px-2.5 rounded-lg bg-surface-2 border border-line text-xs font-medium text-fg outline-none focus:border-brand"
+                >
+                  {Object.values(BD_SPLIT_PRESETS).map((preset) => (
+                    <option key={preset.key} value={preset.key}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <span className="font-sans text-xs font-semibold text-brand tabular-nums">
+                {gradingScale === "gpa_5"
+                  ? "BD Board 5.00 · 33% Separate Pass"
+                  : "100% Normalized Basis"}
+              </span>
+            </div>
           </div>
           {gradingScale === "gpa_5" ? (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -255,10 +329,10 @@ export function GradesOverviewRow({
                 </span>
                 <div className="flex items-baseline justify-between mt-1">
                   <span className="font-semibold text-base text-fg tabular-nums">
-                    10%
+                    {bdLimits.classTest}%
                   </span>
                   <span className="font-sans text-xs text-fg-muted tabular-nums">
-                    Max 10
+                    {bdLimits.classTest > 0 ? `Max ${bdLimits.classTest}` : "N/A (0)"}
                   </span>
                 </div>
               </div>
@@ -268,10 +342,12 @@ export function GradesOverviewRow({
                 </span>
                 <div className="flex items-baseline justify-between mt-1">
                   <span className="font-semibold text-base text-fg tabular-nums">
-                    30%
+                    {bdLimits.mcq}%
                   </span>
                   <span className="font-sans text-xs text-fg-muted tabular-nums">
-                    Pass ≥ 9 / 30
+                    {bdLimits.mcq > 0
+                      ? `Pass ≥ ${Math.ceil(bdLimits.mcq * 0.33)} / ${bdLimits.mcq}`
+                      : "N/A (0)"}
                   </span>
                 </div>
               </div>
@@ -281,10 +357,12 @@ export function GradesOverviewRow({
                 </span>
                 <div className="flex items-baseline justify-between mt-1">
                   <span className="font-semibold text-base text-brand tabular-nums">
-                    50%
+                    {bdLimits.cq}%
                   </span>
                   <span className="font-sans text-xs text-brand/80 tabular-nums">
-                    Pass ≥ 16 / 50
+                    {bdLimits.cq > 0
+                      ? `Pass ≥ ${Math.ceil(bdLimits.cq * 0.33)} / ${bdLimits.cq}`
+                      : "N/A (0)"}
                   </span>
                 </div>
               </div>
@@ -294,10 +372,12 @@ export function GradesOverviewRow({
                 </span>
                 <div className="flex items-baseline justify-between mt-1">
                   <span className="font-semibold text-base text-fg tabular-nums">
-                    10%
+                    {bdLimits.practical}%
                   </span>
                   <span className="font-sans text-xs text-fg-muted tabular-nums">
-                    Pass ≥ 3 / 10
+                    {bdLimits.practical > 0
+                      ? `Pass ≥ ${Math.ceil(bdLimits.practical * 0.33)} / ${bdLimits.practical}`
+                      : "N/A (0)"}
                   </span>
                 </div>
               </div>
@@ -397,11 +477,13 @@ export function GradesOverviewRow({
           <div className="flex items-center gap-3 mb-3">
             <div>
               <span className="text-xs text-fg-muted">Class Avg GPA: </span>
-              <span className="font-sans font-semibold text-sm text-fg tabular-nums">3.64</span>
+              <span className="font-sans font-semibold text-sm text-fg tabular-nums">
+                {totalRows > 0 ? avgGpa.toFixed(2) : "0.00"}
+              </span>
             </div>
             <span className="text-line" aria-hidden="true">•</span>
             <div className="text-xs text-success font-semibold tabular-nums">
-              Passing Rate 97.6%
+              Passing Rate {totalRows > 0 ? `${passingRate.toFixed(1)}%` : "0.0%"}
             </div>
           </div>
 
@@ -428,44 +510,76 @@ export function GradesOverviewRow({
                 stroke="var(--brand)"
                 strokeWidth="2.5"
               />
-              {/* Benchmark Mean Indicator (3.64) */}
-              <line stroke="var(--brand)" strokeDasharray="3 3" strokeWidth="1.5" x1="172" x2="172" y1="12" y2="80" />
-              <circle cx="172" cy="12" fill="var(--brand)" r="3.5" />
+              {/* Dynamic Mean Indicator */}
+              <line stroke="var(--brand)" strokeDasharray="3 3" strokeWidth="1.5" x1={meanSvgX} x2={meanSvgX} y1="12" y2="80" />
+              <circle cx={meanSvgX} cy="12" fill="var(--brand)" r="3.5" />
             </svg>
             {/* Mean Indicator Pill */}
-            <div className="absolute top-2 left-[54%] -translate-x-1/2 px-1.5 py-0.5 rounded bg-brand text-on-brand font-sans text-xs font-semibold tabular-nums">
-              μ = 3.64
+            <div
+              className="absolute top-2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-brand text-on-brand font-sans text-xs font-semibold tabular-nums"
+              style={{ left: `${meanLeftPct}%` }}
+            >
+              μ = {totalRows > 0 ? avgGpa.toFixed(2) : "0.00"}
             </div>
           </div>
         </div>
 
         {/* Frequency Grade Badges Breakdown */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-line">
-          <div className="p-2 rounded-xl bg-surface-2 border border-success/25 flex items-center justify-between">
-            <span className="font-sans text-xs font-semibold text-success">A+ (90-100%)</span>
-            <span className="font-sans text-xs font-semibold text-fg tabular-nums">12 st</span>
+        {gradingScale === "gpa_5" ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-line">
+            <div className="p-2 rounded-xl bg-surface-2 border border-success/25 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-success">A+ (80-100%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countAPlus} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-brand/30 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-brand">A (70-79%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countA} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-brand/20 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-brand">A- (60-69%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countAMinus} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-warning/25 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-warning">B (50-59%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countB} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-line flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-fg-muted">C/D (33-49%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countCD} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-danger/25 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-danger">F (&lt;33%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countF} st</span>
+            </div>
           </div>
-          <div className="p-2 rounded-xl bg-surface-2 border border-brand/30 flex items-center justify-between">
-            <span className="font-sans text-xs font-semibold text-brand">A (80-89%)</span>
-            <span className="font-sans text-xs font-semibold text-fg tabular-nums">14 st</span>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4 pt-3 border-t border-line">
+            <div className="p-2 rounded-xl bg-surface-2 border border-success/25 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-success">A+ (80-100%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countAPlus} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-brand/30 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-brand">A (75-79%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countA} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-brand/20 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-brand">A- (70-74%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countAMinus} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-warning/25 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-warning">B+ (65-69%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countBPlus} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-warning/25 flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-warning">B (60-64%)</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countB} st</span>
+            </div>
+            <div className="p-2 rounded-xl bg-surface-2 border border-line flex items-center justify-between">
+              <span className="font-sans text-xs font-semibold text-fg-muted">C / Below</span>
+              <span className="font-sans text-xs font-semibold text-fg tabular-nums">{countOther} st</span>
+            </div>
           </div>
-          <div className="p-2 rounded-xl bg-surface-2 border border-brand/20 flex items-center justify-between">
-            <span className="font-sans text-xs font-semibold text-brand">A- (75-79%)</span>
-            <span className="font-sans text-xs font-semibold text-fg tabular-nums">5 st</span>
-          </div>
-          <div className="p-2 rounded-xl bg-surface-2 border border-warning/25 flex items-center justify-between">
-            <span className="font-sans text-xs font-semibold text-warning">B+ (70-74%)</span>
-            <span className="font-sans text-xs font-semibold text-fg tabular-nums">5 st</span>
-          </div>
-          <div className="p-2 rounded-xl bg-surface-2 border border-warning/25 flex items-center justify-between">
-            <span className="font-sans text-xs font-semibold text-warning">B (65-69%)</span>
-            <span className="font-sans text-xs font-semibold text-fg tabular-nums">4 st</span>
-          </div>
-          <div className="p-2 rounded-xl bg-surface-2 border border-line flex items-center justify-between">
-            <span className="font-sans text-xs font-semibold text-fg-muted">C (60-64%)</span>
-            <span className="font-sans text-xs font-semibold text-fg tabular-nums">3 st</span>
-          </div>
-        </div>
+        )}
       </div>
     </section>
   );

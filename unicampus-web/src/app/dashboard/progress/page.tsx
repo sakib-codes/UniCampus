@@ -4,13 +4,22 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowRight, Download, Lock, Sliders } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { useLanguage } from "@/context/LanguageContext";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { formatYearSemester, getSemesterIndex } from "@/lib/canonicalCampus";
 import { getGradeScaleLegend } from "@/lib/gradingEngine";
+import { evaluateTabulationStudent } from "@/lib/tabulationUtils";
 import {
   isSchoolOrCollegeTier,
   resolveProgramTerminology,
 } from "@/lib/programTerminology";
+import { normalizeCourseCode } from "@/components/advising/advisingData";
+import {
+  evaluateGpa5Simulation,
+  evaluateStudentGradesByScale,
+  filterStudentPublishedGrades,
+  resolveSafeCredits,
+} from "@/components/progress/progressHelpers";
 import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import {
   bdEducationService,
@@ -22,9 +31,6 @@ import {
 } from "@/lib/supabase/syncBridge";
 import { Badge, Button, Collapse, Toast } from "@/components/ui";
 import {
-  courseDatabase,
-  initialSimCourses,
-  semesterMilestones,
   ProgressKpiBento,
   SemesterProgressionChart,
   CourseBreakdownTable,
@@ -36,6 +42,33 @@ import {
   type SimCourse,
 } from "@/components/progress";
 import type { ProgressSemesterTab } from "@/components/progress/CourseBreakdownTable";
+
+type ProgressCourseRecord = CourseRecord;
+
+function getCourseMilestoneKey(
+  c: Pick<CourseRecord, "semester" | "examTermId" | "examTermName">
+): string {
+  const rawTermId = c.examTermId?.trim().toLowerCase() || "";
+  const rawTermName = c.examTermName?.trim().toLowerCase() || "";
+  const termPart =
+    rawTermId || (rawTermName ? `name:${rawTermName}` : "default");
+  return `${c.semester.trim().toLowerCase()}::${termPart}`;
+}
+
+function formatOrdinalSemester(n: number): string {
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th Semester`;
+  switch (n % 10) {
+    case 1:
+      return `${n}st Semester`;
+    case 2:
+      return `${n}nd Semester`;
+    case 3:
+      return `${n}rd Semester`;
+    default:
+      return `${n}th Semester`;
+  }
+}
 
 const VALID_GRADES = new Set<string>([
   "A+",
@@ -52,6 +85,7 @@ const VALID_GRADES = new Set<string>([
 
 export default function AcademicProgressPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { t } = useLanguage();
   const [liveGrades, setLiveGrades] = useState<SyncStudentGradeRow[]>([]);
   const [metaTick, setMetaTick] = useState(0);
   const [holdToast, setHoldToast] = useState<string | null>(null);
@@ -89,26 +123,31 @@ export default function AcademicProgressPage() {
   const holdReason = currentUser?.hold_reason ?? null;
 
   useEffect(() => {
-    const syncGrades = async () => {
-      await Promise.all([
-        adminService.hydrateFromSupabase(),
-        bdEducationService.hydrateFromSupabase(),
-      ]);
-      if (isDemoMode) {
-        setMetaTick((v) => v + 1);
-        return;
-      }
+    let cancelled = false;
 
-      if (supabaseSyncBridge.isLive() && student.studentId) {
+    const refreshLocalAndRemoteGrades = async () => {
+      const freshStudent = resolveStudentIdentity(
+        currentUser,
+        isDemoMode,
+        adminService.getDepartments(),
+        adminService.getPrograms(),
+        adminService.getSubjects()
+      );
+
+      const profileId = currentUser?.id || freshStudent.id;
+      if (
+        !isDemoMode &&
+        supabaseSyncBridge.isLive() &&
+        (freshStudent.studentId || profileId)
+      ) {
         const remote = await supabaseSyncBridge.fetchStudentGrades({
-          studentId: student.studentId,
+          studentId: freshStudent.studentId,
+          studentProfileId: profileId,
         });
-        const deduped = new Map<string, SyncStudentGradeRow>();
-        for (const r of remote) {
-          deduped.set(`${r.courseCode}::${r.examTermId || "legacy"}`, r);
+        if (!cancelled) {
+          setLiveGrades(remote);
+          setMetaTick((v) => v + 1);
         }
-        setLiveGrades(Array.from(deduped.values()));
-        setMetaTick((v) => v + 1);
         return;
       }
 
@@ -118,134 +157,338 @@ export default function AcademicProgressPage() {
         if (localRaw) {
           const parsed = JSON.parse(localRaw) as SyncStudentGradeRow[];
           if (Array.isArray(parsed)) {
-            const deduped = new Map<string, SyncStudentGradeRow>();
-            for (const g of parsed) {
-              if (
-                g.studentId === student.studentId ||
-                (currentUser?.id && g.studentProfileId === currentUser.id)
-              ) {
-                deduped.set(`${g.courseCode}::${g.examTermId || "legacy"}`, g);
-              }
-            }
-            combined = Array.from(deduped.values());
+            combined = parsed.filter(
+              (g) =>
+                (freshStudent.studentId && g.studentId === freshStudent.studentId) ||
+                (profileId && g.studentProfileId === profileId)
+            );
           }
         }
       } catch {}
-      setLiveGrades(combined);
-      setMetaTick((v) => v + 1);
+      if (!cancelled) {
+        setLiveGrades(combined);
+        setMetaTick((v) => v + 1);
+      }
     };
-    void syncGrades();
-    window.addEventListener("unicampus:grades-updated", syncGrades);
-    window.addEventListener("unicampus:departments-updated", syncGrades);
-    window.addEventListener(PROGRAMS_UPDATED_EVENT, syncGrades);
-    window.addEventListener(BD_ERP_UPDATED_EVENT, syncGrades);
+
+    const hydrateOnce = async () => {
+      await Promise.all([
+        adminService.hydrateFromSupabase(),
+        bdEducationService.hydrateFromSupabase(),
+      ]);
+      if (!cancelled) {
+        await refreshLocalAndRemoteGrades();
+      }
+    };
+
+    const handleSyncEvent = () => {
+      if (!cancelled) {
+        void refreshLocalAndRemoteGrades();
+      }
+    };
+
+    void hydrateOnce();
+    window.addEventListener("unicampus:grades-updated", handleSyncEvent);
+    window.addEventListener("unicampus:departments-updated", handleSyncEvent);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, handleSyncEvent);
+    window.addEventListener(BD_ERP_UPDATED_EVENT, handleSyncEvent);
     return () => {
-      window.removeEventListener("unicampus:grades-updated", syncGrades);
-      window.removeEventListener("unicampus:departments-updated", syncGrades);
-      window.removeEventListener(PROGRAMS_UPDATED_EVENT, syncGrades);
-      window.removeEventListener(BD_ERP_UPDATED_EVENT, syncGrades);
+      cancelled = true;
+      window.removeEventListener("unicampus:grades-updated", handleSyncEvent);
+      window.removeEventListener("unicampus:departments-updated", handleSyncEvent);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, handleSyncEvent);
+      window.removeEventListener(BD_ERP_UPDATED_EVENT, handleSyncEvent);
     };
-  }, [currentUser?.id, isDemoMode, student.studentId]);
+  }, [currentUser, isDemoMode]);
+
+  const liveExamTerms = useMemo(() => {
+    void metaTick;
+    return bdEducationService.getExamTerms();
+  }, [metaTick]);
+
+  const examTermLookup = useMemo(() => {
+    const byId = new Map(liveExamTerms.map((t) => [t.id.trim(), t]));
+    const termsByNameLower = new Map<string, typeof liveExamTerms>();
+    for (const term of liveExamTerms) {
+      const nameLower = term.name?.trim().toLowerCase();
+      if (!nameLower) continue;
+      const list = termsByNameLower.get(nameLower) ?? [];
+      list.push(term);
+      termsByNameLower.set(nameLower, list);
+    }
+    const byNameLower = new Map<string, (typeof liveExamTerms)[number]>();
+    for (const [nameLower, matches] of termsByNameLower.entries()) {
+      const uniqueIds = new Set(matches.map((t) => t.id.trim()).filter(Boolean));
+      if (uniqueIds.size === 1) {
+        byNameLower.set(nameLower, matches[0]);
+      }
+    }
+    return { byId, byNameLower };
+  }, [liveExamTerms]);
 
   const publishedLiveGrades = useMemo(() => {
-    void metaTick;
-    if (isDemoMode) return [];
-    const termPublishedMap = new Map(
-      bdEducationService
-        .getExamTerms()
-        .map((t) => [t.id, Boolean(t.is_published)])
-    );
-    return liveGrades.filter(
-      (g) => !g.examTermId || termPublishedMap.get(g.examTermId) === true
-    );
-  }, [isDemoMode, liveGrades, metaTick]);
+    const filtered = filterStudentPublishedGrades(liveGrades, liveExamTerms);
+    const deduped = new Map<string, SyncStudentGradeRow>();
+    for (const r of filtered) {
+      const normCode =
+        normalizeCourseCode(r.courseCode) || r.courseCode.trim().toUpperCase();
+      const resolvedSem = (
+        r.semesterName?.trim() ||
+        student.semester ||
+        ""
+      ).trim();
+      const rawTermId = r.examTermId?.trim() || null;
+      const rawTermName = r.examTermName?.trim() || null;
+      const matchedById = rawTermId ? examTermLookup.byId.get(rawTermId) : undefined;
+      const matchedByName =
+        !rawTermId && rawTermName
+          ? examTermLookup.byNameLower.get(rawTermName.toLowerCase())
+          : undefined;
+      const resolvedTermId = rawTermId || matchedByName?.id?.trim() || null;
+      const resolvedTermName =
+        matchedById?.name?.trim() ||
+        matchedByName?.name?.trim() ||
+        rawTermName ||
+        null;
+      const termKey =
+        resolvedTermId?.toLowerCase() ||
+        (resolvedTermName ? `name:${resolvedTermName.toLowerCase()}` : "legacy");
+      const key = `${normCode}::${resolvedSem.toLowerCase()}::${termKey}`;
+      const prev = deduped.get(key);
+      deduped.set(
+        key,
+        prev
+          ? {
+              ...prev,
+              ...r,
+              courseCode: r.courseCode.trim() || prev.courseCode,
+              semesterName: resolvedSem || prev.semesterName,
+              examTermId: resolvedTermId || prev.examTermId || null,
+              examTermName: resolvedTermName || prev.examTermName || null,
+            }
+          : {
+              ...r,
+              semesterName: resolvedSem || r.semesterName,
+              examTermId: resolvedTermId,
+              examTermName: resolvedTermName,
+            }
+      );
+    }
+    return Array.from(deduped.values());
+  }, [examTermLookup, liveExamTerms, liveGrades, student.semester]);
 
-  const activeCourseDatabase = useMemo<CourseRecord[]>(() => {
-    if (isDemoMode) return courseDatabase;
+  const deptSubjects = useMemo(() => {
+    void metaTick;
+    return adminService.getSubjects(student.departmentId || undefined);
+  }, [metaTick, student.departmentId]);
+
+  const subjectByCode = useMemo(() => {
+    const map = new Map<string, (typeof deptSubjects)[number]>();
+    for (const s of deptSubjects) {
+      map.set(normalizeCourseCode(s.code) || s.code.trim().toUpperCase(), s);
+    }
+    return map;
+  }, [deptSubjects]);
+
+  const activeCourseDatabase = useMemo<ProgressCourseRecord[]>(() => {
     if (publishedLiveGrades.length === 0) return [];
     return publishedLiveGrades.map((g) => {
-      const semIdx = getSemesterIndex(g.semesterName || student.semester);
+      const trimmedSemName = g.semesterName?.trim() || "";
+      const resolvedSemName = trimmedSemName || student.semester;
+      const semIdx = getSemesterIndex(
+        resolvedSemName,
+        activeProgram?.term_labels
+      );
       const validGrade: GradeScale = VALID_GRADES.has(g.letterGrade)
         ? (g.letterGrade as GradeScale)
         : "Not Graded";
+      const matchedSub = subjectByCode.get(
+        normalizeCourseCode(g.courseCode) || g.courseCode.trim().toUpperCase()
+      );
+      const safeCredits = resolveSafeCredits(
+        g.credits,
+        matchedSub?.credit,
+        isGpa5 ? 0 : 3.0
+      );
+      const isOptionalSubject = Boolean(
+        g.isOptionalSubject ?? matchedSub?.is_optional_subject
+      );
+      const passedComponents =
+        validGrade !== "Not Graded" &&
+        validGrade !== "F" &&
+        g.gpa > 0 &&
+        g.cqPassed !== false &&
+        g.mcqPassed !== false &&
+        g.practicalPassed !== false;
+
+      const rawExamTermId = g.examTermId?.trim() || null;
+      const rawExamTermName = g.examTermName?.trim() || null;
+      const matchedById = rawExamTermId
+        ? examTermLookup.byId.get(rawExamTermId)
+        : undefined;
+      const matchedByName =
+        !rawExamTermId && rawExamTermName
+          ? examTermLookup.byNameLower.get(rawExamTermName.toLowerCase())
+          : undefined;
+      const resolvedExamTermId = rawExamTermId || matchedByName?.id?.trim() || null;
+      const resolvedExamTermName =
+        matchedById?.name?.trim() ||
+        matchedByName?.name?.trim() ||
+        rawExamTermName ||
+        null;
+
       return {
         code: g.courseCode,
         name: g.courseTitle || g.courseCode,
         instructor: g.instructorName || "Department Faculty",
         section: g.section || "Sec A",
-        credits: g.credits || 3.0,
+        credits: safeCredits,
         grade: validGrade,
         gradePoint: validGrade === "Not Graded" ? 0 : g.gpa,
         status: g.isSubmitted ? "Completed" : "In Progress",
         semester: `sem-${semIdx}`,
-        examTermName: g.examTermName || null,
+        rawSemesterName:
+          trimmedSemName ||
+          activeProgram?.term_labels?.[semIdx - 1] ||
+          student.semester ||
+          null,
+        examTermId: resolvedExamTermId,
+        examTermName: resolvedExamTermName,
+        isOptionalSubject,
+        passedComponents,
+        totalMarks: g.total,
       };
     });
-  }, [isDemoMode, publishedLiveGrades, student.semester]);
+  }, [
+    activeProgram?.term_labels,
+    examTermLookup,
+    isGpa5,
+    publishedLiveGrades,
+    student.semester,
+    subjectByCode,
+  ]);
 
   const liveMilestones = useMemo<SemesterMilestone[]>(() => {
-    if (isDemoMode) return semesterMilestones;
     const grouped = new Map<
-      number,
-      { courses: CourseRecord[]; rawTermName?: string }
+      string,
+      {
+        semIdx: number;
+        examTermId: string | null;
+        examTermName: string | null;
+        courses: ProgressCourseRecord[];
+        rawTermName?: string;
+      }
     >();
     const sems = adminService.getSemesters(student.departmentId || undefined);
     const semByOrder = new Map(sems.map((s) => [s.order_index, s.name]));
 
     for (const c of activeCourseDatabase) {
       const idx = Math.max(1, parseInt(c.semester.replace("sem-", ""), 10) || 1);
-      const entry = grouped.get(idx);
+      const key = getCourseMilestoneKey(c);
+      const entry = grouped.get(key);
       if (entry) {
         entry.courses.push(c);
+        if (!entry.examTermId && c.examTermId) entry.examTermId = c.examTermId;
+        if (!entry.examTermName && c.examTermName) entry.examTermName = c.examTermName;
       } else {
-        grouped.set(idx, {
+        grouped.set(key, {
+          semIdx: idx,
+          examTermId: c.examTermId ?? null,
+          examTermName: c.examTermName ?? null,
           courses: [c],
-          rawTermName: semByOrder.get(idx),
+          rawTermName:
+            c.rawSemesterName?.trim() ||
+            semByOrder.get(idx) ||
+            activeProgram?.term_labels?.[idx - 1],
         });
       }
     }
 
-    const sortedIndices = Array.from(grouped.keys()).sort((a, b) => a - b);
-    let cumPoints = 0;
-    let cumDenominator = 0;
+    const sortedEntries = Array.from(grouped.entries()).sort(([, a], [, b]) => {
+      if (a.semIdx !== b.semIdx) return a.semIdx - b.semIdx;
+      return (a.examTermName || "").localeCompare(b.examTermName || "");
+    });
 
-    return sortedIndices.map((idx) => {
-      const { courses, rawTermName } = grouped.get(idx)!;
+    const termGpas: number[] = [];
+    let cumWeightedPoints = 0;
+    let cumCredits = 0;
+    const milestones: SemesterMilestone[] = [];
+
+    for (const [key, bucket] of sortedEntries) {
+      const { semIdx, examTermName, courses, rawTermName } = bucket;
       const graded = courses.filter((c) => c.grade !== "Not Graded");
       const termCredits = courses.reduce((s, c) => s + c.credits, 0);
-      const gradedCredits = graded.reduce((s, c) => s + c.credits, 0);
-      const termPoints = isGpa5
-        ? graded.reduce((s, c) => s + Math.min(5, c.gradePoint), 0)
-        : graded.reduce((s, c) => s + c.gradePoint * c.credits, 0);
-      const termDenom = isGpa5 ? graded.length : gradedCredits;
-      const sgpa = termDenom > 0 ? Number((termPoints / termDenom).toFixed(2)) : 0;
 
-      cumPoints += termPoints;
-      cumDenominator += termDenom;
-      const cgpa =
-        cumDenominator > 0 ? Number((cumPoints / cumDenominator).toFixed(2)) : 0;
+      const evalSummary =
+        graded.length > 0
+          ? evaluateTabulationStudent(
+              graded.map((c) => ({
+                courseCode: c.code,
+                courseTitle: c.name,
+                totalMarks: c.totalMarks ?? 0,
+                gpa: c.gradePoint,
+                credits: c.credits,
+                letterGrade: c.grade,
+                isOptionalSubject: Boolean(c.isOptionalSubject),
+                passedComponents: c.passedComponents !== false,
+              })),
+              gradingScale
+            )
+          : null;
 
-      const label =
+      const sgpa = evalSummary ? evalSummary.finalGpa : 0;
+      let cgpa = 0;
+      if (isGpa5) {
+        if (evalSummary) termGpas.push(sgpa);
+        cgpa =
+          termGpas.length > 0
+            ? Number(
+                (
+                  termGpas.reduce((sum, g) => sum + g, 0) / termGpas.length
+                ).toFixed(2)
+              )
+            : 0;
+      } else {
+        const gradedCredits = graded.reduce((s, c) => s + c.credits, 0);
+        cumWeightedPoints += graded.reduce((s, c) => s + c.gradePoint * c.credits, 0);
+        cumCredits += gradedCredits;
+        cgpa =
+          cumCredits > 0 ? Number((cumWeightedPoints / cumCredits).toFixed(2)) : 0;
+      }
+
+      const baseLabel =
         rawTermName ||
         (isSchoolOrCollege
-          ? `${terminology.termLabel} ${idx}`
-          : formatYearSemester(`${idx}th Semester`));
+          ? `${terminology.termLabel} ${semIdx}`
+          : formatYearSemester(formatOrdinalSemester(semIdx)));
+      const label = examTermName ? `${baseLabel} · ${examTermName}` : baseLabel;
 
-      return {
-        id: `sem-${idx}`,
+      milestones.push({
+        id: key,
         termName: label,
-        termShort: isSchoolOrCollege ? label : `Sem ${idx}`,
+        termShort: examTermName
+          ? `${isSchoolOrCollege ? baseLabel : `Sem ${semIdx}`} · ${examTermName}`
+          : isSchoolOrCollege
+          ? baseLabel
+          : `Sem ${semIdx}`,
         academicYear: student.batch || "Current Cycle",
         sgpa,
         cgpa,
         credits: termCredits,
-        ranking: sgpa >= (isGpa5 ? 4.5 : 3.5) ? "Honors Track" : "Active Standing",
+        ranking:
+          evalSummary && !evalSummary.isPass
+            ? "Retake / Probation"
+            : sgpa >= (isGpa5 ? 4.5 : 3.5)
+            ? "Honors Track"
+            : "Active Standing",
         isProjected: courses.every((c) => c.status === "In Progress"),
-      };
-    });
+      });
+    }
+    return milestones;
   }, [
     activeCourseDatabase,
-    isDemoMode,
+    activeProgram?.term_labels,
+    gradingScale,
     isGpa5,
     isSchoolOrCollege,
     student.batch,
@@ -253,14 +496,15 @@ export default function AcademicProgressPage() {
     terminology.termLabel,
   ]);
 
-  const liveSemesterTabs = useMemo<ProgressSemesterTab[] | undefined>(() => {
-    if (isDemoMode) return undefined;
+  const liveSemesterTabs = useMemo<ProgressSemesterTab[]>(() => {
     const totalCr = activeCourseDatabase.reduce((s, c) => s + c.credits, 0);
     const tabs: ProgressSemesterTab[] = [
       {
         id: "all",
-        label: "All Courses",
-        pill: `${totalCr.toFixed(1)} Cr`,
+        label: isGpa5 ? "All Subjects" : "All Courses",
+        pill: isGpa5
+          ? `${activeCourseDatabase.length} Subj`
+          : `${totalCr.toFixed(1)} Cr`,
         tone: "neutral",
       },
     ];
@@ -273,10 +517,10 @@ export default function AcademicProgressPage() {
       });
     }
     return tabs;
-  }, [activeCourseDatabase, isDemoMode, isGpa5, liveMilestones]);
+  }, [activeCourseDatabase, isGpa5, liveMilestones]);
 
   const [selectedSemesterTab, setSelectedSemesterTab] = useState<string>(() =>
-    isDemoMode ? "sem-5" : "all"
+    "all"
   );
   const [searchFilter, setSearchFilter] = useState<string>("");
 
@@ -287,16 +531,18 @@ export default function AcademicProgressPage() {
 
   const baselineSimCourses = useMemo<SimCourse[]>(() => {
     void metaTick;
-    if (isDemoMode) return initialSimCourses;
     const deptSubjects = adminService.getSubjects(student.departmentId || undefined);
     const sems = adminService.getSemesters(student.departmentId || undefined);
-    const currentSemIdx = getSemesterIndex(student.semester);
+    const currentSemIdx = getSemesterIndex(
+      student.semester,
+      activeProgram?.term_labels
+    );
     const matchingSemIds = new Set(
       sems
         .filter(
           (s) =>
             s.order_index === currentSemIdx ||
-            s.name.toLowerCase() === (student.semester || "").toLowerCase()
+            s.name.trim().toLowerCase() === (student.semester || "").trim().toLowerCase()
         )
         .map((s) => s.id)
     );
@@ -305,22 +551,39 @@ export default function AcademicProgressPage() {
     );
     const source = currentSubjects.length > 0 ? currentSubjects : deptSubjects;
     if (source.length > 0) {
-      return source.slice(0, 8).map((s) => ({
+      const dedupedSource = new Map<string, (typeof source)[number]>();
+      for (const s of source) {
+        const key = normalizeCourseCode(s.code) || s.code.trim().toUpperCase();
+        dedupedSource.set(key, s);
+      }
+      const uniqueSubjects = Array.from(dedupedSource.values());
+      const selectedSubjects = isGpa5
+        ? uniqueSubjects
+        : uniqueSubjects.slice(0, 8);
+      return selectedSubjects.map((s) => ({
         code: s.code,
         name: s.title,
-        credits: s.credit || 3.0,
+        credits: resolveSafeCredits(s.credit, undefined, isGpa5 ? 0 : 3.0),
         grade: "A" as GradeScale,
+        isOptionalSubject: Boolean(s.is_optional_subject),
       }));
     }
-    return activeCourseDatabase.map((c) => ({
-      code: c.code,
-      name: c.name,
-      credits: c.credits,
-      grade: c.grade === "Not Graded" ? ("A" as GradeScale) : c.grade,
-    }));
+    const dedupedCourses = new Map<string, SimCourse>();
+    for (const c of activeCourseDatabase) {
+      const key = normalizeCourseCode(c.code) || c.code.trim().toUpperCase();
+      dedupedCourses.set(key, {
+        code: c.code,
+        name: c.name,
+        credits: c.credits,
+        grade: c.grade === "Not Graded" ? ("A" as GradeScale) : c.grade,
+        isOptionalSubject: Boolean(c.isOptionalSubject),
+      });
+    }
+    return Array.from(dedupedCourses.values());
   }, [
     activeCourseDatabase,
-    isDemoMode,
+    activeProgram?.term_labels,
+    isGpa5,
     metaTick,
     student.departmentId,
     student.semester,
@@ -328,17 +591,23 @@ export default function AcademicProgressPage() {
 
   const simCourses = useMemo<SimCourse[]>(
     () =>
-      baselineSimCourses.map((c) => ({
-        ...c,
-        grade: simGradeOverrides[c.code] ?? c.grade,
-      })),
+      baselineSimCourses.map((c) => {
+        const codeKey = normalizeCourseCode(c.code) || c.code.trim().toUpperCase();
+        return {
+          ...c,
+          grade: simGradeOverrides[codeKey] ?? simGradeOverrides[c.code] ?? c.grade,
+        };
+      }),
     [baselineSimCourses, simGradeOverrides]
   );
 
   const filteredCourses = useMemo(() => {
     return activeCourseDatabase.filter((c) => {
+      const milestoneKey = getCourseMilestoneKey(c);
       const matchSemester =
-        selectedSemesterTab === "all" || c.semester === selectedSemesterTab;
+        selectedSemesterTab === "all" ||
+        milestoneKey === selectedSemesterTab ||
+        c.semester === selectedSemesterTab;
       const matchQuery =
         searchFilter.trim() === "" ||
         c.code.toLowerCase().includes(searchFilter.toLowerCase()) ||
@@ -350,53 +619,26 @@ export default function AcademicProgressPage() {
 
   const transcriptCourses = useMemo(() => {
     if (transcriptSemester === "all") return activeCourseDatabase;
-    return activeCourseDatabase.filter((c) => c.semester === transcriptSemester);
+    return activeCourseDatabase.filter((c) => {
+      const milestoneKey = getCourseMilestoneKey(c);
+      return milestoneKey === transcriptSemester || c.semester === transcriptSemester;
+    });
   }, [activeCourseDatabase, transcriptSemester]);
 
   const liveSummaryMetrics = useMemo(() => {
-    if (isDemoMode) {
-      if (isGpa5) {
-        return {
-          cgpa: 4.85,
-          completedCredits: 0,
-          totalCredits: 0,
-          subjectsEvaluated: activeCourseDatabase.length,
-          totalSubjects: activeCourseDatabase.length,
-          averagePercentage: 86.5,
-          activeCredits: 0,
-          activeCourseCount: activeCourseDatabase.length,
-          passedCourseCount: activeCourseDatabase.length,
-        };
-      }
-      return {
-        cgpa: 3.78,
-        completedCredits: 96,
-        totalCredits: 144,
-        subjectsEvaluated: activeCourseDatabase.length,
-        totalSubjects: activeCourseDatabase.length,
-        averagePercentage: 84.0,
-        activeCredits: 15,
-        activeCourseCount: 5,
-        passedCourseCount: activeCourseDatabase.length,
-      };
-    }
-
     const graded = activeCourseDatabase.filter((c) => c.grade !== "Not Graded");
-    const completed = graded.filter((c) => c.status === "Completed");
     const inProgress = activeCourseDatabase.filter((c) => c.status === "In Progress");
-    const pool = completed.length > 0 ? completed : graded;
-    const passedCourseCount = graded.filter((c) => c.grade !== "F" && c.gradePoint > 0).length;
+    const scaleEval = evaluateStudentGradesByScale(
+      publishedLiveGrades,
+      deptSubjects,
+      gradingScale,
+      {
+        fallbackSemesterName: student.semester,
+        examTerms: liveExamTerms,
+      }
+    );
 
     if (isGpa5) {
-      const avgGpa =
-        pool.length > 0
-          ? Number(
-              (
-                pool.reduce((sum, c) => sum + Math.min(5, c.gradePoint), 0) /
-                pool.length
-              ).toFixed(2)
-            )
-          : 0;
       const avgPct =
         publishedLiveGrades.length > 0
           ? Number(
@@ -407,7 +649,7 @@ export default function AcademicProgressPage() {
             )
           : 0;
       return {
-        cgpa: avgGpa,
+        cgpa: scaleEval.finalGpa,
         completedCredits: 0,
         totalCredits: 0,
         subjectsEvaluated: graded.length,
@@ -415,37 +657,38 @@ export default function AcademicProgressPage() {
         averagePercentage: avgPct,
         activeCredits: 0,
         activeCourseCount: activeCourseDatabase.length,
-        passedCourseCount,
+        passedCourseCount: scaleEval.passedSubjectsCount,
       };
     }
 
-    const credits = pool.reduce((sum, c) => sum + c.credits, 0);
-    const points = pool.reduce((sum, c) => sum + c.gradePoint * c.credits, 0);
-    const cgpa = credits > 0 ? Number((points / credits).toFixed(2)) : 0;
-    const completedCredits = completed.reduce((sum, c) => sum + c.credits, 0);
     const activeCredits = inProgress.reduce((sum, c) => sum + c.credits, 0);
     const deptSems = adminService.getDepartmentSemesterCount(
       student.departmentId || student.departmentCode
     );
     return {
-      cgpa,
-      completedCredits,
+      cgpa: scaleEval.finalGpa,
+      completedCredits: scaleEval.completedCredits,
       totalCredits: deptSems * 18,
       subjectsEvaluated: graded.length,
       totalSubjects: activeCourseDatabase.length,
       averagePercentage:
-        cgpa > 0 ? Math.min(100, Number(((cgpa / 4) * 100).toFixed(1))) : 0,
+        scaleEval.finalGpa > 0
+          ? Math.min(100, Number(((scaleEval.finalGpa / 4) * 100).toFixed(1)))
+          : 0,
       activeCredits,
       activeCourseCount: inProgress.length || activeCourseDatabase.length,
-      passedCourseCount,
+      passedCourseCount: scaleEval.passedSubjectsCount,
     };
   }, [
     activeCourseDatabase,
-    isDemoMode,
+    deptSubjects,
+    gradingScale,
     isGpa5,
+    liveExamTerms,
     publishedLiveGrades,
     student.departmentCode,
     student.departmentId,
+    student.semester,
   ]);
 
   const latestMilestone = liveMilestones[liveMilestones.length - 1] ?? null;
@@ -459,20 +702,62 @@ export default function AcademicProgressPage() {
       : null;
 
   const activeTranscriptMilestone = useMemo(() => {
-    const pool = isDemoMode ? semesterMilestones : liveMilestones;
-    return pool.find((m) => m.id === transcriptSemester);
-  }, [isDemoMode, liveMilestones, transcriptSemester]);
+    return liveMilestones.find((m) => m.id === transcriptSemester);
+  }, [liveMilestones, transcriptSemester]);
 
   const tableSummary = useMemo(() => {
     const graded = filteredCourses.filter((c) => c.grade !== "Not Graded");
     const totalCredits = filteredCourses.reduce((acc, c) => acc + c.credits, 0);
-    const gradedCredits = graded.reduce((acc, c) => acc + c.credits, 0);
-    const totalWeightedPoints = isGpa5
-      ? graded.reduce((acc, c) => acc + c.gradePoint, 0)
-      : graded.reduce((acc, c) => acc + c.gradePoint * c.credits, 0);
-    const denom = isGpa5 ? graded.length : gradedCredits;
-    const sgpa = denom > 0 ? (totalWeightedPoints / denom).toFixed(2) : "0.00";
-    return { totalCredits, sgpa };
+    if (graded.length === 0) {
+      return { totalCredits, sgpa: "0.00" };
+    }
+    if (isGpa5) {
+      const termGroups = new Map<string, typeof graded>();
+      for (const c of graded) {
+        const key = getCourseMilestoneKey(c);
+        const bucket = termGroups.get(key);
+        if (bucket) bucket.push(c);
+        else termGroups.set(key, [c]);
+      }
+      const termSummaries = Array.from(termGroups.values()).map((entries) =>
+        evaluateTabulationStudent(
+          entries.map((c) => ({
+            courseCode: c.code,
+            courseTitle: c.name,
+            totalMarks: c.totalMarks ?? 0,
+            gpa: c.gradePoint,
+            credits: c.credits,
+            letterGrade: c.grade,
+            isOptionalSubject: Boolean(c.isOptionalSubject),
+            passedComponents: c.passedComponents !== false,
+          })),
+          "gpa_5"
+        )
+      );
+      const sgpa =
+        termSummaries.length > 0
+          ? (
+              termSummaries.reduce((sum, s) => sum + s.finalGpa, 0) /
+              termSummaries.length
+            ).toFixed(2)
+          : "0.00";
+      return { totalCredits, sgpa };
+    }
+
+    const summary = evaluateTabulationStudent(
+      graded.map((c) => ({
+        courseCode: c.code,
+        courseTitle: c.name,
+        totalMarks: c.totalMarks ?? 0,
+        gpa: c.gradePoint,
+        credits: c.credits,
+        letterGrade: c.grade,
+        isOptionalSubject: Boolean(c.isOptionalSubject),
+        passedComponents: c.passedComponents !== false,
+      })),
+      "cgpa_4"
+    );
+    return { totalCredits, sgpa: summary.finalGpa.toFixed(2) };
   }, [filteredCourses, isGpa5]);
 
   const simulationResults = useMemo(() => {
@@ -484,39 +769,32 @@ export default function AcademicProgressPage() {
       (acc, c) => acc + (scalePointMap.get(c.grade) ?? 0) * c.credits,
       0
     );
-    const termSubjectPoints = simCourses.reduce(
-      (acc, c) => acc + (scalePointMap.get(c.grade) ?? 0),
-      0
-    );
-    const projectedSGPA = isGpa5
-      ? simCourses.length > 0
-        ? termSubjectPoints / simCourses.length
-        : 0
-      : termCredits > 0
-      ? termPoints / termCredits
-      : 0;
 
-    const pastCredits = isDemoMode
-      ? 96
-      : isGpa5
-      ? liveSummaryMetrics.subjectsEvaluated
-      : liveSummaryMetrics.completedCredits;
-    const pastCgpa = isDemoMode ? 3.78 : liveSummaryMetrics.cgpa;
+    const pastCgpa = liveSummaryMetrics.cgpa;
 
-    let simulatedCGPA = 0;
     if (isGpa5) {
-      const totalSubjAfterTerm = pastCredits + simCourses.length;
-      simulatedCGPA =
-        totalSubjAfterTerm > 0
-          ? (pastCredits * pastCgpa + termSubjectPoints) / totalSubjAfterTerm
-          : 0;
-    } else {
-      const totalCreditsAfterTerm = pastCredits + termCredits;
-      simulatedCGPA =
-        totalCreditsAfterTerm > 0
-          ? (pastCredits * pastCgpa + termPoints) / totalCreditsAfterTerm
-          : 0;
+      const simEval = evaluateGpa5Simulation(
+        simCourses,
+        liveMilestones.length,
+        pastCgpa
+      );
+      const cgpaDelta = simEval.simulatedCGPA - pastCgpa;
+      return {
+        termCredits,
+        projectedSGPA: simEval.projectedSGPA.toFixed(2),
+        simulatedCGPA: simEval.simulatedCGPA.toFixed(2),
+        cgpaDelta: (cgpaDelta >= 0 ? "+" : "") + cgpaDelta.toFixed(2),
+        isPositive: cgpaDelta >= 0,
+      };
     }
+
+    const projectedSGPA = termCredits > 0 ? termPoints / termCredits : 0;
+    const pastCredits = liveSummaryMetrics.completedCredits;
+    const totalCreditsAfterTerm = pastCredits + termCredits;
+    const simulatedCGPA =
+      totalCreditsAfterTerm > 0
+        ? (pastCredits * pastCgpa + termPoints) / totalCreditsAfterTerm
+        : 0;
     const cgpaDelta = simulatedCGPA - pastCgpa;
 
     return {
@@ -528,11 +806,10 @@ export default function AcademicProgressPage() {
     };
   }, [
     gradingScale,
-    isDemoMode,
     isGpa5,
+    liveMilestones.length,
     liveSummaryMetrics.cgpa,
     liveSummaryMetrics.completedCredits,
-    liveSummaryMetrics.subjectsEvaluated,
     simCourses,
   ]);
 
@@ -540,7 +817,9 @@ export default function AcademicProgressPage() {
     (index: number, newGrade: GradeScale) => {
       const target = simCourses[index];
       if (!target) return;
-      setSimGradeOverrides((prev) => ({ ...prev, [target.code]: newGrade }));
+      const codeKey =
+        normalizeCourseCode(target.code) || target.code.trim().toUpperCase();
+      setSimGradeOverrides((prev) => ({ ...prev, [codeKey]: newGrade }));
     },
     [simCourses]
   );
@@ -609,28 +888,26 @@ export default function AcademicProgressPage() {
             <div className="flex items-center gap-2.5 flex-wrap">
               <h1 className="font-semibold text-xl md:text-2xl tracking-tight text-fg">
                 {isGpa5
-                  ? "Academic Progress & Result Sheet"
-                  : "Academic Progress & Degree Audit"}
+                  ? `${t.student.progressTitle} & Result Sheet`
+                  : `${t.student.progressTitle} & Degree Audit`}
               </h1>
               <span className="px-2 py-0.5 rounded-full bg-brand-soft text-brand border border-brand/25 text-xs font-sans font-semibold tabular-nums">
-                {isDemoMode ? "Class of 2027" : student.batch}
+                {student.batch}
               </span>
               <span className="px-2 py-0.5 rounded-full bg-surface-2 text-fg-muted border border-line text-xs font-sans font-semibold tabular-nums">
                 {isGpa5 ? "BD Board · GPA 5.00" : "UGC · CGPA 4.00"}
               </span>
             </div>
             <p className="text-xs text-fg-muted mt-0.5 font-sans">
-              {isDemoMode
-                ? "Bachelor of Science in Computer Science & Engineering"
-                : student.programName || `${terminology.unitLabel}: ${student.departmentName}`}{" "}
+              {student.programName || `${terminology.unitLabel}: ${student.departmentName}`}{" "}
               •{" "}
               <span className="text-fg font-semibold">
                 {terminology.studentIdLabel}:{" "}
                 <span className="font-mono">
-                  {isDemoMode ? "211-15-4424" : student.studentId}
+                  {student.studentId}
                 </span>
               </span>{" "}
-              • {isDemoMode ? "6th Semester" : student.semester} Active
+              • {student.semester} Active
             </p>
           </div>
 
@@ -667,7 +944,7 @@ export default function AcademicProgressPage() {
               onClick={() => setIsSimulatorOpen(true)}
               leftIcon={<Sliders className="w-3.5 h-3.5" />}
             >
-              {isGpa5 ? "Subject GPA Simulator" : "GPA Simulator"}
+              {isGpa5 ? `Subject ${t.student.gpaSimulator}` : t.student.gpaSimulator}
             </Button>
           </div>
         </section>
@@ -682,8 +959,8 @@ export default function AcademicProgressPage() {
         totalSubjects={liveSummaryMetrics.totalSubjects}
         averagePercentage={liveSummaryMetrics.averagePercentage}
         boardExamName={activeProgram?.board_exam_name ?? null}
-        termLabel={isDemoMode ? "6th Semester" : student.semester}
-        isDemoMode={isDemoMode}
+        termLabel={student.semester}
+        isDemoMode={false}
         activeCredits={liveSummaryMetrics.activeCredits}
         activeCourseCount={liveSummaryMetrics.activeCourseCount}
         passedCourseCount={liveSummaryMetrics.passedCourseCount}
@@ -694,9 +971,9 @@ export default function AcademicProgressPage() {
 
       <SemesterProgressionChart
         onSelectSemester={setSelectedSemesterTab}
-        milestones={isDemoMode ? semesterMilestones : liveMilestones}
+        milestones={liveMilestones}
         gradingScale={gradingScale}
-        isDemoMode={isDemoMode}
+        isDemoMode={false}
       />
 
       <CourseBreakdownTable
@@ -705,7 +982,10 @@ export default function AcademicProgressPage() {
         filteredCourses={filteredCourses}
         tableSummary={tableSummary}
         semesterTabs={liveSemesterTabs}
-        isDemoMode={isDemoMode}
+        isDemoMode={false}
+        gradingScale={gradingScale}
+        courseLabel={terminology.courseLabel}
+        termLabel={terminology.termLabel}
         onSelectSemesterTab={setSelectedSemesterTab}
         onSearchFilterChange={setSearchFilter}
         onOpenTranscript={() => setIsTranscriptOpen(true)}
@@ -716,14 +996,12 @@ export default function AcademicProgressPage() {
         simCourses={simCourses}
         simulationResults={simulationResults}
         baseCredits={
-          isDemoMode
-            ? 96
-            : isGpa5
+          isGpa5
             ? liveSummaryMetrics.subjectsEvaluated
             : liveSummaryMetrics.completedCredits
         }
-        currentCgpa={isDemoMode ? 3.78 : liveSummaryMetrics.cgpa}
-        termLabel={isDemoMode ? "3rd Year · 6th Semester" : student.semester}
+        currentCgpa={liveSummaryMetrics.cgpa}
+        termLabel={student.semester}
         gradingScale={gradingScale}
         onClose={() => setIsSimulatorOpen(false)}
         onUpdateGrade={updateSimGrade}
@@ -735,21 +1013,19 @@ export default function AcademicProgressPage() {
         transcriptSemester={transcriptSemester}
         transcriptCourses={transcriptCourses}
         activeTranscriptMilestone={activeTranscriptMilestone}
-        milestones={isDemoMode ? semesterMilestones : liveMilestones}
+        milestones={liveMilestones}
         isHoldRestricted={hasAnyHold}
         holdReason={holdReason}
-        studentName={isDemoMode ? "Sakib Ahmed" : student.name}
-        studentId={isDemoMode ? "211-15-4424" : student.studentId}
-        programName={
-          isDemoMode
-            ? "B.Sc. in CSE"
-            : student.programName || student.departmentName
-        }
+        studentName={student.name}
+        studentId={student.studentId}
+        programName={student.programName || student.departmentName}
         departmentName={student.departmentName}
         cgpa={liveSummaryMetrics.cgpa}
         gradingScale={gradingScale}
         studentIdLabel={terminology.studentIdLabel}
         termLabel={terminology.termLabel}
+        termLabelPlural={terminology.termLabelPlural}
+        termLabels={activeProgram?.term_labels}
         courseLabel={terminology.courseLabel}
         onClose={() => setIsTranscriptOpen(false)}
         onSelectSemester={setTranscriptSemester}

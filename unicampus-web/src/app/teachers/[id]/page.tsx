@@ -27,7 +27,7 @@ import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { adminService } from "@/lib/services/adminService";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { StudentInquiryModal } from "@/components/inquiries/StudentInquiryModal";
-import type { Department, Profile, Subject } from "@/types/admin";
+import type { Department, Profile, Semester, Subject } from "@/types/admin";
 
 function getFacultyInitials(fullName: string): string {
   const cleaned = fullName
@@ -55,6 +55,7 @@ export default function TeacherProfilePage() {
   const [liveProfiles, setLiveProfiles] = useState<Profile[]>([]);
   const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
   const [liveSubjects, setLiveSubjects] = useState<Subject[]>([]);
+  const [liveSemesters, setLiveSemesters] = useState<Semester[]>([]);
   const [isInquiryOpen, setIsInquiryOpen] = useState(false);
   const [toast, setToast] = useState<{ open: boolean; message: string; tone: ToastTone }>({
     open: false,
@@ -67,6 +68,7 @@ export default function TeacherProfilePage() {
       setLiveProfiles(adminService.getProfiles());
       setLiveDepartments(adminService.getDepartments());
       setLiveSubjects(adminService.getSubjects());
+      setLiveSemesters(adminService.getSemesters());
     };
     queueMicrotask(sync);
     void adminService.hydrateFromSupabase().then((hydrated) => {
@@ -92,9 +94,36 @@ export default function TeacherProfilePage() {
   );
 
   const student = useMemo(
-    () => resolveStudentIdentity(currentUser, isDemoMode, liveDepartments),
-    [currentUser, isDemoMode, liveDepartments]
+    () =>
+      resolveStudentIdentity(
+        currentUser,
+        isDemoMode,
+        liveDepartments,
+        adminService.getPrograms(),
+        liveSubjects
+      ),
+    [currentUser, isDemoMode, liveDepartments, liveSubjects]
   );
+
+  const activeTermLabel = useMemo(() => {
+    if (isDemoMode) return ACTIVE_TERM;
+    const matchedDept = liveDepartments.find(
+      (d) =>
+        d.code.toLowerCase() === (teacher?.departmentCode || "").toLowerCase() ||
+        d.name.toLowerCase() === (teacher?.department || "").toLowerCase()
+    );
+    const deptSems = matchedDept
+      ? liveSemesters.filter((s) => s.department_id === matchedDept.id)
+      : liveSemesters;
+    return deptSems[0]?.name || student.semester || "Current Academic Term";
+  }, [
+    isDemoMode,
+    liveDepartments,
+    liveSemesters,
+    student.semester,
+    teacher?.department,
+    teacher?.departmentCode,
+  ]);
 
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
@@ -394,7 +423,7 @@ export default function TeacherProfilePage() {
                   {teacher.isLeadership ? "Academic Courses & Seminars" : "Courses Taught (Current Semester)"}
                 </h2>
                 <p className="text-xs text-fg-muted mt-0.5">
-                  Enrolled student cohorts for {ACTIVE_TERM}
+                  Enrolled student cohorts for {activeTermLabel}
                 </p>
               </div>
               <span className="font-sans tabular-nums text-xs font-semibold text-brand bg-brand-soft px-2.5 py-1 rounded-full border border-brand/20 shrink-0 whitespace-nowrap">

@@ -1,4 +1,9 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../../core/i18n.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
@@ -10,11 +15,29 @@ import 'profile_screen.dart';
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
+  static const String biometricStorageKey = 'uc_biometric_unlock';
+
+  @visibleForTesting
+  static Future<String?> Function(String key)? testBiometricReadOverride;
+
+  @visibleForTesting
+  static Future<void> Function(String key, String value)?
+      testBiometricWriteOverride;
+
+  @visibleForTesting
+  static void resetBiometricOverridesForTesting() {
+    testBiometricReadOverride = null;
+    testBiometricWriteOverride = null;
+  }
+
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
+  static bool get _isFlutterTest =>
+      !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
   // Notification preferences
   bool _pushNotifications = true;
   bool _offlineCache = true;
@@ -48,6 +71,129 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _routineReminders = prefs['upcomingClassReminders'] as bool? ?? true;
       _messageAlerts = prefs['studentDirectMessages'] as bool? ?? true;
     }
+    _loadBiometricPreference();
+    if (SupabaseService.instance.isLiveMode) {
+      SupabaseService.instance
+          .fetchSystemSettings()
+          .then((_) {
+            if (mounted) setState(() {});
+          })
+          .catchError((e) {
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Could not refresh settings: $e')),
+              );
+            }
+          });
+    }
+  }
+
+  Future<void> _loadBiometricPreference() async {
+    String? raw;
+    try {
+      if (SettingsScreen.testBiometricReadOverride != null) {
+        raw = await SettingsScreen.testBiometricReadOverride!(
+          SettingsScreen.biometricStorageKey,
+        );
+      } else if (!_isFlutterTest) {
+        raw = await _secureStorage.read(key: SettingsScreen.biometricStorageKey);
+      }
+    } catch (_) {
+      raw = null;
+    }
+    if (!mounted || raw == null) return;
+    setState(() => _biometricUnlock = raw == 'true');
+  }
+
+  Future<void> _saveBiometricPreference(bool enabled) async {
+    final val = enabled ? 'true' : 'false';
+    try {
+      if (SettingsScreen.testBiometricWriteOverride != null) {
+        await SettingsScreen.testBiometricWriteOverride!(
+          SettingsScreen.biometricStorageKey,
+          val,
+        );
+      } else if (!_isFlutterTest) {
+        await _secureStorage.write(
+          key: SettingsScreen.biometricStorageKey,
+          value: val,
+        );
+      }
+    } catch (_) {}
+  }
+
+  void _openLanguageSelector(AppColors colors) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: colors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
+      ),
+      builder: (ctx) {
+        return ValueListenableBuilder<String>(
+          valueListenable: AppLocale.localeNotifier,
+          builder: (ctx, currentLoc, _) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.lg),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppLocale.tr('settings.language'),
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      AppLocale.pick(
+                        'Choose your preferred portal display language',
+                        'পোর্টালের পছন্দের ভাষা নির্বাচন করুন',
+                      ),
+                      style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    ListTile(
+                      minTileHeight: 52,
+                      leading: const Text('EN', style: TextStyle(fontWeight: FontWeight.w700)),
+                      title: const Text('English (BD)'),
+                      subtitle: const Text('Asia/Dhaka (UTC+6)'),
+                      trailing: currentLoc == 'en'
+                          ? Icon(Icons.check_circle, color: colors.brand)
+                          : const Icon(Icons.radio_button_unchecked),
+                      onTap: () async {
+                        AppHaptics.selection();
+                        await AppLocale.setLocale('en');
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                    ),
+                    const Divider(),
+                    ListTile(
+                      minTileHeight: 52,
+                      leading: const Text('বাং', style: TextStyle(fontWeight: FontWeight.w700)),
+                      title: const Text('বাংলা (BN)'),
+                      subtitle: const Text('এশিয়া/ঢাকা (UTC+6)'),
+                      trailing: currentLoc == 'bn'
+                          ? Icon(Icons.check_circle, color: colors.brand)
+                          : const Icon(Icons.radio_button_unchecked),
+                      onTap: () async {
+                        AppHaptics.selection();
+                        await AppLocale.setLocale('bn');
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Future<void> _syncNotificationPreferences() async {
@@ -69,7 +215,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       await supabase.updateProfile(uid, {'notification_preferences': merged});
       await AuthController.instance.refreshProfile();
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to sync preferences: $e')),
+      );
+    }
   }
 
   @override
@@ -77,20 +228,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final colors = context.appColors;
 
     return ListenableBuilder(
-      listenable: AuthController.instance,
+      listenable: Listenable.merge([
+        AuthController.instance,
+        AppLocale.localeNotifier,
+      ]),
       builder: (context, _) {
         final user = AuthController.instance.user;
+        final isStudent = AuthController.instance.currentRole == UserRole.student;
 
         return Scaffold(
           backgroundColor: colors.canvas,
           appBar: AppBar(
-            title: const Text('Portal Settings & Preferences'),
+            title: Text(
+              AppLocale.pick(
+                'Portal Settings & Preferences',
+                AppLocale.tr('settings.title'),
+              ),
+            ),
           ),
           body: ListView(
         padding: const EdgeInsets.all(AppSpacing.lg),
         children: [
           // Section 1: General & Appearance
-          _buildSectionHeader('General & Appearance', colors),
+          _buildSectionHeader(
+            AppLocale.pick('General & Appearance', 'সাধারণ ও থিম'),
+            colors,
+          ),
           const SizedBox(height: AppSpacing.sm),
           UcCard(
             padding: EdgeInsets.zero,
@@ -106,7 +269,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Appearance Theme',
+                              AppLocale.pick('Appearance Theme', 'অ্যাপ থিম'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -117,7 +280,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Select app color interface mode',
+                              AppLocale.pick(
+                                'Select app color interface mode',
+                                'অ্যাপের রঙের ধরন নির্বাচন করুন',
+                              ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 12, color: colors.fgMuted),
@@ -136,7 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       horizontal: AppSpacing.md, vertical: 2),
                   leading: Icon(Icons.person_outline, color: colors.brand),
                   title: Text(
-                    'Profile Account',
+                    AppLocale.pick('Profile Account', 'প্রোফাইল অ্যাকাউন্ট'),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -144,7 +310,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    '${user.name} • ID: ${user.campusId}',
+                    user.name.isNotEmpty
+                        ? '${user.name}${user.campusId.isNotEmpty ? ' • ID: ${user.campusId}' : ''}'
+                        : AppLocale.pick('Not signed in', 'সাইন ইন করা নেই'),
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   trailing: Icon(Icons.chevron_right, color: colors.fgMuted),
@@ -168,7 +336,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       horizontal: AppSpacing.md, vertical: 2),
                   leading: Icon(Icons.language_outlined, color: colors.brand),
                   title: Text(
-                    'Language & Regional',
+                    AppLocale.tr('settings.language'),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -176,18 +344,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'English (BD) • Asia/Dhaka (UTC+6)',
+                    '${AppLocale.displayName} • Asia/Dhaka (UTC+6)',
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   trailing: Icon(Icons.chevron_right, color: colors.fgMuted),
                   onTap: () {
                     AppHaptics.light();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                            'Region locked to English (BD) • Asia/Dhaka (UTC+6)'),
-                      ),
-                    );
+                    _openLanguageSelector(colors);
                   },
                 ),
               ],
@@ -196,7 +359,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: AppSpacing.xl),
 
           // Section 2: Notifications & Alerts
-          _buildSectionHeader('Notifications & Alerts', colors),
+          _buildSectionHeader(
+            AppLocale.pick('Notifications & Alerts', 'বিজ্ঞপ্তি ও সতর্কতা'),
+            colors,
+          ),
           const SizedBox(height: AppSpacing.sm),
           UcCard(
             padding: EdgeInsets.zero,
@@ -204,7 +370,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 SwitchListTile(
                   title: Text(
-                    'Push Notifications',
+                    AppLocale.pick('Push Notifications', 'পুশ বিজ্ঞপ্তি'),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -212,7 +378,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Master alert trigger for exams and schedules',
+                    AppLocale.pick(
+                      'Master alert trigger for exams and schedules',
+                      'পরীক্ষা ও সময়সূচির প্রধান সতর্কতা নিয়ন্ত্রণ',
+                    ),
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _pushNotifications,
@@ -226,7 +395,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const Divider(),
                 SwitchListTile(
                   title: Text(
-                    'Offline Routine & Cache',
+                    AppLocale.pick('Offline Routine & Cache', 'অফলাইন রুটিন ও ক্যাশ'),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -234,7 +403,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Store PDFs, notices, and routine locally',
+                    AppLocale.pick(
+                      'Store PDFs, notices, and routine locally',
+                      'পিডিএফ, নোটিশ ও রুটিন লোকালি সংরক্ষণ করুন',
+                    ),
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _offlineCache,
@@ -248,7 +420,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const Divider(),
                 SwitchListTile(
                   title: Text(
-                    'Urgent Campus Notices',
+                    AppLocale.pick('Urgent Campus Notices', 'জরুরি ক্যাম্পাস নোটিশ'),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -256,7 +428,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Emergency announcements from Registrar',
+                    AppLocale.pick(
+                      'Emergency announcements from Registrar',
+                      'রেজিস্ট্রার অফিসের জরুরি ঘোষণা',
+                    ),
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _urgentNotices,
@@ -270,7 +445,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const Divider(),
                 SwitchListTile(
                   title: Text(
-                    'Class Routine Reminders',
+                    AppLocale.pick('Class Routine Reminders', 'ক্লাস রুটিন রিমাইন্ডার'),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -278,7 +453,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    '15 minutes before scheduled lectures',
+                    isStudent
+                        ? AppLocale.pick(
+                            '15 minutes before scheduled lectures',
+                            'নির্ধারিত ক্লাসের ১৫ মিনিট আগে',
+                          )
+                        : AppLocale.pick(
+                            '15 minutes before scheduled sessions',
+                            'নির্ধারিত সেশনের ১৫ মিনিট আগে',
+                          ),
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _routineReminders,
@@ -292,7 +475,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const Divider(),
                 SwitchListTile(
                   title: Text(
-                    'Direct Messages & Mentions',
+                    AppLocale.pick('Direct Messages & Mentions', 'সরাসরি বার্তা ও মেনশন'),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -300,7 +483,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Real-time chat messages from peers and faculty',
+                    AppLocale.pick(
+                      'Real-time chat messages from peers and faculty',
+                      'সহপাঠী ও শিক্ষকদের রিয়েল-টাইম চ্যাট বার্তা',
+                    ),
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _messageAlerts,
@@ -317,7 +503,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: AppSpacing.xl),
 
           // Section 3: Storage & Security
-          _buildSectionHeader('Storage & Security', colors),
+          _buildSectionHeader(
+            AppLocale.pick('Storage & Security', 'স্টোরেজ ও নিরাপত্তা'),
+            colors,
+          ),
           const SizedBox(height: AppSpacing.sm),
           UcCard(
             padding: EdgeInsets.zero,
@@ -325,7 +514,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 SwitchListTile(
                   title: Text(
-                    'Biometric Fingerprint Unlock',
+                    AppLocale.pick(
+                      'Biometric Fingerprint Unlock',
+                      'বায়োমেট্রিক ফিঙ্গারপ্রিন্ট আনলক',
+                    ),
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -333,7 +525,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Fast secure biometric app authentication',
+                    AppLocale.pick(
+                      'Fast secure biometric app authentication',
+                      'দ্রুত ও নিরাপদ বায়োমেট্রিক অ্যাপ নিরাপত্তা',
+                    ),
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _biometricUnlock,
@@ -341,11 +536,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _biometricUnlock = val);
+                    _saveBiometricPreference(val);
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text(val
-                            ? 'Biometric app lock enabled'
-                            : 'Biometric app lock disabled'),
+                            ? AppLocale.pick(
+                                'Biometric app lock enabled',
+                                'বায়োমেট্রিক অ্যাপ লক চালু হয়েছে',
+                              )
+                            : AppLocale.pick(
+                                'Biometric app lock disabled',
+                                'বায়োমেট্রিক অ্যাপ লক বন্ধ হয়েছে',
+                              )),
                         duration: const Duration(seconds: 2),
                       ),
                     );
@@ -366,7 +568,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Local Storage Cache',
+                                  AppLocale.pick(
+                                    'Local Storage Cache',
+                                    'লোকাল স্টোরেজ ক্যাশ',
+                                  ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -378,8 +583,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 const SizedBox(height: 2),
                                 Text(
                                   _cacheCleared
-                                      ? '0.0 KB stored on device'
-                                      : '42.8 MB stored on device',
+                                      ? AppLocale.pick(
+                                          'Local cache cleared',
+                                          'লোকাল ক্যাশ পরিষ্কার হয়েছে',
+                                        )
+                                      : AppLocale.pick(
+                                          'Session cache active (managed by OS)',
+                                          'সেশন ক্যাশ সক্রিয় (ওএস দ্বারা পরিচালিত)',
+                                        ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -399,14 +610,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     AppHaptics.success();
                                     setState(() => _cacheCleared = true);
                                     ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
+                                      SnackBar(
                                         content: Text(
-                                            'Cache cleared successfully (42.8 MB freed)'),
+                                          AppLocale.pick(
+                                            'Cache cleared successfully',
+                                            'ক্যাশ সফলভাবে পরিষ্কার হয়েছে',
+                                          ),
+                                        ),
                                       ),
                                     );
                                   },
                             child: Text(
-                              _cacheCleared ? 'Cleared' : 'Clear Cache',
+                              _cacheCleared
+                                  ? AppLocale.pick('Cleared', 'পরিষ্কার')
+                                  : AppLocale.pick('Clear Cache', 'ক্যাশ মুছুন'),
                               style: TextStyle(
                                 fontWeight: FontWeight.w700,
                                 color: _cacheCleared
@@ -429,13 +646,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         child: Column(
                           children: [
                             _buildCacheRow('PDFs & Slides',
-                                _cacheCleared ? '0.0 KB' : '28.4 MB', colors),
+                                _cacheCleared ? 'Cleared' : 'On-demand', colors),
                             const SizedBox(height: 4),
                             _buildCacheRow('Routine & Notices',
-                                _cacheCleared ? '0.0 KB' : '6.2 MB', colors),
+                                _cacheCleared ? 'Cleared' : 'On-demand', colors),
                             const SizedBox(height: 4),
                             _buildCacheRow('Avatars & Media',
-                                _cacheCleared ? '0.0 KB' : '8.2 MB', colors),
+                                _cacheCleared ? 'Cleared' : 'On-demand', colors),
                           ],
                         ),
                       ),
@@ -482,7 +699,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         'v1.0.0+1 Stable',
                         style: TextStyle(
                           fontFamily: 'monospace',
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.w700,
                           color: colors.brand,
                         ),
@@ -492,13 +709,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Dhaka City College Information Systems & IT Division',
+                  '${SupabaseService.instance.institutionName} Information Systems & IT Division',
                   style: TextStyle(fontSize: 12, color: colors.fgMuted),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   'Calm Campus Option A Indigo Design System',
-                  style: TextStyle(fontSize: 11, color: colors.fgSubtle),
+                  style: TextStyle(fontSize: 12, color: colors.fgSubtle),
                 ),
               ],
             ),
@@ -524,10 +741,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildThemeSelector(AppColors colors) {
-    final themeLabels = ['System', 'Light', 'Dark'];
+    final themeLabels = [
+      AppLocale.pick('System', 'সিস্টেম'),
+      AppLocale.pick('Light', 'লাইট'),
+      AppLocale.pick('Dark', 'ডার্ক'),
+    ];
 
     return Container(
-      height: 32,
+      height: 38,
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
         color: colors.surface2,
@@ -561,7 +782,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Text(
                 themeLabels[idx],
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                   color: isSelected ? colors.fg : colors.fgMuted,
                 ),
@@ -582,7 +803,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11, color: colors.fgMuted),
+            style: TextStyle(fontSize: 12, color: colors.fgMuted),
           ),
         ),
         const SizedBox(width: AppSpacing.sm),
@@ -590,7 +811,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           size,
           style: TextStyle(
             fontFamily: 'monospace',
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: FontWeight.w600,
             color: colors.fg,
           ),

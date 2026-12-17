@@ -8,10 +8,12 @@ import type { TeacherWage } from "@/types/admin";
 interface PayrollKpiStripProps {
   currentMonthWage: TeacherWage | undefined;
   ytdDisbursedTotal: number;
+  fiscalYear?: string;
   primaryPayoutMethod: {
     channel: string;
     details: string;
   };
+  contractualBaseSalary?: number | null;
   isDemoMode?: boolean;
   onManagePayout: () => void;
 }
@@ -19,17 +21,25 @@ interface PayrollKpiStripProps {
 export function PayrollKpiStrip({
   currentMonthWage,
   ytdDisbursedTotal,
+  fiscalYear = String(new Date().getFullYear()),
   primaryPayoutMethod,
-  isDemoMode = false,
+  contractualBaseSalary = null,
+  isDemoMode: _isDemoMode = false,
   onManagePayout,
 }: PayrollKpiStripProps) {
-  const currentNet = currentMonthWage?.net_amount ?? (isDemoMode ? 85000 : 0);
-  const currentBase = currentMonthWage?.base_amount ?? (isDemoMode ? 80000 : 0);
-  const currentAllowances = currentMonthWage?.allowances ?? (isDemoMode ? 10000 : 0);
-  const currentDeductions = currentMonthWage?.deductions ?? (isDemoMode ? 5000 : 0);
+  const hasConfiguredBase =
+    typeof contractualBaseSalary === "number" &&
+    Number.isFinite(contractualBaseSalary) &&
+    contractualBaseSalary > 0;
+  const currentNet = currentMonthWage?.net_amount ?? 0;
+  const currentBase =
+    currentMonthWage?.base_amount ??
+    (hasConfiguredBase ? contractualBaseSalary : 0);
+  const currentAllowances = currentMonthWage?.allowances ?? 0;
+  const currentDeductions = currentMonthWage?.deductions ?? 0;
   const isDisbursed = currentMonthWage?.status === "Disbursed";
   const currentMonthLabel =
-    currentMonthWage?.month ?? (isDemoMode ? "November 2026" : "No cycle recorded");
+    currentMonthWage?.month ?? "No cycle recorded";
   const grossSplitTotal = currentBase + currentAllowances;
   const basePct =
     grossSplitTotal > 0 ? Math.round((currentBase / grossSplitTotal) * 100) : 0;
@@ -96,7 +106,7 @@ export function PayrollKpiStrip({
             BDT ৳<CountUp to={ytdDisbursedTotal} duration={0.8} />
           </div>
           <p className="mt-1 text-xs text-fg-muted">
-            Sum of all disbursed net salaries (2026)
+            Sum of all disbursed net salaries ({fiscalYear})
           </p>
         </div>
 
@@ -122,7 +132,9 @@ export function PayrollKpiStrip({
             Base ৳{currentBase.toLocaleString()} + Allowances ৳{currentAllowances.toLocaleString()}
           </div>
           <p className="mt-1 text-xs text-fg-muted">
-            Standard contractual compensation split
+            {!currentMonthWage && hasConfiguredBase
+              ? "Configured contractual base (no cycle recorded)"
+              : "Standard contractual compensation split"}
           </p>
         </div>
 

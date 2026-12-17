@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
-import type { BillingModel, CreditMode } from "@/types/admin";
+import type { BillingModel, CreditMode, GradingScale } from "@/types/admin";
 import type { 
   AdvisingCourse, 
   SelectedRegistrationItem, 
@@ -26,6 +26,8 @@ interface SelectedCoursesBasketProps {
   clashes: AdvisingClash[];
   status: "draft" | "submitted" | "approved";
   hasHold?: boolean;
+  cgpa?: number | null;
+  gradingScale?: GradingScale;
   minCredits?: number;
   maxCredits?: number;
   honorMaxCredits?: number;
@@ -45,6 +47,8 @@ export function SelectedCoursesBasket({
   clashes,
   status,
   hasHold = false,
+  cgpa = null,
+  gradingScale = "cgpa_4",
   minCredits = 12.0,
   maxCredits = 21.0,
   honorMaxCredits = 24.0,
@@ -57,8 +61,17 @@ export function SelectedCoursesBasket({
   onWithdraw,
   onOpenSlip,
 }: SelectedCoursesBasketProps) {
-  const MAX_CREDITS = Math.max(honorMaxCredits || maxCredits || 24.0, 1);
-  const REGULAR_MAX_CREDITS = maxCredits > 0 ? maxCredits : 21.0;
+  const honorThreshold = gradingScale === "gpa_5" ? 4.5 : 3.75;
+  const hasHonorExemption =
+    typeof cgpa === "number" &&
+    Number.isFinite(cgpa) &&
+    cgpa >= honorThreshold &&
+    honorMaxCredits > maxCredits;
+  const REGULAR_MAX_CREDITS = maxCredits >= 0 ? maxCredits : 21.0;
+  const MAX_CREDITS = Math.max(
+    hasHonorExemption ? honorMaxCredits : REGULAR_MAX_CREDITS,
+    0
+  );
   const MIN_FULL_TIME_CREDITS = Math.max(0, minCredits);
 
   // Resolve detailed items
@@ -81,7 +94,10 @@ export function SelectedCoursesBasket({
 
   const totalCredits = details.reduce((sum, item) => sum + item.credits, 0);
   const lockedCount = details.filter((d) => d.isLocked).length;
-  const creditPercent = Math.min(100, Math.round((totalCredits / MAX_CREDITS) * 100));
+  const creditPercent =
+    MAX_CREDITS > 0
+      ? Math.min(100, Math.round((totalCredits / MAX_CREDITS) * 100))
+      : 0;
   const hasClashes = clashes.length > 0;
   const isCreditOverload = totalCredits > MAX_CREDITS;
   const isBelowMin =
@@ -278,7 +294,7 @@ export function SelectedCoursesBasket({
                       disabled={hasHold}
                       onClick={() => onRemoveItem(item.courseCode)}
                       aria-label={`Remove ${item.courseCode}`}
-                      className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-lg text-fg-muted hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-danger/80 hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

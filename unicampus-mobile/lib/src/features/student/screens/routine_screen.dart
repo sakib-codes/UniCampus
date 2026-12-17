@@ -9,16 +9,20 @@ import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../auth/controllers/auth_controller.dart';
 import 'materials_screen.dart';
 
 class _DayInfo {
+  final int dayOfWeek;
   final String dayName;
   final String shortName;
   final int dateNumber;
   final int classCount;
 
   const _DayInfo({
+    required this.dayOfWeek,
     required this.dayName,
     required this.shortName,
     required this.dateNumber,
@@ -51,21 +55,80 @@ class _StudyCircleItem {
 class RoutineScreen extends StatefulWidget {
   const RoutineScreen({super.key});
 
+  @visibleForTesting
+  static double computeTotalHours(List<RoutineSlot> slots) {
+    var totalMinutes = 0;
+    for (final slot in slots) {
+      final start = AdvisingEngine.parseTimeMinutes(slot.startTime);
+      final end = AdvisingEngine.parseTimeMinutes(slot.endTime);
+      if (start >= 0 && end > start) {
+        totalMinutes += (end - start);
+      } else {
+        totalMinutes += 90;
+      }
+    }
+    return totalMinutes / 60.0;
+  }
+
+  @visibleForTesting
+  static List<RoutineSlot> filterRoutinesForStudent(
+    List<Map<String, dynamic>> rawRows, {
+    String? sectionName,
+    List<Map<String, dynamic>> advisingSubmissions = const [],
+  }) {
+    final advisedSectionByCourse = <String, String>{};
+    for (final rawSub in advisingSubmissions) {
+      final st = (rawSub['status'] ?? '').toString().trim().toLowerCase();
+      if (st != 'approved' && st != 'submitted') continue;
+      final parsed = AdvisingSubmission.fromSupabase(rawSub);
+      for (final item in parsed.items) {
+        final normCode = AdvisingEngine.normalizeCourseCode(item.courseCode);
+        if (normCode.isEmpty) continue;
+        final secPart = item.sectionId.contains('-sec-')
+            ? item.sectionId.split('-sec-').last
+            : item.sectionId;
+        final secSlug = AdvisingEngine.deriveSectionSlug(secPart);
+        if (secSlug.isNotEmpty) {
+          advisedSectionByCourse[normCode] = secSlug;
+        }
+      }
+    }
+
+    final studentSec = (sectionName ?? '').trim();
+    final studentSecSlug = studentSec.isNotEmpty
+        ? AdvisingEngine.deriveSectionSlug(studentSec)
+        : '';
+
+    final filtered = <RoutineSlot>[];
+    for (final row in rawRows) {
+      final slot = RoutineSlot.fromSupabase(row);
+      final normCode = AdvisingEngine.normalizeCourseCode(slot.courseCode);
+      final rawSec = (row['section'] ?? '').toString().trim();
+      final rowSecSlug =
+          rawSec.isNotEmpty ? AdvisingEngine.deriveSectionSlug(rawSec) : '';
+
+      final advisedSlug = advisedSectionByCourse[normCode];
+      if (advisedSlug != null && advisedSlug.isNotEmpty) {
+        if (rowSecSlug.isNotEmpty && rowSecSlug != advisedSlug) continue;
+      } else if (studentSecSlug.isNotEmpty &&
+          rowSecSlug.isNotEmpty &&
+          rowSecSlug != 'general' &&
+          rowSecSlug != studentSecSlug) {
+        continue;
+      }
+      filtered.add(slot);
+    }
+    return filtered;
+  }
+
   @override
   State<RoutineScreen> createState() => _RoutineScreenState();
 }
 
 class _RoutineScreenState extends State<RoutineScreen> {
-  int _selectedDayIndex = 4; // Defaults to Thursday
+  int _selectedDayOfWeek = 4; // Defaults to Thursday
   int _modeIndex = 0; // 0 = Classes, 1 = Peer Circles
-
-  static const List<_DayInfo> _baseDays = [
-    _DayInfo(dayName: 'Sunday', shortName: 'Sun', dateNumber: 18, classCount: 3),
-    _DayInfo(dayName: 'Monday', shortName: 'Mon', dateNumber: 19, classCount: 4),
-    _DayInfo(dayName: 'Tuesday', shortName: 'Tue', dateNumber: 20, classCount: 3),
-    _DayInfo(dayName: 'Wednesday', shortName: 'Wed', dateNumber: 21, classCount: 4),
-    _DayInfo(dayName: 'Thursday', shortName: 'Thu', dateNumber: 22, classCount: 3),
-  ];
+  bool _hasUserSelectedDay = false;
 
   late final List<_StudyCircleItem> _studyCircles;
   List<RoutineSlot> _liveRoutines = const [];
@@ -73,73 +136,45 @@ class _RoutineScreenState extends State<RoutineScreen> {
   StreamSubscription<List<Map<String, dynamic>>>? _swapsSub;
   bool _isLoading = false;
 
-  List<_DayInfo> get _days {
-    if (!SupabaseService.instance.isLiveMode) return _baseDays;
-    final hasFriSat =
-        _liveRoutines.any((r) => r.dayOfWeek == 5 || r.dayOfWeek == 6);
-    final base = <_DayInfo>[
-      for (int i = 0; i < _baseDays.length; i++)
+  List<_DayInfo> _buildDays(List<String> weeklyHolidays) {
+    final now = DateTime.now();
+    final sunday = now.subtract(Duration(days: now.weekday % 7));
+    final isLive = SupabaseService.instance.isLiveMode;
+    final sourceSlots = isLive ? _liveRoutines : MockData.todayRoutine;
+    final activeIndices = BdCalendar.getActiveWorkingDayIndices(weeklyHolidays);
+    final dayIndices = <int>{
+      ...activeIndices,
+      if (isLive) ...sourceSlots.map((r) => r.dayOfWeek),
+    }.toList()
+      ..sort();
+    if (dayIndices.isEmpty) {
+      dayIndices.addAll(BdCalendar.defaultWorkingDayIndices);
+    }
+    return [
+      for (final dayIdx in dayIndices)
         _DayInfo(
-          dayName: _baseDays[i].dayName,
-          shortName: _baseDays[i].shortName,
-          dateNumber: _baseDays[i].dateNumber,
-          classCount: _liveRoutines.where((r) => r.dayOfWeek == i).length,
+          dayOfWeek: dayIdx,
+          dayName: BdCalendar.fullDayName(dayIdx),
+          shortName: BdCalendar.shortDayName(dayIdx),
+          dateNumber: sunday.add(Duration(days: dayIdx)).day,
+          classCount: sourceSlots.where((r) => r.dayOfWeek == dayIdx).length,
         ),
-      if (hasFriSat) ...[
-        _DayInfo(
-          dayName: 'Friday',
-          shortName: 'Fri',
-          dateNumber: 23,
-          classCount: _liveRoutines.where((r) => r.dayOfWeek == 5).length,
-        ),
-        _DayInfo(
-          dayName: 'Saturday',
-          shortName: 'Sat',
-          dateNumber: 24,
-          classCount: _liveRoutines.where((r) => r.dayOfWeek == 6).length,
-        ),
-      ],
     ];
-    return base;
   }
 
   @override
   void initState() {
     super.initState();
-    _studyCircles = [
-      _StudyCircleItem(
-        id: 'sc-1',
-        courseCode: 'CSE-3101',
-        topic: 'Raft Consensus & Distributed Log Replication',
-        timeAndRoom: 'Wednesday 03:00 PM – 04:30 PM (Lab 4 Available)',
-        host: 'Tanvir Ahmed',
-        currentPeers: 4,
-        maxPeers: 6,
-        isJoined: true,
-      ),
-      _StudyCircleItem(
-        id: 'sc-2',
-        courseCode: 'CSE-3205',
-        topic: 'Microservices Architecture & gRPC Deep-Dive',
-        timeAndRoom: 'Thursday 04:00 PM – 05:30 PM (Discussion Room 2)',
-        host: 'Sadia Afrin',
-        currentPeers: 5,
-        maxPeers: 6,
-      ),
-      _StudyCircleItem(
-        id: 'sc-3',
-        courseCode: 'CSE-3102',
-        topic: 'B-Tree Indexing & Query Optimization Workshop',
-        timeAndRoom: 'Friday 10:00 AM – 11:30 AM (Online Meet)',
-        host: 'Fahim Shahriar',
-        currentPeers: 3,
-        maxPeers: 5,
-      ),
-    ];
+    _studyCircles = [];
 
     if (SupabaseService.instance.isLiveMode) {
-      _selectedDayIndex = DateTime.now().weekday % 7;
-      if (_selectedDayIndex > 4) _selectedDayIndex = 0;
+      final todayIdx = DateTime.now().weekday % 7;
+      final active = BdCalendar.getActiveWorkingDayIndices(
+        SupabaseService.instance.weeklyHolidays,
+      );
+      _selectedDayOfWeek = active.contains(todayIdx)
+          ? todayIdx
+          : (active.isNotEmpty ? active.first : 0);
       _loadLiveRoutine();
     }
   }
@@ -152,15 +187,37 @@ class _RoutineScreenState extends State<RoutineScreen> {
 
     setState(() => _isLoading = true);
     try {
-      final rows = await supabase.fetchClassRoutines(
-        departmentName: user.department != 'General' ? user.department : null,
-        semesterName: user.semesterName,
-      );
-      final swaps = await supabase.fetchSectionSwapRequests(studentProfileId: uid);
+      final results = await Future.wait([
+        supabase.fetchClassRoutines(
+          departmentName: user.department != 'General' ? user.department : null,
+          semesterName: user.semesterName,
+        ),
+        supabase.fetchSectionSwapRequests(studentProfileId: uid),
+        supabase.fetchAdvisingSubmissions(studentProfileId: uid),
+        supabase.fetchSystemSettings(),
+      ]);
       if (!mounted) return;
+      final rows = results[0] as List<Map<String, dynamic>>;
+      final swaps = results[1] as List<Map<String, dynamic>>;
+      final advisingSubs = results[2] as List<Map<String, dynamic>>;
+      final loaded = RoutineScreen.filterRoutinesForStudent(
+        rows,
+        sectionName: user.sectionName,
+        advisingSubmissions: advisingSubs,
+      );
       setState(() {
-        _liveRoutines = rows.map(RoutineSlot.fromSupabase).toList();
+        _liveRoutines = loaded;
         _swapRequests = List<Map<String, dynamic>>.from(swaps);
+        if (!_hasUserSelectedDay) {
+          final todayIdx = DateTime.now().weekday % 7;
+          final active = BdCalendar.getActiveWorkingDayIndices(
+            supabase.weeklyHolidays,
+          );
+          final hasTodaySlot = loaded.any((r) => r.dayOfWeek == todayIdx);
+          _selectedDayOfWeek = (active.contains(todayIdx) || hasTodaySlot)
+              ? todayIdx
+              : (active.isNotEmpty ? active.first : 0);
+        }
       });
 
       _swapsSub?.cancel();
@@ -185,89 +242,109 @@ class _RoutineScreenState extends State<RoutineScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final days = _days;
-    final safeIdx = _selectedDayIndex.clamp(0, days.length - 1);
-    final currentDay = days[safeIdx];
+    return ValueListenableBuilder<AdminSystemSettingsData>(
+      valueListenable: SupabaseService.instance.systemSettingsNotifier,
+      builder: (context, settings, _) {
+        final days = _buildDays(settings.weeklyHolidays);
+        final matchIdx =
+            days.indexWhere((d) => d.dayOfWeek == _selectedDayOfWeek);
+        final safeIdx = matchIdx >= 0 ? matchIdx : 0;
+        final currentDay = days[safeIdx];
+        final isLive = SupabaseService.instance.isLiveMode;
+        final daySlots = isLive
+            ? _liveRoutines
+                .where((r) => r.dayOfWeek == currentDay.dayOfWeek)
+                .toList()
+            : MockData.todayRoutine
+                .where((r) => r.dayOfWeek == currentDay.dayOfWeek)
+                .toList();
+        final dayHours = RoutineScreen.computeTotalHours(daySlots);
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: AppSpacing.md),
-                // 1. Weekday Pill Strip
-                _buildWeekdayPillStrip(colors),
-                const SizedBox(height: AppSpacing.md),
+        return Scaffold(
+          backgroundColor: colors.canvas,
+          body: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(height: AppSpacing.md),
+                    // 1. Weekday Pill Strip
+                    _buildWeekdayPillStrip(colors, days, safeIdx),
+                    const SizedBox(height: AppSpacing.md),
 
-                // 2. Mode Switch: Classes vs Peer Circles
-                _buildModeSwitch(colors),
-                const SizedBox(height: AppSpacing.md),
+                    // 2. Mode Switch: Classes vs Peer Circles
+                    _buildModeSwitch(colors),
+                    const SizedBox(height: AppSpacing.md),
 
-                // 3. Section Header
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _modeIndex == 0
-                              ? '${currentDay.dayName} Schedule'
-                              : 'Peer Study Circles',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: colors.fg,
+                    // 3. Section Header
+                    Padding(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _modeIndex == 0
+                                  ? '${currentDay.dayName} Schedule'
+                                  : 'Peer Study Circles',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: colors.fg,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Flexible(
-                        child: Text(
-                          _modeIndex == 0
-                              ? '${currentDay.classCount} Classes • ${(currentDay.classCount * 1.5).toStringAsFixed(1)} Hours'
-                              : '${_studyCircles.length} Active Circles',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: colors.fgMuted,
+                          const SizedBox(width: AppSpacing.sm),
+                          Flexible(
+                            child: Text(
+                              _modeIndex == 0
+                                  ? '${daySlots.length} Classes • ${dayHours.toStringAsFixed(1)} Hours'
+                                  : '${_studyCircles.length} Active Circles',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: colors.fgMuted,
+                              ),
+                            ),
                           ),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
                 ),
-                const SizedBox(height: AppSpacing.md),
-              ],
-            ),
-          ),
+              ),
 
-          // Content body based on mode
-          if (_modeIndex == 0)
-            _buildClassesSliverList(colors)
-          else
-            _buildPeerCirclesSliverList(colors),
+              // Content body based on mode
+              if (_modeIndex == 0)
+                _buildClassesSliverList(colors, daySlots)
+              else
+                _buildPeerCirclesSliverList(colors),
 
-          // Bottom clearance for the floating BottomNavBar (extendBody: true)
-          SliverToBoxAdapter(
-            child: SizedBox(
-              height: MediaQuery.paddingOf(context).bottom + 96,
-            ),
+              // Bottom clearance for the floating BottomNavBar (extendBody: true)
+              SliverToBoxAdapter(
+                child: SizedBox(
+                  height: MediaQuery.paddingOf(context).bottom + 96,
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
-  Widget _buildWeekdayPillStrip(AppColors colors) {
-    final days = _days;
+  Widget _buildWeekdayPillStrip(
+    AppColors colors,
+    List<_DayInfo> days,
+    int safeIdx,
+  ) {
     return SizedBox(
       height: 68,
       child: ListView.separated(
@@ -277,7 +354,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
         separatorBuilder: (context, index) => const SizedBox(width: AppSpacing.sm),
         itemBuilder: (context, index) {
           final day = days[index];
-          final isSelected = index == _selectedDayIndex;
+          final isSelected = index == safeIdx;
 
           return Material(
             color: isSelected ? colors.brand : colors.surface,
@@ -286,7 +363,10 @@ class _RoutineScreenState extends State<RoutineScreen> {
               borderRadius: BorderRadius.circular(AppRadius.md),
               onTap: () {
                 AppHaptics.selection();
-                setState(() => _selectedDayIndex = index);
+                setState(() {
+                  _hasUserSelectedDay = true;
+                  _selectedDayOfWeek = day.dayOfWeek;
+                });
               },
               child: Container(
                 width: 58,
@@ -304,7 +384,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                     Text(
                       day.shortName,
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: isSelected ? Colors.white70 : colors.fgMuted,
                       ),
@@ -340,50 +420,12 @@ class _RoutineScreenState extends State<RoutineScreen> {
   }
 
   Widget _buildModeSwitch(AppColors colors) {
-    final modes = ['Classes', 'Peer Circles'];
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-      child: Container(
-        height: 40,
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: colors.surface2,
-          borderRadius: BorderRadius.circular(AppRadius.md),
-          border: Border.all(color: colors.line, width: 1.0),
-        ),
-        child: Row(
-          children: List.generate(modes.length, (idx) {
-            final isSelected = _modeIndex == idx;
-            return Expanded(
-              child: GestureDetector(
-                onTap: () {
-                  AppHaptics.selection();
-                  setState(() => _modeIndex = idx);
-                },
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: isSelected ? colors.surface : Colors.transparent,
-                    borderRadius: BorderRadius.circular(AppRadius.sm),
-                    border: isSelected
-                        ? Border.all(color: colors.line, width: 1.0)
-                        : null,
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    modes[idx],
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight:
-                          isSelected ? FontWeight.w700 : FontWeight.w500,
-                      color: isSelected ? colors.fg : colors.fgMuted,
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }),
-        ),
+      child: UcSegmentedTabs(
+        tabs: const ['Classes', 'Peer Circles'],
+        selectedIndex: _modeIndex,
+        onSelected: (idx) => setState(() => _modeIndex = idx),
       ),
     );
   }
@@ -487,10 +529,8 @@ class _RoutineScreenState extends State<RoutineScreen> {
   }
 
   void _showSectionSwapSheet(AppColors colors, List<RoutineSlot> slots) {
-    final courseOptions = slots.map((s) => s.courseCode).toSet().toList();
-    if (courseOptions.isEmpty) {
-      courseOptions.addAll(const ['CSE-3101', 'CSE-3103', 'CSE-3102']);
-    }
+    final sourceSlots = slots.isNotEmpty ? slots : _liveRoutines;
+    final courseOptions = sourceSlots.map((s) => s.courseCode).toSet().toList();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -512,22 +552,16 @@ class _RoutineScreenState extends State<RoutineScreen> {
     );
   }
 
-  Widget _buildClassesSliverList(AppColors colors) {
-    final isLive = SupabaseService.instance.isLiveMode;
-    final slots = isLive
-        ? _liveRoutines.where((r) => r.dayOfWeek == _selectedDayIndex).toList()
-        : MockData.todayRoutine;
+  Widget _buildClassesSliverList(AppColors colors, List<RoutineSlot> slots) {
+    if (_isLoading && slots.isEmpty) {
+      return const UcSliverLoadingIndicator();
+    }
 
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
       sliver: SliverList(
         delegate: SliverChildListDelegate([
-          if (_isLoading && slots.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (slots.isEmpty)
+          if (slots.isEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: AppSpacing.md),
               child: UcCard(
@@ -598,7 +632,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                                     TextSpan(
                                       text: slot.room,
                                       style: TextStyle(
-                                        fontSize: 11,
+                                        fontSize: 12,
                                         fontWeight: FontWeight.w600,
                                         color: colors.fg,
                                       ),
@@ -787,7 +821,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 11,
+                                      fontSize: 12,
                                       color: colors.fgMuted,
                                     ),
                                   ),
@@ -865,7 +899,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: colors.fg,
                   ),
@@ -966,7 +1000,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                             circle.courseCode,
                             style: TextStyle(
                               fontFamily: 'monospace',
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: colors.brand,
                             ),
@@ -989,7 +1023,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                               Text(
                                 '${circle.currentPeers + (circle.isJoined ? 1 : 0)} / ${circle.maxPeers} Peers',
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                   color: colors.fg,
                                 ),
@@ -1127,7 +1161,8 @@ class _SectionSwapSheet extends StatefulWidget {
 }
 
 class _SectionSwapSheetState extends State<_SectionSwapSheet> {
-  late String _selectedCourse;
+  String? _selectedCourse;
+  late final TextEditingController _manualCourseCtrl;
   late final TextEditingController _currentSecCtrl;
   late final TextEditingController _targetSlotCtrl;
   late final TextEditingController _reasonCtrl;
@@ -1136,15 +1171,17 @@ class _SectionSwapSheetState extends State<_SectionSwapSheet> {
   void initState() {
     super.initState();
     final user = AuthController.instance.user;
-    _selectedCourse = widget.courseOptions.first;
-    _currentSecCtrl =
-        TextEditingController(text: user.sectionName ?? 'Section A');
-    _targetSlotCtrl = TextEditingController(text: 'Section B • 10:45 AM');
+    _selectedCourse =
+        widget.courseOptions.isNotEmpty ? widget.courseOptions.first : null;
+    _manualCourseCtrl = TextEditingController();
+    _currentSecCtrl = TextEditingController(text: user.sectionName ?? '');
+    _targetSlotCtrl = TextEditingController();
     _reasonCtrl = TextEditingController();
   }
 
   @override
   void dispose() {
+    _manualCourseCtrl.dispose();
     _currentSecCtrl.dispose();
     _targetSlotCtrl.dispose();
     _reasonCtrl.dispose();
@@ -1193,26 +1230,41 @@ class _SectionSwapSheetState extends State<_SectionSwapSheet> {
                 style: TextStyle(fontSize: 12, color: colors.fgMuted),
               ),
               const SizedBox(height: AppSpacing.md),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: widget.courseOptions.map((c) {
-                  final isSel = _selectedCourse == c;
-                  return ChoiceChip(
-                    label: Text(c),
-                    selected: isSel,
-                    onSelected: (v) {
-                      if (v) setState(() => _selectedCourse = c);
-                    },
-                    selectedColor: colors.brandSoft,
-                  );
-                }).toList(),
-              ),
+              if (widget.courseOptions.isNotEmpty)
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: widget.courseOptions.map((c) {
+                    final isSel = _selectedCourse == c;
+                    return ChoiceChip(
+                      label: Text(c),
+                      selected: isSel,
+                      onSelected: (v) {
+                        if (v) setState(() => _selectedCourse = c);
+                      },
+                      selectedColor: colors.brandSoft,
+                    );
+                  }).toList(),
+                )
+              else
+                TextField(
+                  controller: _manualCourseCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Course Code',
+                    hintText: 'No scheduled courses — enter course code',
+                    filled: true,
+                    fillColor: colors.surface2,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                    ),
+                  ),
+                ),
               const SizedBox(height: AppSpacing.md),
               TextField(
                 controller: _currentSecCtrl,
                 decoration: InputDecoration(
                   labelText: 'Current Section',
+                  hintText: 'e.g. Section A',
                   filled: true,
                   fillColor: colors.surface2,
                   border: OutlineInputBorder(
@@ -1251,6 +1303,16 @@ class _SectionSwapSheetState extends State<_SectionSwapSheet> {
                 label: 'Submit Swap Request',
                 width: double.infinity,
                 onPressed: () async {
+                  final courseCode =
+                      (_selectedCourse ?? _manualCourseCtrl.text).trim();
+                  if (courseCode.isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Please select or enter a course code.'),
+                      ),
+                    );
+                    return;
+                  }
                   final reason = _reasonCtrl.text.trim().isEmpty
                       ? 'Schedule conflict adjustment'
                       : _reasonCtrl.text.trim();
@@ -1264,7 +1326,7 @@ class _SectionSwapSheetState extends State<_SectionSwapSheet> {
                         'student_name': user.name,
                         if (SupabaseService.isValidUuid(user.departmentId))
                           'department_id': user.departmentId,
-                        'course_code': _selectedCourse,
+                        'course_code': courseCode,
                         'current_section': _currentSecCtrl.text.trim(),
                         'requested_slot': _targetSlotCtrl.text.trim(),
                         'reason': reason,
@@ -1282,7 +1344,7 @@ class _SectionSwapSheetState extends State<_SectionSwapSheet> {
                   } else {
                     widget.onSubmittedLocal({
                       'id': 'swap_${DateTime.now().millisecondsSinceEpoch}',
-                      'course_code': _selectedCourse,
+                      'course_code': courseCode,
                       'current_section': _currentSecCtrl.text.trim(),
                       'requested_slot': _targetSlotCtrl.text.trim(),
                       'reason': reason,
@@ -1319,14 +1381,59 @@ class _ProposeStudySlotSheet extends StatefulWidget {
 }
 
 class _ProposeStudySlotSheetState extends State<_ProposeStudySlotSheet> {
-  String _selectedCourse = 'CSE-3101';
-  final TextEditingController _topicController =
-      TextEditingController(text: 'Distributed Storage Consensus');
-  String _selectedRoom = 'Lab 4 (Available)';
+  static const List<({int dayOfWeek, String value, String label})>
+      _candidateRoomOptions = [
+    (
+      dayOfWeek: 0,
+      value: 'Online Study Meet (Sun)',
+      label: 'Sunday 10:00 AM – Online Study Meet',
+    ),
+    (
+      dayOfWeek: 3,
+      value: 'Lab 4 (Available)',
+      label: 'Wednesday 03:00 PM – Lab 4',
+    ),
+    (
+      dayOfWeek: 4,
+      value: 'Discussion Room 2',
+      label: 'Thursday 04:00 PM – Discussion Room 2',
+    ),
+    (
+      dayOfWeek: 4,
+      value: 'Central Library Room 102',
+      label: 'Thursday 05:00 PM – Library Room 102',
+    ),
+    (
+      dayOfWeek: 5,
+      value: 'Online Google Meet',
+      label: 'Friday 10:00 AM – Online Meet',
+    ),
+    (
+      dayOfWeek: 6,
+      value: 'Seminar Room 201',
+      label: 'Saturday 11:00 AM – Seminar Room 201',
+    ),
+  ];
+
+  List<({int dayOfWeek, String value, String label})> get _roomOptions {
+    final holidays = SupabaseService.instance.weeklyHolidays;
+    final filtered = _candidateRoomOptions
+        .where((o) => !BdCalendar.isHoliday(o.dayOfWeek, holidays))
+        .toList();
+    return filtered.isNotEmpty
+        ? filtered
+        : [_candidateRoomOptions[1]];
+  }
+
+  String _selectedCourse = '';
+  final TextEditingController _courseController = TextEditingController();
+  final TextEditingController _topicController = TextEditingController();
+  late String _selectedRoom = _roomOptions.first.value;
   int _maxPeers = 6;
 
   @override
   void dispose() {
+    _courseController.dispose();
     _topicController.dispose();
     super.dispose();
   }
@@ -1382,24 +1489,18 @@ class _ProposeStudySlotSheetState extends State<_ProposeStudySlotSheet> {
                 ),
               ),
               const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                children: ['CSE-3101', 'CSE-3102', 'CSE-3205'].map((c) {
-                  final isSel = _selectedCourse == c;
-                  return ChoiceChip(
-                    label: Text(c),
-                    selected: isSel,
-                    onSelected: (val) {
-                      if (val) setState(() => _selectedCourse = c);
-                    },
-                    selectedColor: colors.brandSoft,
-                    labelStyle: TextStyle(
-                      color: isSel ? colors.brand : colors.fg,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 12,
-                    ),
-                  );
-                }).toList(),
+              TextField(
+                controller: _courseController,
+                onChanged: (v) => setState(() => _selectedCourse = v.trim()),
+                decoration: InputDecoration(
+                  hintText: 'Enter course code',
+                  filled: true,
+                  fillColor: colors.canvas,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    borderSide: BorderSide(color: colors.line),
+                  ),
+                ),
               ),
               const SizedBox(height: AppSpacing.md),
               Text(
@@ -1437,37 +1538,20 @@ class _ProposeStudySlotSheetState extends State<_ProposeStudySlotSheet> {
               const SizedBox(height: 6),
               DropdownButtonFormField<String>(
                 isExpanded: true,
-                initialValue: _selectedRoom,
-                items: const [
-                  DropdownMenuItem(
-                    value: 'Lab 4 (Available)',
-                    child: Text(
-                      'Wednesday 03:00 PM – Lab 4',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Discussion Room 2',
-                    child: Text(
-                      'Thursday 04:00 PM – Discussion Room 2',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Central Library Room 102',
-                    child: Text(
-                      'Thursday 05:00 PM – Library Room 102',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  DropdownMenuItem(
-                    value: 'Online Google Meet',
-                    child: Text(
-                      'Friday 10:00 AM – Online Meet',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
+                initialValue: _roomOptions.any((o) => o.value == _selectedRoom)
+                    ? _selectedRoom
+                    : _roomOptions.first.value,
+                items: _roomOptions
+                    .map(
+                      (o) => DropdownMenuItem<String>(
+                        value: o.value,
+                        child: Text(
+                          o.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
+                    .toList(),
                 onChanged: (val) {
                   if (val != null) setState(() => _selectedRoom = val);
                 },
@@ -1500,7 +1584,7 @@ class _ProposeStudySlotSheetState extends State<_ProposeStudySlotSheet> {
                         ),
                         Text(
                           'Recommended group size: 4 to 8 peers',
-                          style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                          style: TextStyle(fontSize: 12, color: colors.fgMuted),
                         ),
                       ],
                     ),
@@ -1540,12 +1624,14 @@ class _ProposeStudySlotSheetState extends State<_ProposeStudySlotSheet> {
                   widget.onPublished(
                     _StudyCircleItem(
                       id: 'sc-${DateTime.now().millisecondsSinceEpoch}',
-                      courseCode: _selectedCourse,
+                      courseCode: _selectedCourse.isEmpty ? 'General' : _selectedCourse,
                       topic: _topicController.text.trim().isEmpty
                           ? 'Group Study'
                           : _topicController.text.trim(),
                       timeAndRoom: _selectedRoom,
-                      host: 'Tanvir Ahmed',
+                      host: AuthController.instance.user.name.isNotEmpty
+                          ? AuthController.instance.user.name
+                          : 'Student',
                       currentPeers: 1,
                       maxPeers: _maxPeers,
                       isJoined: true,

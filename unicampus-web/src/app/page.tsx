@@ -39,17 +39,17 @@ export default function LandingPage() {
           </Link>
 
           {/* Desktop Navigation Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-fg-muted">
-            <a href="#features" className="hover:text-fg transition-colors">
+          <nav className="hidden md:flex items-center gap-4 lg:gap-6 text-sm font-medium text-fg-muted">
+            <a href="#features" className="hover:text-fg transition-colors whitespace-nowrap">
               Features
             </a>
-            <a href="#portals" className="hover:text-fg transition-colors">
+            <a href="#portals" className="hover:text-fg transition-colors whitespace-nowrap">
               For students
             </a>
-            <a href="#portals" className="hover:text-fg transition-colors">
+            <a href="#portals" className="hover:text-fg transition-colors whitespace-nowrap">
               For faculty
             </a>
-            <a href="#portals" className="hover:text-fg transition-colors">
+            <a href="#portals" className="hover:text-fg transition-colors whitespace-nowrap">
               For admins
             </a>
           </nav>

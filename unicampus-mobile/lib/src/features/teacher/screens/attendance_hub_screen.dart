@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import '../../../core/models/mock_data.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
@@ -47,6 +48,187 @@ class AttendanceHubScreen extends StatefulWidget {
     };
   }
 
+  @visibleForTesting
+  static String resolveFinalizedAttendanceStatus(dynamic rawStatus) {
+    final norm = (rawStatus ?? '').toString().trim().toLowerCase();
+    if (norm == 'present' || norm == 'late' || norm == 'excused') {
+      return norm;
+    }
+    return 'absent';
+  }
+
+  @visibleForTesting
+  static List<Map<String, dynamic>> buildScopedRoster({
+    required List<UserProfile> directory,
+    required UserProfile teacher,
+    required String courseCode,
+    String section = '',
+    String semesterName = '',
+    List<Map<String, dynamic>> advisingSubmissions = const [],
+  }) {
+    final deptId = (teacher.departmentId ?? '').trim();
+    final deptName = teacher.department.trim().toLowerCase();
+    final deptStudents = directory.where((p) {
+      if (p.role != UserRole.student || !p.isApproved) return false;
+      if (deptId.isNotEmpty && (p.departmentId ?? '').trim().isNotEmpty) {
+        return p.departmentId!.trim() == deptId;
+      }
+      if (deptName.isNotEmpty &&
+          deptName != 'campus wide' &&
+          p.department.trim().isNotEmpty) {
+        return p.department.trim().toLowerCase() == deptName;
+      }
+      return deptId.isEmpty;
+    }).toList();
+
+    final normCourse = AdvisingEngine.normalizeCourseCode(courseCode);
+    final targetSecSlug = section.trim().isNotEmpty
+        ? AdvisingEngine.deriveSectionSlug(section)
+        : '';
+
+    final enrolledProfileIds = <String>{};
+    final enrolledStudentIds = <String>{};
+    if (normCourse.isNotEmpty && advisingSubmissions.isNotEmpty) {
+      for (final raw in advisingSubmissions) {
+        final st = (raw['status'] ?? '').toString().trim().toLowerCase();
+        if (st != 'approved' && st != 'submitted') continue;
+        final parsed = AdvisingSubmission.fromSupabase(raw);
+        final hasCourse = parsed.items.any((item) {
+          if (AdvisingEngine.normalizeCourseCode(item.courseCode) !=
+              normCourse) {
+            return false;
+          }
+          if (targetSecSlug.isEmpty) return true;
+          final secPart = item.sectionId.contains('-sec-')
+              ? item.sectionId.split('-sec-').last
+              : item.sectionId;
+          final itemSlug = AdvisingEngine.deriveSectionSlug(secPart);
+          return itemSlug.isEmpty || itemSlug == targetSecSlug;
+        });
+        if (hasCourse) {
+          if (parsed.studentProfileId.trim().isNotEmpty) {
+            enrolledProfileIds.add(parsed.studentProfileId.trim());
+          }
+          if (parsed.studentId.trim().isNotEmpty) {
+            enrolledStudentIds.add(parsed.studentId.trim());
+          }
+        }
+      }
+    }
+
+    final hasAdvisingFilter =
+        enrolledProfileIds.isNotEmpty || enrolledStudentIds.isNotEmpty;
+    final normSem = semesterName.trim().toLowerCase();
+
+    final scoped = deptStudents.where((p) {
+      final sid = (p.studentId ?? p.campusId).trim();
+      if (hasAdvisingFilter) {
+        return enrolledProfileIds.contains(p.id.trim()) ||
+            (sid.isNotEmpty && enrolledStudentIds.contains(sid));
+      }
+      if (normSem.isNotEmpty &&
+          (p.semesterName ?? '').trim().isNotEmpty &&
+          p.semesterName!.trim().toLowerCase() != normSem) {
+        return false;
+      }
+      if (targetSecSlug.isNotEmpty &&
+          (p.sectionName ?? '').trim().isNotEmpty &&
+          AdvisingEngine.deriveSectionSlug(p.sectionName!) != targetSecSlug) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    return scoped
+        .map((p) => <String, dynamic>{
+              'id': p.id,
+              'name': p.name,
+              'studentId': p.studentId ?? p.campusId,
+              'guardianPhone': p.emergencyPhone ?? '',
+              'avatarText': p.name.isNotEmpty ? p.name[0].toUpperCase() : 'S',
+              'checkInTime': '--',
+              'checkInMethod': '--',
+              'status': 'unscanned',
+            })
+        .toList();
+  }
+
+  @visibleForTesting
+  static List<Map<String, dynamic>> buildAbsentAlertRows({
+    required List<Map<String, dynamic>> finalizedRecords,
+    required List<Map<String, dynamic>> roster,
+    required String courseCode,
+    required String courseTitle,
+    required String teacherName,
+    String? departmentId,
+    String? dateStr,
+    List<Map<String, dynamic>> existingAlerts = const [],
+  }) {
+    final targetDate =
+        (dateStr ?? DateTime.now().toIso8601String().split('T').first).trim();
+    final normCourse = AdvisingEngine.normalizeCourseCode(courseCode);
+
+    final alreadyAlerted = <String>{};
+    for (final a in existingAlerts) {
+      final aDate = (a['date_str'] ?? '').toString().trim();
+      final aCode = AdvisingEngine.normalizeCourseCode(
+        (a['course_code'] ?? '').toString(),
+      );
+      if (aDate.isNotEmpty && aDate != targetDate) continue;
+      if (aCode.isNotEmpty && aCode != normCourse) continue;
+      final pid = (a['student_profile_id'] ?? '').toString().trim();
+      final sid = (a['student_id'] ?? '').toString().trim();
+      if (pid.isNotEmpty) alreadyAlerted.add('p:$pid');
+      if (sid.isNotEmpty) alreadyAlerted.add('s:$sid');
+    }
+
+    final rosterById = <String, Map<String, dynamic>>{};
+    for (final r in roster) {
+      final id = (r['id'] ?? '').toString().trim();
+      final sid = (r['studentId'] ?? '').toString().trim();
+      if (id.isNotEmpty) rosterById['p:$id'] = r;
+      if (sid.isNotEmpty) rosterById['s:$sid'] = r;
+    }
+
+    final alerts = <Map<String, dynamic>>[];
+    for (final rec in finalizedRecords) {
+      if ((rec['status'] ?? '').toString().trim().toLowerCase() != 'absent') {
+        continue;
+      }
+      final pid = (rec['student_profile_id'] ?? '').toString().trim();
+      final sid = (rec['student_id'] ?? '').toString().trim();
+      final pKey = pid.isNotEmpty ? 'p:$pid' : '';
+      final sKey = sid.isNotEmpty ? 's:$sid' : '';
+      if ((pKey.isNotEmpty && alreadyAlerted.contains(pKey)) ||
+          (sKey.isNotEmpty && alreadyAlerted.contains(sKey))) {
+        continue;
+      }
+      if (pKey.isNotEmpty) alreadyAlerted.add(pKey);
+      if (sKey.isNotEmpty) alreadyAlerted.add(sKey);
+
+      final rosterRow =
+          (pKey.isNotEmpty ? rosterById[pKey] : null) ??
+          (sKey.isNotEmpty ? rosterById[sKey] : null);
+      final guardianPhone =
+          (rosterRow?['guardianPhone'] ?? '').toString().trim();
+
+      alerts.add(<String, dynamic>{
+        'student_id': sid,
+        if (SupabaseService.isValidUuid(pid)) 'student_profile_id': pid,
+        'student_name': (rec['student_name'] ?? '').toString(),
+        if (guardianPhone.isNotEmpty) 'guardian_phone': guardianPhone,
+        if (SupabaseService.isValidUuid(departmentId))
+          'department_id': departmentId,
+        'course_code': courseCode,
+        'course_title': courseTitle,
+        'teacher_name': teacherName,
+        'date_str': targetDate,
+        'is_acknowledged': false,
+      });
+    }
+    return alerts;
+  }
+
   @override
   State<AttendanceHubScreen> createState() => _AttendanceHubScreenState();
 }
@@ -61,85 +243,30 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   Timer? _rotationTimer;
   StreamSubscription<List<Map<String, dynamic>>>? _sessionsSub;
 
-  String _courseCode = 'CSE-3101';
-  String _courseTitle = 'Distributed Systems';
-  String _section = 'Section A';
-  String _room = 'Room 502';
-  String _topic = 'Lecture 18';
-  String _currentPin = '482910';
+  String _selectedOptionKey = '';
+  String _courseCode = '';
+  String _courseTitle = '';
+  String _section = '';
+  String _semesterName = '';
+  String _room = '';
+  String _topic = '';
+  String _currentPin = '';
   String _currentToken = '';
+  final TextEditingController _topicCtrl = TextEditingController();
   final List<String> _validTokens = [];
-  List<Map<String, String>> _courseOptions = const [
-    {
-      'code': 'CSE-3101',
-      'title': 'Distributed Systems',
-      'section': 'Section A',
-      'room': 'Room 502',
-    },
-    {
-      'code': 'CSE-3103',
-      'title': 'Compiler Design & Automata',
-      'section': 'Section B',
-      'room': 'Room 604',
-    },
-  ];
+  List<Map<String, String>> _courseOptions = const [];
 
   late List<Map<String, dynamic>> _roster;
+  List<UserProfile> _cachedDirectory = const [];
+  List<Map<String, dynamic>> _cachedAdvisingSubmissions = const [];
   List<Map<String, dynamic>> _historySessions = const [];
-  final int _demoBasePresent = 42;
-  final int _demoTotalEnrolled = 48;
+  String? _loadError;
 
   @override
   void initState() {
     super.initState();
-    _roster = [
-      {
-        'id': 'std_01',
-        'name': 'Tanvir Hossain',
-        'studentId': '2023-1-60-042',
-        'status': 'present',
-        'checkInMethod': 'QR',
-      },
-      {
-        'id': 'std_02',
-        'name': 'Sadia Afrin',
-        'studentId': '2023-1-60-015',
-        'status': 'present',
-        'checkInMethod': 'QR',
-      },
-      {
-        'id': 'std_03',
-        'name': 'Naimur Rahman',
-        'studentId': '2023-1-60-022',
-        'status': 'unscanned',
-        'checkInMethod': '--',
-      },
-      {
-        'id': 'std_04',
-        'name': 'Anika Tabassum',
-        'studentId': '2023-1-60-038',
-        'status': 'present',
-        'checkInMethod': 'PIN',
-      },
-      {
-        'id': 'std_05',
-        'name': 'Mahir Faisal',
-        'studentId': '2023-1-60-050',
-        'status': 'absent',
-        'checkInMethod': 'MANUAL',
-      },
-    ];
+    _roster = [];
     if (SupabaseService.instance.isLiveMode) {
-      _courseOptions = const [];
-      _roster = [];
-      _courseCode = '';
-      _courseTitle = '';
-      _section = '';
-      _room = '';
-      _topic = '';
-      _currentToken = '';
-      _currentPin = '';
-      _validTokens.clear();
       _loadLiveHub();
     } else {
       _rotateTokenOnly();
@@ -160,19 +287,15 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   }
 
   int get _presentCount {
-    if (!SupabaseService.instance.isLiveMode) {
-      final delta = _roster.where((r) => r['status'] == 'present').length - 3;
-      return (_demoBasePresent + delta).clamp(0, _demoTotalEnrolled);
-    }
     return _roster
-        .where((r) => r['status'] == 'present' || r['status'] == 'late')
+        .where((r) =>
+            r['status'] == 'present' ||
+            r['status'] == 'late' ||
+            r['status'] == 'excused')
         .length;
   }
 
-  int get _totalStudents {
-    if (!SupabaseService.instance.isLiveMode) return _demoTotalEnrolled;
-    return _roster.length;
-  }
+  int get _totalStudents => _roster.length;
 
   void _rotateTokenOnly() {
     if (_courseCode.trim().isEmpty) return;
@@ -223,83 +346,140 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
     final uid = supabase.currentUser?.id ?? user.id;
 
     try {
-      final routines = await supabase.fetchClassRoutines(
-        teacherId: SupabaseService.isValidUuid(uid) ? uid : null,
-      );
-      final subjects = await supabase.fetchSubjects(
-        departmentId: user.departmentId,
-      );
-      final directory = await supabase.getCampusDirectory();
-      final sessions = await supabase.fetchAttendanceSessions();
+      final results = await Future.wait([
+        supabase.fetchClassRoutines(
+          teacherId: SupabaseService.isValidUuid(uid) ? uid : null,
+        ),
+        supabase.fetchSubjects(departmentId: user.departmentId),
+        supabase.getCampusDirectory(),
+        supabase.fetchAttendanceSessions(),
+        supabase.fetchAdvisingSubmissions(
+          departmentCode: user.departmentCode,
+        ),
+      ]);
+
+      final routines = results[0] as List<Map<String, dynamic>>;
+      final subjects = results[1] as List<Map<String, dynamic>>;
+      final directory = results[2] as List<UserProfile>;
+      final sessions = results[3] as List<Map<String, dynamic>>;
+      final advisingSubs = results[4] as List<Map<String, dynamic>>;
 
       if (!mounted) return;
 
       final options = <Map<String, String>>[];
+      final seenKeys = <String>{};
       for (final r in routines) {
-        final code =
-            (r['subject_code'] ?? r['course_code'] ?? '').toString().trim();
+        final code = SchemaNormalizer.subjectCode(r, normalize: false);
         if (code.isEmpty) continue;
-        if (options.any((o) => o['code'] == code)) continue;
+        final sec = (r['section'] ?? 'Section A').toString().trim();
+        final optKey =
+            '${AdvisingEngine.normalizeCourseCode(code)}::${AdvisingEngine.deriveSectionSlug(sec)}';
+        if (!seenKeys.add(optKey)) continue;
         options.add({
+          'key': optKey,
           'code': code,
-          'title': (r['subject_title'] ?? r['course_title'] ?? code).toString(),
-          'section': (r['section'] ?? 'Section A').toString(),
-          'room': (r['room'] ?? 'Room 502').toString(),
+          'title': SchemaNormalizer.subjectTitle(r, fallback: code),
+          'section': sec,
+          'semesterName': (r['semester_name'] ?? '').toString().trim(),
+          'room': (r['room'] ?? 'TBA').toString(),
         });
       }
       if (options.isEmpty) {
         for (final s in subjects) {
-          final code = (s['code'] ?? '').toString().trim();
+          final code = SchemaNormalizer.subjectCode(s, normalize: false);
           if (code.isEmpty) continue;
+          final optKey =
+              '${AdvisingEngine.normalizeCourseCode(code)}::section-a';
+          if (!seenKeys.add(optKey)) continue;
           options.add({
+            'key': optKey,
             'code': code,
-            'title': (s['name'] ?? s['title'] ?? code).toString(),
+            'title': SchemaNormalizer.subjectTitle(s, fallback: code),
             'section': 'Section A',
+            'semesterName': (s['semester_name'] ?? '').toString().trim(),
             'room': 'Academic Room',
           });
         }
       }
 
-      final studentRoster = directory
-          .where((p) => p.role == UserRole.student)
-          .map((p) => <String, dynamic>{
-                'id': p.id,
-                'name': p.name,
-                'studentId': p.studentId ?? p.campusId,
-                'avatarText': p.name.isNotEmpty ? p.name[0].toUpperCase() : 'S',
-                'checkInTime': '--',
-                'checkInMethod': '--',
-                'status': 'unscanned',
-              })
-          .toList();
+      final activeOpt = options.isNotEmpty ? options.first : null;
+      final activeCode = activeOpt?['code'] ?? '';
+      final activeSection = activeOpt?['section'] ?? '';
+      final activeSem = activeOpt?['semesterName'] ?? '';
+
+      final studentRoster = AttendanceHubScreen.buildScopedRoster(
+        directory: directory,
+        teacher: user,
+        courseCode: activeCode,
+        section: activeSection,
+        semesterName: activeSem,
+        advisingSubmissions: advisingSubs,
+      );
+
+      final courseCodesSet = options
+          .map((o) => AdvisingEngine.normalizeCourseCode(o['code'] ?? ''))
+          .where((c) => c.isNotEmpty)
+          .toSet();
+      bool isScopedSession(Map<String, dynamic> s) {
+        final instId = (s['instructor_id'] ?? '').toString().trim();
+        if (SupabaseService.isValidUuid(uid) && instId == uid) return true;
+        final sDept = (s['department_id'] ?? '').toString().trim();
+        if (SupabaseService.isValidUuid(user.departmentId) &&
+            sDept.isNotEmpty &&
+            sDept != user.departmentId!.trim()) {
+          return false;
+        }
+        final cCode = AdvisingEngine.normalizeCourseCode(
+          (s['course_code'] ?? '').toString(),
+        );
+        if (courseCodesSet.isNotEmpty) {
+          return courseCodesSet.contains(cCode);
+        }
+        return SupabaseService.isValidUuid(user.departmentId) &&
+            sDept == user.departmentId!.trim();
+      }
+
+      final scopedSessions = sessions.where(isScopedSession).toList();
 
       setState(() {
+        _cachedDirectory = directory;
+        _cachedAdvisingSubmissions = advisingSubs;
         _courseOptions = options;
-        if (options.isNotEmpty) {
-          _courseCode = options.first['code']!;
-          _courseTitle = options.first['title']!;
-          _section = options.first['section']!;
-          _room = options.first['room']!;
-          _topic = 'Live Session';
+        if (activeOpt != null) {
+          _selectedOptionKey = activeOpt['key']!;
+          _courseCode = activeOpt['code']!;
+          _courseTitle = activeOpt['title']!;
+          _section = activeOpt['section']!;
+          _semesterName = activeOpt['semesterName'] ?? '';
+          _room = activeOpt['room']!;
+          if (_topicCtrl.text.trim().isEmpty) {
+            _topicCtrl.text = 'Live Session';
+          }
+          _topic = _topicCtrl.text.trim();
           _rotateTokenOnly();
         } else {
+          _selectedOptionKey = '';
           _courseCode = '';
           _courseTitle = '';
           _section = '';
+          _semesterName = '';
           _room = '';
           _topic = '';
+          _topicCtrl.clear();
           _currentToken = '';
           _currentPin = '';
           _validTokens.clear();
         }
         _roster = studentRoster;
-        _historySessions = sessions;
+        _historySessions = scopedSessions;
       });
 
       _sessionsSub?.cancel();
       _sessionsSub = supabase.streamAttendanceSessions().listen((rows) {
         if (!mounted) return;
-        final match = rows.where((r) => r['id'] == _sessionId).firstOrNull;
+        final scopedRows = rows.where(isScopedSession).toList();
+        final match =
+            scopedRows.where((r) => r['id'] == _sessionId).firstOrNull;
         if (match != null && match['roster'] is List) {
           final remoteRoster = List<Map<String, dynamic>>.from(
             (match['roster'] as List)
@@ -309,18 +489,24 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
           if (remoteRoster.isNotEmpty) {
             setState(() {
               _roster = remoteRoster;
-              _historySessions = rows;
+              _historySessions = scopedRows;
             });
             return;
           }
         }
-        setState(() => _historySessions = rows);
+        setState(() => _historySessions = scopedRows);
       }, onError: (_) {});
 
       if (_courseCode.isNotEmpty) {
         await _syncSessionToSupabase();
       }
-    } catch (_) {}
+      if (mounted && _loadError != null) {
+        setState(() => _loadError = null);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = e.toString());
+    }
   }
 
   Future<void> _syncSessionToSupabase() async {
@@ -414,6 +600,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
       return;
     }
     if (supabase.isLiveMode && supabase.client != null) {
+      final user = AuthController.instance.user;
       try {
         await _syncSessionToSupabase();
         final records = _roster
@@ -425,13 +612,36 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                 courseTitle: _courseTitle,
                 section: 'Section $_shortSection',
                 studentRow: r,
-                status: (r['status'] == 'present' || r['status'] == 'late')
-                    ? r['status'].toString()
-                    : 'absent',
+                status: AttendanceHubScreen.resolveFinalizedAttendanceStatus(
+                  r['status'],
+                ),
               ),
             )
             .toList();
         await supabase.upsertAttendanceRecords(records);
+
+        try {
+          final todayStr = DateTime.now().toIso8601String().split('T').first;
+          final existingAlerts = await supabase.fetchAbsentAlerts(
+            courseCode: _courseCode,
+            dateStr: todayStr,
+          );
+          final alerts = AttendanceHubScreen.buildAbsentAlertRows(
+            finalizedRecords: records,
+            roster: _roster,
+            courseCode: _courseCode,
+            courseTitle: _courseTitle,
+            teacherName: user.name,
+            departmentId: user.departmentId,
+            dateStr: todayStr,
+            existingAlerts: existingAlerts,
+          );
+          if (alerts.isNotEmpty) {
+            await supabase.createAbsentAlerts(alerts);
+          }
+        } catch (_) {
+          // Non-fatal: roll-call attendance persistence succeeded.
+        }
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -447,26 +657,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   }
 
   void _showHistorySheet(AppColors colors) {
-    final items = SupabaseService.instance.isLiveMode
-        ? _historySessions
-        : [
-            {
-              'course_code': 'CSE-3101',
-              'section': 'Section A',
-              'date_str': '2026-11-26',
-              'topic': 'Lecture 17: Raft Leader Election',
-              'total_enrolled': 48,
-              'is_live': false,
-            },
-            {
-              'course_code': 'CSE-3101',
-              'section': 'Section A',
-              'date_str': '2026-11-24',
-              'topic': 'Lecture 16: Logical Clocks',
-              'total_enrolled': 48,
-              'is_live': false,
-            },
-          ];
+    final items = _historySessions;
 
     showModalBottomSheet(
       context: context,
@@ -572,6 +763,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   void dispose() {
     _rotationTimer?.cancel();
     _sessionsSub?.cancel();
+    _topicCtrl.dispose();
     super.dispose();
   }
 
@@ -579,20 +771,27 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   Widget build(BuildContext context) {
     final colors = context.appColors;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: widget.embedded
-          ? null
-          : AppBar(
-              title: const Text('Faculty Attendance Hub'),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.history),
-                  tooltip: 'Attendance History',
-                  onPressed: () => _showHistorySheet(colors),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: widget.embedded
+            ? null
+            : AppBar(
+                title: Text(
+                  AppLocale.pick(
+                    'Faculty Attendance Hub',
+                    'শিক্ষক উপস্থিতি হাব',
+                  ),
                 ),
-              ],
-            ),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.history),
+                    tooltip: 'Attendance History',
+                    onPressed: () => _showHistorySheet(colors),
+                  ),
+                ],
+              ),
       body: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           AppSpacing.lg,
@@ -694,27 +893,45 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                   if (_courseOptions.length > 1)
                     DropdownButtonFormField<String>(
                       isExpanded: true,
-                      initialValue: _courseCode,
+                      initialValue: _courseOptions.any(
+                        (c) => c['key'] == _selectedOptionKey,
+                      )
+                          ? _selectedOptionKey
+                          : _courseOptions.first['key'],
                       items: _courseOptions
                           .map((c) => DropdownMenuItem(
-                                value: c['code'],
+                                value: c['key'],
                                 child: Text(
-                                  '${c['code']}: ${c['title']}',
+                                  '${c['code']} (${c['section']}): ${c['title']}',
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ))
                           .toList(),
-                      onChanged: (code) {
-                        if (code == null) return;
+                      onChanged: (key) {
+                        if (key == null) return;
                         final match = _courseOptions
-                            .where((c) => c['code'] == code)
+                            .where((c) => c['key'] == key)
                             .firstOrNull;
                         if (match == null) return;
+                        final user = AuthController.instance.user;
+                        final nextRoster = _cachedDirectory.isNotEmpty
+                            ? AttendanceHubScreen.buildScopedRoster(
+                                directory: _cachedDirectory,
+                                teacher: user,
+                                courseCode: match['code']!,
+                                section: match['section']!,
+                                semesterName: match['semesterName'] ?? '',
+                                advisingSubmissions: _cachedAdvisingSubmissions,
+                              )
+                            : _roster;
                         setState(() {
+                          _selectedOptionKey = match['key']!;
                           _courseCode = match['code']!;
                           _courseTitle = match['title']!;
                           _section = match['section']!;
+                          _semesterName = match['semesterName'] ?? '';
                           _room = match['room']!;
+                          _roster = nextRoster;
                           _rotateTokenOnly();
                         });
                         _syncSessionToSupabase();
@@ -746,6 +963,8 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                       final parts = <String>[
                         if (_room.trim().isNotEmpty) _room.trim(),
                         if (_section.trim().isNotEmpty) _section.trim(),
+                        if (_semesterName.trim().isNotEmpty)
+                          _semesterName.trim(),
                         if (_topic.trim().isNotEmpty) _topic.trim(),
                       ];
                       return parts.isEmpty
@@ -754,54 +973,54 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                     }(),
                     style: TextStyle(fontSize: 13, color: colors.fgMuted),
                   ),
+                  if (_courseCode.trim().isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.sm),
+                    TextField(
+                      controller: _topicCtrl,
+                      onChanged: (val) =>
+                          setState(() => _topic = val.trim()),
+                      onSubmitted: (_) => _syncSessionToSupabase(),
+                      decoration: InputDecoration(
+                        labelText: 'Session Topic',
+                        hintText: 'e.g. Lecture 05: Dynamic Programming',
+                        filled: true,
+                        fillColor: colors.surface2,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: AppSpacing.lg),
                   Row(
                     children: [
                       Expanded(
-                        child: OutlinedButton(
+                        child: UcButton(
+                          label: 'Dynamic QR Hub',
+                          variant: _isGeneratingQr
+                              ? UcButtonVariant.primary
+                              : UcButtonVariant.outline,
+                          height: 44,
                           onPressed: () {
                             setState(() => _isGeneratingQr = true);
                           },
-                          style: OutlinedButton.styleFrom(
-                            backgroundColor:
-                                _isGeneratingQr ? colors.brandSoft : null,
-                            side: BorderSide(
-                              color: _isGeneratingQr ? colors.brand : colors.line,
-                            ),
-                          ),
-                          child: Text(
-                            'Dynamic QR Hub',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: _isGeneratingQr ? colors.brand : colors.fg,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
                         ),
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       Expanded(
-                        child: OutlinedButton(
+                        child: UcButton(
+                          label: 'Manual Roll-Call',
+                          variant: !_isGeneratingQr
+                              ? UcButtonVariant.primary
+                              : UcButtonVariant.outline,
+                          height: 44,
                           onPressed: () {
                             setState(() => _isGeneratingQr = false);
                           },
-                          style: OutlinedButton.styleFrom(
-                            backgroundColor:
-                                !_isGeneratingQr ? colors.brandSoft : null,
-                            side: BorderSide(
-                              color: !_isGeneratingQr ? colors.brand : colors.line,
-                            ),
-                          ),
-                          child: Text(
-                            'Manual Roll-Call',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: !_isGeneratingQr ? colors.brand : colors.fg,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
                         ),
                       ),
                     ],
@@ -852,7 +1071,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                               style: TextStyle(
                                 fontFamily: 'monospace',
                                 fontSize: 16,
-                                fontWeight: FontWeight.w800,
+                                fontWeight: FontWeight.w700,
                                 color: colors.brand,
                                 letterSpacing: 2,
                               ),
@@ -949,6 +1168,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                     final row = _roster[index];
                     final status = (row['status'] ?? 'unscanned').toString();
                     final isPresent = status == 'present' || status == 'late';
+                    final isExcused = status == 'excused';
                     final isAbsent = status == 'absent';
 
                     return ListTile(
@@ -970,13 +1190,19 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                           fontSize: 12,
                           color: isPresent
                               ? colors.success
-                              : (isAbsent ? colors.danger : colors.fgMuted),
+                              : (isExcused
+                                  ? colors.warning
+                                  : (isAbsent ? colors.danger : colors.fgMuted)),
                         ),
                       ),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
                             tooltip: 'Mark Present',
                             icon: Icon(
                               isPresent
@@ -987,6 +1213,24 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                             onPressed: () => _setStudentStatus(index, 'present'),
                           ),
                           IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
+                            tooltip: 'Mark Excused',
+                            icon: Icon(
+                              isExcused
+                                  ? Icons.event_available
+                                  : Icons.event_busy_outlined,
+                              color: colors.warning,
+                            ),
+                            onPressed: () => _setStudentStatus(index, 'excused'),
+                          ),
+                          IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
                             tooltip: 'Mark Absent',
                             icon: Icon(
                               isAbsent ? Icons.cancel : Icons.cancel_outlined,
@@ -1011,6 +1255,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
           ],
         ),
       ),
+    ),
     );
   }
 }

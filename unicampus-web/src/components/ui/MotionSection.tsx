@@ -23,19 +23,19 @@ export function MotionSection({
 }: MotionSectionProps) {
   const reduceMotion = useReducedMotion();
 
-  if (reduceMotion) {
-    return <div className={className}>{children}</div>;
-  }
-
   return (
     <motion.div
-      initial={{ opacity: 0, y: yOffset }}
+      initial={reduceMotion ? false : { opacity: 0, y: yOffset }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{
-        duration: 0.22,
-        delay,
-        ease: [0.22, 1, 0.36, 1],
-      }}
+      transition={
+        reduceMotion
+          ? { duration: 0 }
+          : {
+              duration: 0.22,
+              delay,
+              ease: [0.22, 1, 0.36, 1],
+            }
+      }
       className={className}
     >
       {children}
@@ -62,21 +62,19 @@ export function MotionStagger({
 }: MotionStaggerProps) {
   const reduceMotion = useReducedMotion();
 
-  if (reduceMotion) {
-    return <div className={className}>{children}</div>;
-  }
-
   return (
     <motion.div
-      initial="hidden"
+      initial={reduceMotion ? false : "hidden"}
       animate="visible"
       variants={{
         hidden: {},
         visible: {
-          transition: {
-            staggerChildren: staggerDelay,
-            delayChildren,
-          },
+          transition: reduceMotion
+            ? { duration: 0 }
+            : {
+                staggerChildren: staggerDelay,
+                delayChildren,
+              },
         },
       }}
       className={className}
@@ -94,23 +92,26 @@ export interface MotionItemProps {
 export function MotionItem({ children, className }: MotionItemProps) {
   const reduceMotion = useReducedMotion();
 
-  if (reduceMotion) {
-    return <div className={className}>{children}</div>;
-  }
-
   return (
     <motion.div
-      variants={{
-        hidden: { opacity: 0, y: 8 },
-        visible: {
-          opacity: 1,
-          y: 0,
-          transition: {
-            duration: 0.2,
-            ease: [0.22, 1, 0.36, 1],
-          },
-        },
-      }}
+      variants={
+        reduceMotion
+          ? {
+              hidden: { opacity: 1, y: 0 },
+              visible: { opacity: 1, y: 0, transition: { duration: 0 } },
+            }
+          : {
+              hidden: { opacity: 0, y: 8 },
+              visible: {
+                opacity: 1,
+                y: 0,
+                transition: {
+                  duration: 0.2,
+                  ease: [0.22, 1, 0.36, 1],
+                },
+              },
+            }
+      }
       className={cn(className)}
     >
       {children}

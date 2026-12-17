@@ -1,5 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
+import {
+  evaluateAdminApiAccess,
+  type AdminApiCallerProfile,
+} from "@/lib/routeAccess";
 import { checkRateLimit, getClientRateLimitKey } from "@/lib/scalability/rateLimiter";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -47,7 +51,7 @@ export async function GET(req: NextRequest) {
     const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
 
     let userId: string | null = null;
-    let profileRole: string | null = null;
+    let callerProfile: AdminApiCallerProfile | null = null;
 
     if (bearerToken) {
       const verifier = getSupabaseServerClient() || (await createSupabaseServerClient());
@@ -76,10 +80,10 @@ export async function GET(req: NextRequest) {
 
       const { data: profile } = await dbClient
         .from("profiles")
-        .select("role")
+        .select("role, admin_role, department_id, is_approved, is_suspended, account_status")
         .eq("id", userId)
         .maybeSingle();
-      profileRole = profile?.role ?? null;
+      callerProfile = profile ?? null;
     } else {
       const ssrClient = await createSupabaseServerClient();
       if (!ssrClient) {
@@ -101,16 +105,20 @@ export async function GET(req: NextRequest) {
         serviceKey && getSupabaseServerClient() ? getSupabaseServerClient()! : ssrClient;
       const { data: profile } = await dbClient
         .from("profiles")
-        .select("role")
+        .select("role, admin_role, department_id, is_approved, is_suspended, account_status")
         .eq("id", userId)
         .maybeSingle();
-      profileRole = profile?.role ?? null;
+      callerProfile = profile ?? null;
     }
 
-    if (profileRole !== "admin") {
+    const accessDecision = evaluateAdminApiAccess(callerProfile, {
+      requireSuperAdmin: true,
+      forbiddenMessage: "Only active central super administrators can inspect payment gateway status.",
+    });
+    if (!accessDecision.allowed) {
       return NextResponse.json(
-        { error: "Only administrators can inspect payment gateway status." },
-        { status: 403, headers: { "Cache-Control": "no-store, max-age=0" } }
+        { error: accessDecision.error },
+        { status: accessDecision.status, headers: { "Cache-Control": "no-store, max-age=0" } }
       );
     }
 

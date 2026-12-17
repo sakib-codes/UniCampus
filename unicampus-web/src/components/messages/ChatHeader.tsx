@@ -3,6 +3,7 @@
 import React, { memo } from "react";
 import { ArrowLeft, BellOff, Info, Monitor, Phone, Search, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { Collapse } from "@/components/ui/Collapse";
 import { Conversation } from "./types";
 
 interface ChatHeaderProps {
@@ -56,9 +57,6 @@ export const ChatHeader = memo(function ChatHeader({
               name={activeConv.nickname || activeConv.name}
               size="md"
             />
-            {activeConv.isOnline && (
-              <span className="w-3 h-3 rounded-full bg-success border-2 border-surface absolute bottom-0 right-0" />
-            )}
           </div>
 
           <div className="min-w-0">
@@ -70,15 +68,8 @@ export const ChatHeader = memo(function ChatHeader({
                 <BellOff className="w-3.5 h-3.5 text-warning shrink-0" />
               )}
             </div>
-            <p className="text-xs text-fg-muted flex items-center gap-1.5 truncate">
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  activeConv.isOnline ? "bg-success" : "bg-fg-muted/60"
-                }`}
-              />
-              <span>{activeConv.lastActive}</span>
-              <span>•</span>
-              <span className="truncate">{activeConv.role}</span>
+            <p className="text-xs text-fg-muted truncate">
+              {activeConv.role}
             </p>
           </div>
         </div>
@@ -139,35 +130,40 @@ export const ChatHeader = memo(function ChatHeader({
         </div>
       </div>
 
-      {/* IN-CHAT SEARCH BAR */}
-      {isSearchInChatOpen && (
-        <div className="px-4 py-2 bg-surface-2 border-b border-line flex items-center gap-2">
-          <Search className="w-4 h-4 text-fg-muted shrink-0" />
-          <input
-            type="text"
-            value={inChatSearchTerm}
-            onChange={(e) => onSearchTermChange(e.target.value)}
-            placeholder="Search in this conversation..."
-            aria-label="Search in this conversation"
-            className="flex-1 text-xs bg-transparent text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand rounded px-1"
-            autoFocus
-          />
+      {/* IN-CHAT SEARCH BAR (Animated Collapse + Single-Ring Focus) */}
+      <Collapse open={isSearchInChatOpen}>
+        <div className="px-4 py-2.5 bg-surface-2 border-b border-line flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-fg-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={inChatSearchTerm}
+              onChange={(e) => onSearchTermChange(e.target.value)}
+              placeholder="Search in this conversation…"
+              aria-label="Search in this conversation"
+              className="w-full h-9 pl-9 pr-3 text-sm bg-surface border border-line rounded-xl text-fg placeholder:text-fg-muted outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors duration-150"
+              autoFocus={isSearchInChatOpen}
+            />
+          </div>
           {inChatSearchTerm && (
-            <span className="text-xs text-fg-muted font-sans tabular-nums">
-              {matchCount} matches
+            <span className="text-xs text-fg-muted font-sans tabular-nums shrink-0">
+              {matchCount} {matchCount === 1 ? "match" : "matches"}
             </span>
           )}
           <button
             type="button"
-            onClick={onToggleSearchInChat}
-            className="p-1 rounded-full text-fg-muted hover:text-fg cursor-pointer"
+            onClick={() => {
+              onToggleSearchInChat();
+              onSearchTermChange("");
+            }}
+            className="w-8 h-8 rounded-lg hover:bg-surface text-fg-muted hover:text-fg flex items-center justify-center cursor-pointer transition-colors shrink-0"
             title="Close search"
             aria-label="Close search"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
-      )}
+      </Collapse>
     </div>
   );
 });

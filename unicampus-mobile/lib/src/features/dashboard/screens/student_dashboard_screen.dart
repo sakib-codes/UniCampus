@@ -4,6 +4,7 @@ import '../../../core/models/mock_data.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
+import '../../../widgets/common/uc_animated_counter.dart';
 import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
@@ -40,6 +41,265 @@ class StudentDashboardScreen extends StatefulWidget {
     return DateTime.tryParse(str);
   }
 
+  static String _normalizeSectionToken(String raw) {
+    final cleaned = raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s*\([^)]*\)\s*'), ' ')
+        .trim();
+    if (cleaned.isEmpty || cleaned == 'all' || cleaned == 'all sections') {
+      return 'all';
+    }
+    final courseSecMatch = RegExp(r'-sec-([a-z0-9-]+)$').firstMatch(cleaned);
+    if (courseSecMatch != null) {
+      return AdvisingEngine.deriveSectionSlug(courseSecMatch.group(1)!);
+    }
+    return AdvisingEngine.deriveSectionSlug(cleaned);
+  }
+
+  @visibleForTesting
+  static List<Map<String, dynamic>> filterStudentLiveSessions({
+    required List<Map<String, dynamic>> sessions,
+    required UserProfile user,
+    List<RoutineSlot> routines = const [],
+    List<Map<String, dynamic>> subjects = const [],
+    Map<String, String> advisedSectionsByCourse = const {},
+    DateTime? now,
+  }) {
+    final checkTime = now ?? DateTime.now();
+    final userDeptId = (user.departmentId ?? '').trim();
+    final userDeptCode = (user.departmentCode ?? '').trim().toUpperCase();
+    final userSemId = (user.semesterId ?? '').trim();
+    final userSemName = (user.semesterName ?? '').trim().toLowerCase();
+    final userSection = (user.sectionName ?? '').trim();
+
+    final normalizedAdvised = <String, String>{};
+    advisedSectionsByCourse.forEach((k, v) {
+      final norm = AdvisingEngine.normalizeCourseCode(k);
+      if (norm.isNotEmpty) {
+        normalizedAdvised[norm] = v.trim();
+      }
+    });
+
+    final allowedCodes = <String>{};
+    if (normalizedAdvised.isNotEmpty) {
+      allowedCodes.addAll(normalizedAdvised.keys);
+    } else {
+      for (final slot in routines) {
+        final norm = AdvisingEngine.normalizeCourseCode(slot.courseCode);
+        if (norm.isNotEmpty) allowedCodes.add(norm);
+      }
+      final semSubjects = <String>{};
+      final allDeptSubjects = <String>{};
+      for (final s in subjects) {
+        final norm = AdvisingEngine.normalizeCourseCode(
+          (s['code'] ?? '').toString(),
+        );
+        if (norm.isEmpty) continue;
+        allDeptSubjects.add(norm);
+        final sSemId = (s['semester_id'] ?? '').toString().trim();
+        final sSemName = (s['semester_name'] ?? '').toString().trim().toLowerCase();
+        final matchesSem = (userSemId.isNotEmpty && sSemId == userSemId) ||
+            (userSemName.isNotEmpty && sSemName == userSemName);
+        if (matchesSem) {
+          semSubjects.add(norm);
+        }
+      }
+      if (semSubjects.isNotEmpty) {
+        allowedCodes.addAll(semSubjects);
+      } else {
+        allowedCodes.addAll(allDeptSubjects);
+      }
+    }
+
+    if (allowedCodes.isEmpty && userDeptId.isEmpty && userDeptCode.isEmpty) {
+      return const [];
+    }
+
+    final filtered = <Map<String, dynamic>>[];
+    for (final r in sessions) {
+      if (r['is_live'] != true) continue;
+      final expiresAt = parseExpiresAt(r['expires_at']);
+      if (expiresAt != null && !expiresAt.isAfter(checkTime)) continue;
+
+      final sessDeptId = (r['department_id'] ?? '').toString().trim();
+      if (sessDeptId.isNotEmpty &&
+          userDeptId.isNotEmpty &&
+          sessDeptId != userDeptId) {
+        continue;
+      }
+
+      final code = AdvisingEngine.normalizeCourseCode(
+        (r['course_code'] ?? '').toString(),
+      );
+      if (allowedCodes.isNotEmpty) {
+        if (code.isEmpty || !allowedCodes.contains(code)) continue;
+      } else {
+        if (userDeptId.isEmpty && sessDeptId.isNotEmpty) {
+          continue;
+        }
+        if (sessDeptId.isEmpty &&
+            (userDeptCode.isEmpty || !code.startsWith(userDeptCode))) {
+          continue;
+        }
+        if (userDeptId.isEmpty &&
+            (userDeptCode.isEmpty || !code.startsWith(userDeptCode))) {
+          continue;
+        }
+      }
+
+      final sessSection = (r['section'] ?? '').toString().trim();
+      final sessToken = _normalizeSectionToken(sessSection);
+      final advisedSection = normalizedAdvised[code];
+      if (advisedSection != null && advisedSection.isNotEmpty) {
+        final advisedToken = _normalizeSectionToken(advisedSection);
+        if (sessSection.isNotEmpty &&
+            sessToken != 'all' &&
+            advisedToken != 'all' &&
+            sessToken != advisedToken) {
+          continue;
+        }
+      } else if (userSection.isNotEmpty && sessSection.isNotEmpty) {
+        final userToken = _normalizeSectionToken(userSection);
+        if (sessToken != 'all' &&
+            userToken != 'all' &&
+            sessToken != userToken) {
+          continue;
+        }
+      }
+
+      filtered.add(r);
+    }
+    return filtered;
+  }
+
+  @visibleForTesting
+  static ({double cgpa, double earnedCredits}) computeLiveDashboardAcademics({
+    required List<Map<String, dynamic>> grades,
+    List<Map<String, dynamic>> examTerms = const [],
+    String gradingScale = 'cgpa_4',
+    double fallbackCgpa = 0.0,
+  }) {
+    final unpublishedTermIds = <String>{};
+    final unpublishedTermNames = <String>{};
+    for (final t in examTerms) {
+      if (t['is_published'] == false) {
+        final tid = SchemaNormalizer.normalizeExamTermId(t['id']);
+        if (tid != null) unpublishedTermIds.add(tid);
+        final tName = (t['name'] ?? '').toString().trim().toLowerCase();
+        if (tName.isNotEmpty) unpublishedTermNames.add(tName);
+      }
+    }
+
+    final idsByLowerName = <String, Set<String>>{};
+    for (final t in examTerms) {
+      final tid = SchemaNormalizer.normalizeExamTermId(t['id']);
+      final tName = (t['name'] ?? '').toString().trim().toLowerCase();
+      if (tid != null && tid.isNotEmpty && tName.isNotEmpty) {
+        idsByLowerName.putIfAbsent(tName, () => <String>{}).add(tid);
+      }
+    }
+    final uniqueTermIdByName = <String, String>{
+      for (final entry in idsByLowerName.entries)
+        if (entry.value.length == 1) entry.key: entry.value.first,
+    };
+
+    final gradedEntries = <BdSubjectScoreEntry>[];
+    final termGroups = <String, List<BdSubjectScoreEntry>>{};
+    var earnedCredits = 0.0;
+    for (final g in grades) {
+      final isSubmitted = g['is_submitted'] == true || g['isSubmitted'] == true;
+      if (!isSubmitted) continue;
+      final nestedTerm = g['exam_terms'];
+      if (nestedTerm is Map && nestedTerm['is_published'] == false) {
+        continue;
+      }
+
+      final termId = SchemaNormalizer.normalizeExamTermId(g);
+      final termName = (g['exam_term_name'] ?? g['examTermName'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (termId != null && unpublishedTermIds.contains(termId)) continue;
+      if (termId == null &&
+          termName.isNotEmpty &&
+          unpublishedTermNames.contains(termName)) {
+        continue;
+      }
+
+      final letter = (g['letter_grade'] ?? g['letterGrade'] ?? g['grade'] ?? '')
+          .toString()
+          .trim()
+          .toUpperCase();
+      if (letter == 'IP' || letter == 'NOT GRADED') continue;
+      final gp = StudentDashboardScreen.parseGradePoint(g);
+      final cr = SchemaNormalizer.credit(
+        g,
+        fallback: gradingScale == 'gpa_5' ? 0.0 : 3.0,
+      );
+      final passedComponents = g['passed_components'] != false &&
+          g['cq_passed'] != false &&
+          g['mcq_passed'] != false &&
+          g['practical_passed'] != false;
+
+      final entry = BdSubjectScoreEntry(
+        courseCode: SchemaNormalizer.subjectCode(g, normalize: false),
+        courseTitle: SchemaNormalizer.subjectTitle(g),
+        totalMarks: SchemaNormalizer.finiteDouble(
+          g['total'] ?? g['total_marks'] ?? g['marks'],
+        ),
+        gpa: gp,
+        letterGrade: letter.isNotEmpty ? letter : (gp <= 0 ? 'F' : ''),
+        isOptionalSubject: g['is_optional_subject'] == true,
+        passedComponents: passedComponents,
+        credits: cr,
+      );
+      gradedEntries.add(entry);
+
+      final rawSem =
+          (g['semester_name'] ?? g['semesterName'] ?? '').toString().trim();
+      final semPart = rawSem.isEmpty ? 'default-sem' : rawSem.toLowerCase();
+      final String termPart;
+      if (termId != null && termId.isNotEmpty) {
+        termPart = termId;
+      } else if (termName.isNotEmpty &&
+          uniqueTermIdByName.containsKey(termName)) {
+        termPart = uniqueTermIdByName[termName]!;
+      } else if (termName.isNotEmpty) {
+        termPart = 'name:$termName';
+      } else {
+        termPart = 'default-term';
+      }
+      final termKey = '$semPart::$termPart';
+      termGroups.putIfAbsent(termKey, () => <BdSubjectScoreEntry>[]).add(entry);
+
+      if (gp > 0 && letter != 'F' && passedComponents) {
+        earnedCredits += cr;
+      }
+    }
+
+    if (gradedEntries.isEmpty) {
+      return (cgpa: fallbackCgpa, earnedCredits: 0.0);
+    }
+    if (gradingScale == 'gpa_5') {
+      final termGpas = termGroups.values
+          .map((bucket) => GradingEngine.calculateBdCombinedGpa(bucket).finalGpa)
+          .toList();
+      final finalGpa = termGpas.length == 1
+          ? termGpas.first
+          : double.parse(
+              (termGpas.reduce((a, b) => a + b) / termGpas.length)
+                  .toStringAsFixed(2),
+            );
+      return (cgpa: finalGpa, earnedCredits: earnedCredits);
+    }
+    final summary = GradingEngine.calculateSummaryByScale(
+      gradedEntries,
+      scale: gradingScale,
+    );
+    return (cgpa: summary.finalGpa, earnedCredits: earnedCredits);
+  }
+
   @override
   State<StudentDashboardScreen> createState() => _StudentDashboardScreenState();
 }
@@ -48,13 +308,20 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     with SingleTickerProviderStateMixin {
   AnimationController? _radarController;
   Timer? _countdownTimer;
-  int _secondsRemaining = 32 * 60; // 32 minutes default
-  bool _hasLiveLecture = true;
+  int _secondsRemaining = 0;
+  bool _hasLiveLecture = false;
 
   // Live Mode state
   List<Map<String, dynamic>> _liveSessions = const [];
   List<Map<String, dynamic>> _liveGrades = const [];
+  List<Map<String, dynamic>> _examTerms = const [];
   List<Map<String, dynamic>> _attendanceRecords = const [];
+  List<Map<String, dynamic>> _deptSubjects = const [];
+  Set<String> _advisedCourseCodes = const {};
+  Map<String, String> _advisedSections = const {};
+  double _totalDegreeCredits = 0.0;
+  String _gradingScale = 'cgpa_4';
+  String? _loadError;
   List<RoutineSlot> _liveRoutines = const [];
   List<NoticeItem> _liveNotices = const [];
   List<Conversation> _liveConversations = const [];
@@ -68,7 +335,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
   void initState() {
     super.initState();
     if (SupabaseService.instance.isLiveMode) {
-      _hasLiveLecture = false;
       _initLiveStreams();
     }
 
@@ -105,7 +371,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     _sessionsSub = supabase.streamAttendanceSessions().listen((rows) {
       if (!mounted) return;
       _applyLiveSessions(rows);
-    }, onError: (_) {});
+    }, onError: (e) {
+      if (!mounted) return;
+      setState(() => _loadError ??= 'Live session sync error: $e');
+    });
 
     _gradesSub?.cancel();
     _gradesSub = supabase
@@ -113,46 +382,73 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
         .listen((rows) {
       if (!mounted) return;
       setState(() => _liveGrades = rows);
-    }, onError: (_) {});
+    }, onError: (e) {
+      if (!mounted) return;
+      setState(() => _loadError ??= 'Grades sync error: $e');
+    });
 
     _noticesSub?.cancel();
     _noticesSub = supabase.streamNotices().listen((rows) {
       if (!mounted) return;
+      final currentUser = AuthController.instance.user;
+      final targeted = rows
+          .where((r) {
+            final st =
+                (r['status'] ?? 'published').toString().trim().toLowerCase();
+            if (st == 'draft' || st == 'archived') return false;
+            if (r['is_published'] == false) return false;
+            return SupabaseService.isNoticeTargetedToUser(r, currentUser);
+          })
+          .map(NoticeItem.fromSupabase)
+          .toList();
       setState(() {
-        _liveNotices = rows.map(NoticeItem.fromSupabase).toList();
+        _liveNotices = targeted;
       });
-    }, onError: (_) {});
+    }, onError: (e) {
+      if (!mounted) return;
+      setState(() => _loadError ??= 'Notices sync error: $e');
+    });
 
     if (uid.isNotEmpty) {
       _dmSub?.cancel();
       _dmSub = supabase.streamDirectMessages(uid).listen((rows) {
         if (!mounted) return;
         _rebuildLiveConversations(rows, uid);
-      }, onError: (_) {});
+      }, onError: (e) {
+        if (!mounted) return;
+        setState(() => _loadError ??= 'Messages sync error: $e');
+      });
     }
 
     await _refreshLiveData();
   }
 
   void _applyLiveSessions(List<Map<String, dynamic>> rows) {
-    final active = rows.where((r) => r['is_live'] == true).toList();
-    int remaining = 0;
+    final user = AuthController.instance.user;
+    final active = StudentDashboardScreen.filterStudentLiveSessions(
+      sessions: rows,
+      user: user,
+      routines: _liveRoutines,
+      subjects: _deptSubjects,
+      advisedSectionsByCourse: _advisedSections,
+    );
+    var remaining = 0;
+    var hasActive = false;
     if (active.isNotEmpty) {
       final expiresAt =
           StudentDashboardScreen.parseExpiresAt(active.first['expires_at']);
       if (expiresAt != null) {
         remaining = expiresAt.difference(DateTime.now()).inSeconds;
-        if (remaining < 0) remaining = 0;
+        hasActive = remaining > 0;
       } else {
         remaining = 30 * 60;
+        hasActive = true;
       }
     }
     setState(() {
-      _liveSessions = active;
-      _hasLiveLecture = active.isNotEmpty;
-      if (active.isNotEmpty) {
-        _secondsRemaining = remaining > 0 ? remaining : 60;
-      }
+      _liveSessions = hasActive ? active : const [];
+      _hasLiveLecture = hasActive;
+      _secondsRemaining = hasActive ? remaining : 0;
     });
   }
 
@@ -162,38 +458,170 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     final user = AuthController.instance.user;
     final uid = supabase.currentUser?.id ?? user.id;
 
+    if (mounted) {
+      setState(() => _loadError = null);
+    }
+
     try {
       final results = await Future.wait([
         supabase.fetchAttendanceSessions(activeOnly: true),
         supabase.fetchClassRoutines(
-          departmentName: user.department != 'General' ? user.department : null,
+          departmentName:
+              user.department.isNotEmpty && user.department != 'General'
+                  ? user.department
+                  : null,
           semesterName: user.semesterName,
         ),
         supabase.fetchStudentGrades(studentProfileId: uid),
         supabase.fetchAttendanceRecords(studentProfileId: uid),
         supabase.fetchNotices(),
         supabase.getCampusDirectory(),
-        if (uid.isNotEmpty) supabase.fetchDirectMessages(uid) else Future.value(const <Map<String, dynamic>>[]),
+        if (uid.isNotEmpty)
+          supabase.fetchDirectMessages(uid)
+        else
+          Future.value(const <Map<String, dynamic>>[]),
+        supabase.fetchSubjects(departmentId: user.departmentId),
+        supabase.fetchAdvisingSubmissions(studentProfileId: uid),
+        supabase.fetchDepartments(),
+        supabase.fetchAcademicPrograms(activeOnly: false),
+        supabase.fetchSemesters(departmentId: user.departmentId),
+        supabase.fetchExamTerms(),
       ]);
       if (!mounted) return;
-      _applyLiveSessions(results[0] as List<Map<String, dynamic>>);
+
+      final sessionRows = results[0] as List<Map<String, dynamic>>;
       final routineRows = results[1] as List<Map<String, dynamic>>;
       final gradeRows = results[2] as List<Map<String, dynamic>>;
       final attRows = results[3] as List<Map<String, dynamic>>;
       final noticeRows = results[4] as List<Map<String, dynamic>>;
       _directory = results[5] as List<UserProfile>;
       final dmRows = results[6] as List<Map<String, dynamic>>;
+      final subjectRows = results[7] as List<Map<String, dynamic>>;
+      final advisingRows = results[8] as List<Map<String, dynamic>>;
+      final departments = results[9] as List<Map<String, dynamic>>;
+      final programs = results[10] as List<Map<String, dynamic>>;
+      final semesters = results[11] as List<Map<String, dynamic>>;
+      final examTerms = results[12] as List<Map<String, dynamic>>;
+
+      Map<String, dynamic>? dept;
+      for (final d in departments) {
+        final dId = (d['id'] ?? '').toString().trim();
+        final dCode = (d['code'] ?? '').toString().trim().toLowerCase();
+        final dName = (d['name'] ?? '').toString().trim().toLowerCase();
+        if ((user.departmentId ?? '').trim().isNotEmpty &&
+            dId == user.departmentId!.trim()) {
+          dept = d;
+          break;
+        }
+        if ((user.departmentCode ?? '').trim().isNotEmpty &&
+            dCode == user.departmentCode!.trim().toLowerCase()) {
+          dept = d;
+          break;
+        }
+        if (user.department.trim().isNotEmpty &&
+            dName == user.department.trim().toLowerCase()) {
+          dept = d;
+          break;
+        }
+      }
+
+      final program = AdvisingEngine.resolveStudentProgram(
+        programs,
+        userProgramId: user.programId,
+        department: dept,
+      );
+      final scale = resolveEffectiveGradingScaleFromMap(
+        program: program,
+        department: dept,
+        gradeRows: gradeRows,
+      );
+      final rawDeptMode = (dept?['credit_mode'] ?? '').toString().trim();
+      final rawProgMode =
+          (program?['default_credit_mode'] ?? '').toString().trim();
+      final effectiveMode =
+          (rawDeptMode.isNotEmpty && rawDeptMode != 'inherit')
+              ? rawDeptMode
+              : rawProgMode;
+      final deptMaxCr = dept?['max_credits'] is num
+          ? (dept!['max_credits'] as num).toDouble()
+          : double.tryParse(dept?['max_credits']?.toString() ?? '');
+      final progMaxCr = program?['max_credits'] is num
+          ? (program!['max_credits'] as num).toDouble()
+          : double.tryParse(program?['max_credits']?.toString() ?? '');
+      final creditsPerTerm = deptMaxCr ?? progMaxCr ?? 18.0;
+
+      double totalDegreeCredits = 0.0;
+      if (scale != 'gpa_5' && !(effectiveMode == 'closed' && creditsPerTerm <= 0)) {
+        final deptSemCount = dept?['total_semesters'] is num
+            ? (dept!['total_semesters'] as num).toInt()
+            : int.tryParse(dept?['total_semesters']?.toString() ?? '');
+        final progTerms = program?['term_labels'] is List
+            ? (program!['term_labels'] as List).length
+            : 0;
+        final semCount = deptSemCount ??
+            (semesters.isNotEmpty
+                ? semesters.length
+                : (progTerms > 0 ? progTerms : 8));
+        if (creditsPerTerm > 0) {
+          totalDegreeCredits = semCount * creditsPerTerm;
+        }
+      }
+
+      final activeAdvising = advisingRows.where((r) {
+        final st = (r['status'] ?? '').toString().toLowerCase();
+        return st == 'approved' || st == 'submitted';
+      }).toList();
+      final advisedCodes = <String>{};
+      final advisedSecs = <String, String>{};
+      if (activeAdvising.isNotEmpty) {
+        final preferred = activeAdvising.firstWhere(
+          (r) => (r['status'] ?? '').toString().toLowerCase() == 'approved',
+          orElse: () => activeAdvising.first,
+        );
+        final parsed = AdvisingSubmission.fromSupabase(preferred);
+        for (final item in parsed.items) {
+          final norm = AdvisingEngine.normalizeCourseCode(item.courseCode);
+          if (norm.isNotEmpty) {
+            advisedCodes.add(norm);
+            if (item.sectionId.trim().isNotEmpty) {
+              advisedSecs[norm] = item.sectionId.trim();
+            }
+          }
+        }
+      }
+
+      final targetedNotices = noticeRows
+          .where((r) {
+            final st =
+                (r['status'] ?? 'published').toString().trim().toLowerCase();
+            if (st == 'draft' || st == 'archived') return false;
+            if (r['is_published'] == false) return false;
+            return SupabaseService.isNoticeTargetedToUser(r, user);
+          })
+          .map(NoticeItem.fromSupabase)
+          .toList();
 
       setState(() {
         _liveRoutines = routineRows.map(RoutineSlot.fromSupabase).toList();
         _liveGrades = gradeRows;
+        _examTerms = examTerms;
         _attendanceRecords = attRows;
-        _liveNotices = noticeRows.map(NoticeItem.fromSupabase).toList();
+        _liveNotices = targetedNotices;
+        _deptSubjects = subjectRows;
+        _advisedCourseCodes = advisedCodes;
+        _advisedSections = advisedSecs;
+        _gradingScale = scale;
+        _totalDegreeCredits = totalDegreeCredits;
+        _loadError = null;
       });
+      _applyLiveSessions(sessionRows);
       if (uid.isNotEmpty) {
         _rebuildLiveConversations(dmRows, uid);
       }
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = 'Unable to refresh dashboard: $e');
+    }
   }
 
   void _rebuildLiveConversations(List<Map<String, dynamic>> rows, String uid) {
@@ -269,34 +697,23 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
   }
 
   double get _computedCgpa {
-    if (!SupabaseService.instance.isLiveMode) return 3.84;
     if (_liveGrades.isEmpty) return AuthController.instance.user.cgpa ?? 0.0;
-    double weighted = 0;
-    double credits = 0;
-    for (final g in _liveGrades) {
-      final cr = (g['credits'] is num)
-          ? (g['credits'] as num).toDouble()
-          : double.tryParse(g['credits']?.toString() ?? '') ?? 3.0;
-      final gp = StudentDashboardScreen.parseGradePoint(g);
-      if (gp > 0 || g['is_submitted'] == true) {
-        weighted += gp * cr;
-        credits += cr;
-      }
-    }
-    return credits > 0 ? weighted / credits : (AuthController.instance.user.cgpa ?? 0.0);
+    return StudentDashboardScreen.computeLiveDashboardAcademics(
+      grades: _liveGrades,
+      examTerms: _examTerms,
+      gradingScale: _gradingScale,
+      fallbackCgpa: AuthController.instance.user.cgpa ?? 0.0,
+    ).cgpa;
   }
 
   double get _earnedCredits {
-    if (!SupabaseService.instance.isLiveMode) return 98.5;
-    double credits = 0;
-    for (final g in _liveGrades) {
-      final cr = (g['credits'] is num)
-          ? (g['credits'] as num).toDouble()
-          : double.tryParse(g['credits']?.toString() ?? '') ?? 3.0;
-      final gp = StudentDashboardScreen.parseGradePoint(g);
-      if (gp > 0) credits += cr;
-    }
-    return credits;
+    if (_liveGrades.isEmpty) return 0.0;
+    return StudentDashboardScreen.computeLiveDashboardAcademics(
+      grades: _liveGrades,
+      examTerms: _examTerms,
+      gradingScale: _gradingScale,
+      fallbackCgpa: AuthController.instance.user.cgpa ?? 0.0,
+    ).earnedCredits;
   }
 
   @override
@@ -304,9 +721,11 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     final colors = context.appColors;
     final isLive = SupabaseService.instance.isLiveMode;
 
-    return ListenableBuilder(
-      listenable: AuthController.instance,
-      builder: (context, _) {
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => ListenableBuilder(
+        listenable: AuthController.instance,
+        builder: (context, _) {
         final user = AuthController.instance.user;
         final firstName = user.name.trim().split(' ').first;
         final hour = DateTime.now().hour;
@@ -315,13 +734,21 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             : hour < 17
                 ? 'Good Afternoon'
                 : 'Good Evening';
-        final greeting =
-            isLive ? '$timeSalutation, $firstName' : '$timeSalutation, Tanvir';
-        final deptLabel = user.departmentCode ?? user.department;
-        final metaLine = isLive
-            ? '$deptLabel • ${user.semesterName ?? user.batch ?? 'Enrolled'}'
-            : 'CSE • 6th Semester • Fall 2026';
-        final statusLabel = isLive ? user.accountStatus.toUpperCase() : 'ENROLLED';
+        final greeting = firstName.isNotEmpty
+            ? '$timeSalutation, $firstName'
+            : timeSalutation;
+        final deptLabel = (user.departmentCode?.isNotEmpty == true)
+            ? user.departmentCode!
+            : user.department;
+        final semLabel = user.semesterName ?? user.batch ?? '';
+        final metaParts = [deptLabel, semLabel]
+            .where((s) => s.trim().isNotEmpty)
+            .toList();
+        final metaLine =
+            metaParts.isNotEmpty ? metaParts.join(' • ') : 'Enrolled';
+        final statusLabel = user.accountStatus.isNotEmpty
+            ? user.accountStatus.toUpperCase()
+            : 'ACTIVE';
 
         return RefreshIndicator(
           color: colors.brand,
@@ -330,13 +757,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
               await _refreshLiveData();
               await AuthController.instance.refreshProfile();
             } else {
-              await Future.delayed(const Duration(milliseconds: 600));
-              if (mounted) {
-                setState(() {
-                  _secondsRemaining = 32 * 60;
-                  _hasLiveLecture = true;
-                });
-              }
+              await Future.delayed(const Duration(milliseconds: 300));
             }
           },
           child: CustomScrollView(
@@ -349,6 +770,38 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const SizedBox(height: AppSpacing.lg),
+                      if (_loadError != null) ...[
+                        UcCard(
+                          backgroundColor: colors.dangerSoft,
+                          borderColor: colors.danger,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.md,
+                            vertical: AppSpacing.sm,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.error_outline,
+                                  size: 18, color: colors.danger),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Text(
+                                  _loadError!,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.danger,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _refreshLiveData,
+                                child: const Text('Retry'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                      ],
                       // Greeting & Program Meta
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -405,7 +858,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                                 Text(
                                   statusLabel,
                                   style: TextStyle(
-                                    fontSize: 10,
+                                    fontSize: 12,
                                     fontWeight: FontWeight.w700,
                                     color: colors.success,
                                     letterSpacing: 0.3,
@@ -455,6 +908,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
           ),
         );
       },
+    ),
     );
   }
 
@@ -465,17 +919,15 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     }
 
     final liveRow = isLive && _liveSessions.isNotEmpty ? _liveSessions.first : null;
-    final sessionId = (liveRow?['id'] ?? 'active').toString();
-    final courseCode =
-        (liveRow?['course_code'] ?? 'CSE-3101').toString();
-    final courseTitle = (liveRow?['course_title'] ??
-            'Distributed Systems & Consensus')
-        .toString();
-    final instructor =
-        (liveRow?['instructor_name'] ?? 'Dr. Rafiqul Islam').toString();
-    final room = (liveRow?['room'] ?? 'Room 502').toString();
-    final timeStr =
-        (liveRow?['date_str'] ?? '09:00 – 10:30 AM').toString();
+    if (liveRow == null) {
+      return _buildFallbackHeroCard(context, colors);
+    }
+    final sessionId = (liveRow['id'] ?? 'active').toString();
+    final courseCode = (liveRow['course_code'] ?? '').toString();
+    final courseTitle = (liveRow['course_title'] ?? 'Active Session').toString();
+    final instructor = (liveRow['instructor_name'] ?? '').toString();
+    final room = (liveRow['room'] ?? 'Campus Room').toString();
+    final timeStr = (liveRow['date_str'] ?? '').toString();
 
     final minutes = _secondsRemaining ~/ 60;
     final progress = 1.0 - (_secondsRemaining / (90 * 60)).clamp(0.0, 1.0);
@@ -496,7 +948,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                   Text(
                     'LIVE NOW',
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w700,
                       color: colors.success,
                       letterSpacing: 0.4,
@@ -514,7 +966,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                   courseCode,
                   style: TextStyle(
                     fontFamily: 'monospace',
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: colors.brand,
                   ),
@@ -561,7 +1013,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                   child: Text(
                     'Enter 6-digit PIN instead',
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w600,
                       color: colors.brand,
                     ),
@@ -573,7 +1025,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                 '$minutes min remaining',
                 style: TextStyle(
                   fontFamily: 'monospace',
-                  fontSize: 11,
+                  fontSize: 12,
                   color: colors.fgMuted,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -624,13 +1076,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
         ? _liveRoutines.first
         : null;
 
-    final title = nextSlot?.courseTitle ??
-        (isLive ? 'No Active Attendance Session' : 'Software Engineering & Design Patterns');
+    final title = nextSlot?.courseTitle ?? 'No Active Attendance Session';
     final subtitle = nextSlot != null
         ? '${nextSlot.room} • ${nextSlot.teacher} • ${nextSlot.startTime} – ${nextSlot.endTime}'
-        : (isLive
-            ? 'Check your routine or enter a session PIN when your instructor starts class.'
-            : 'Room 301 • Prof. Kamrul Islam • 11:45 AM – 01:15 PM');
+        : 'Check your routine or enter a session PIN when your instructor starts class.';
 
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.lg),
@@ -655,7 +1104,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     Text(
                       'NEXT UP',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: colors.brand,
                         letterSpacing: 0.4,
@@ -667,10 +1116,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
               Text(
                 nextSlot != null
                     ? 'Starts at ${nextSlot.startTime}'
-                    : (isLive ? 'Standby' : 'Starts at 11:45 AM'),
+                    : 'Standby',
                 style: TextStyle(
                   fontFamily: 'monospace',
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
                   color: colors.fgMuted,
                 ),
@@ -700,9 +1149,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             children: [
               Expanded(
                 child: UcButton(
-                  label: 'View Course Syllabus',
+                  label: 'Course Syllabus',
                   icon: const Icon(Icons.auto_stories_outlined, size: 18),
-                  variant: UcButtonVariant.secondary,
+                  variant: UcButtonVariant.primary,
                   onPressed: () {
                     if (widget.onNavigate != null) {
                       widget.onNavigate!('/student/routine');
@@ -833,12 +1282,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
       _showAttendanceConfirmedSheet(
         context,
         colors,
-        token ?? pin ?? '2023-1-60-042',
-        courseDisplay: courseTitle == 'Distributed Systems & Consensus'
-            ? 'Distributed Systems ($courseCode)'
-            : '$courseTitle ($courseCode)',
+        token ?? pin ?? 'QR',
+        courseDisplay: courseCode.isNotEmpty ? '$courseTitle ($courseCode)' : courseTitle,
         instructorDisplay: instructor,
-        timeRoomDisplay: '09:00 – 10:30 AM • $room',
+        timeRoomDisplay: room,
       );
       return;
     }
@@ -922,9 +1369,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     BuildContext context,
     AppColors colors,
     String payload, {
-    String courseDisplay = 'Distributed Systems (CSE-3101)',
-    String instructorDisplay = 'Dr. Rafiqul Islam',
-    String timeRoomDisplay = '09:00 – 10:30 AM • Room 502',
+    String courseDisplay = 'Attendance Session',
+    String instructorDisplay = '',
+    String timeRoomDisplay = '',
   }) {
     AppHaptics.success();
     showModalBottomSheet(
@@ -1120,18 +1567,41 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     final isLive = SupabaseService.instance.isLiveMode;
     final cgpa = _computedCgpa;
     final earned = _earnedCredits;
-    final presentCount = _attendanceRecords
-        .where((r) =>
-            (r['status']?.toString().toLowerCase() ?? 'present') == 'present' ||
-            (r['status']?.toString().toLowerCase() ?? '') == 'late')
-        .length;
+    final honorsThreshold = GradingEngine.getHonorThresholdForScale(
+      _gradingScale,
+    );
+    final presentCount = _attendanceRecords.where((r) {
+      final st = (r['status']?.toString().trim().toLowerCase() ?? 'present');
+      return st == 'present' || st == 'late' || st == 'excused';
+    }).length;
     final totalSessions = _attendanceRecords.length;
-    final attPct = isLive
-        ? (totalSessions > 0 ? ((presentCount / totalSessions) * 100).round() : 100)
-        : 94;
-    final subjectCount = isLive
-        ? _liveRoutines.map((r) => r.courseCode).toSet().length
-        : 6;
+    final int? attPct = totalSessions > 0
+        ? ((presentCount / totalSessions) * 100).round()
+        : null;
+    var subjectCount = 0;
+    if (isLive) {
+      if (_advisedCourseCodes.isNotEmpty) {
+        subjectCount = _advisedCourseCodes.length;
+      } else if (_liveRoutines.isNotEmpty) {
+        subjectCount = _liveRoutines
+            .map((r) => AdvisingEngine.normalizeCourseCode(r.courseCode))
+            .where((c) => c.isNotEmpty)
+            .toSet()
+            .length;
+      } else {
+        final user = AuthController.instance.user;
+        final userSemId = (user.semesterId ?? '').trim();
+        final userSemName = (user.semesterName ?? '').trim().toLowerCase();
+        final semMatch = _deptSubjects.where((s) {
+          final sSemId = (s['semester_id'] ?? '').toString().trim();
+          final sSemName =
+              (s['semester_name'] ?? '').toString().trim().toLowerCase();
+          return (userSemId.isNotEmpty && sSemId == userSemId) ||
+              (userSemName.isNotEmpty && sSemName == userSemName);
+        }).toList();
+        subjectCount = (semMatch.isNotEmpty ? semMatch : _deptSubjects).length;
+      }
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1160,7 +1630,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Cumulative CGPA',
+                    _gradingScale == 'gpa_5'
+                        ? 'Cumulative GPA'
+                        : 'Cumulative CGPA',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
@@ -1169,15 +1641,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Flexible(
-                        child: Text(
-                          cgpa.toStringAsFixed(2),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        child: UcAnimatedCounter(
+                          value: cgpa,
+                          decimalPlaces: 2,
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: FontWeight.w700,
                             color: colors.fg,
-                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                       ),
@@ -1186,21 +1656,33 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: UcBadge(
-                            label: isLive
-                                ? (cgpa >= 3.75 ? 'Honors' : 'Active')
-                                : '+0.04',
-                            variant: UcBadgeVariant.success,
+                            label: cgpa >= honorsThreshold
+                                ? 'Honors'
+                                : (cgpa > 0 ? 'Active' : 'No Grades'),
+                            variant: cgpa >= honorsThreshold
+                                ? UcBadgeVariant.success
+                                : (cgpa > 0
+                                    ? UcBadgeVariant.brand
+                                    : UcBadgeVariant.neutral),
                           ),
                         ),
                       ),
                     ],
                   ),
                   Text(
-                    cgpa >= 3.75 ? 'Dean\'s Honor Roll' : 'Academic Standing',
+                    cgpa >= honorsThreshold
+                        ? (_gradingScale == 'gpa_5'
+                            ? 'Merit Standing'
+                            : 'Dean\'s Honor Roll')
+                        : (cgpa > 0
+                            ? (_gradingScale == 'gpa_5'
+                                ? 'GPA 5.00 Scale'
+                                : 'Academic Standing')
+                            : 'No grades published'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w600,
                       color: colors.brand,
                     ),
@@ -1226,39 +1708,50 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Flexible(
-                        child: Text(
-                          '$attPct%',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: colors.fg,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
+                        child: attPct == null
+                            ? Text(
+                                '—',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.fg,
+                                ),
+                              )
+                            : UcAnimatedCounter(
+                                value: attPct,
+                                suffix: '%',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.fg,
+                                ),
+                              ),
                       ),
                       const SizedBox(width: 4),
                       Flexible(
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           child: UcBadge(
-                            label: attPct >= 75 ? 'Safe >75%' : 'Low <75%',
-                            variant: attPct >= 75
-                                ? UcBadgeVariant.success
-                                : UcBadgeVariant.warning,
+                            label: attPct == null
+                                ? 'No Data'
+                                : (attPct >= 75 ? 'Safe >75%' : 'Low <75%'),
+                            variant: attPct == null
+                                ? UcBadgeVariant.neutral
+                                : (attPct >= 75
+                                    ? UcBadgeVariant.success
+                                    : UcBadgeVariant.warning),
                           ),
                         ),
                       ),
                     ],
                   ),
                   Text(
-                    isLive
+                    totalSessions > 0
                         ? '$presentCount of $totalSessions Sessions'
-                        : '38 of 40 Sessions',
+                        : '0 of 0 Sessions',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                    style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                 ],
               ),
@@ -1278,7 +1771,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   Text(
-                    isLive ? '${earned.toStringAsFixed(1)} / 144' : '98.5 / 144',
+                    _totalDegreeCredits > 0
+                        ? '${earned.toStringAsFixed(1)} / ${_totalDegreeCredits.toStringAsFixed(0)}'
+                        : '${earned.toStringAsFixed(1)} Cr',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1291,7 +1786,9 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                   ClipRRect(
                     borderRadius: BorderRadius.circular(2),
                     child: LinearProgressIndicator(
-                      value: (earned / 144.0).clamp(0.0, 1.0),
+                      value: _totalDegreeCredits > 0
+                          ? (earned / _totalDegreeCredits).clamp(0.0, 1.0)
+                          : 0.0,
                       minHeight: 4,
                       backgroundColor: colors.surface2,
                       valueColor: AlwaysStoppedAnimation<Color>(colors.brand),
@@ -1325,12 +1822,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     ),
                   ),
                   Text(
-                    isLive
-                        ? '${_liveRoutines.length} Routine Slots'
-                        : '19.5 Credit Hours',
+                    '${_liveRoutines.length} Routine Slots',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                    style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                 ],
               ),
@@ -1345,9 +1840,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     final isLive = SupabaseService.instance.isLiveMode;
     final todayDayIdx = DateTime.now().weekday % 7;
     final todaySlots = isLive
-        ? (_liveRoutines.where((r) => r.dayOfWeek == todayDayIdx).isNotEmpty
-            ? _liveRoutines.where((r) => r.dayOfWeek == todayDayIdx).toList()
-            : _liveRoutines.take(3).toList())
+        ? _liveRoutines.where((r) => r.dayOfWeek == todayDayIdx).toList()
         : MockData.todayRoutine;
 
     return Column(
@@ -1421,7 +1914,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                             slot.endTime,
                             style: TextStyle(
                               fontFamily: 'monospace',
-                              fontSize: 11,
+                              fontSize: 12,
                               color: colors.fgMuted,
                             ),
                           ),
@@ -1588,7 +2081,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                         const SizedBox(width: 8),
                         Text(
                           notice.date,
-                          style: TextStyle(fontSize: 11, color: colors.fgSubtle),
+                          style: TextStyle(fontSize: 12, color: colors.fgSubtle),
                         ),
                       ],
                     ),
@@ -1607,7 +2100,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     const SizedBox(height: 4),
                     Text(
                       '${notice.author} • ${notice.authorRole}',
-                      style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                      style: TextStyle(fontSize: 12, color: colors.fgMuted),
                     ),
                   ],
                 ),
@@ -1761,7 +2254,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                   ),
                   trailing: Text(
                     conv.timestamp,
-                    style: TextStyle(fontSize: 11, color: colors.fgSubtle),
+                    style: TextStyle(fontSize: 12, color: colors.fgSubtle),
                   ),
                 );
               }).toList(),
@@ -1841,7 +2334,7 @@ class _ManualPinSheetState extends State<_ManualPinSheet> {
                   letterSpacing: 4,
                 ),
                 decoration: InputDecoration(
-                  hintText: '482910',
+                  hintText: '6-digit PIN',
                   filled: true,
                   fillColor: colors.surface2,
                   border: OutlineInputBorder(

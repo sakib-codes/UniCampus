@@ -3,32 +3,15 @@
 import { memo, useMemo, useState } from "react";
 import { GraduationCap, Users, Check } from "lucide-react";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
-import { CANONICAL_FACULTY } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 
-const STUDY_CIRCLES = [
-  {
-    id: "circle-1",
-    title: "Algorithms Sprint Practice",
-    time: "03:00 PM",
-    location: "Central Library 3rd Floor • Collaborative Booth 4",
-    members: 3,
-  },
-  {
-    id: "circle-2",
-    title: "Database Query Optimization",
-    time: "04:30 PM",
-    location: "Room 301-A • Seminar Lounge",
-    members: 4,
-  },
-  {
-    id: "circle-3",
-    title: "System Architecture & Microservices",
-    time: "05:15 PM",
-    location: "Software Lab 2 • Workstation Row B",
-    members: 2,
-  },
-];
+const STUDY_CIRCLES: {
+  id: string;
+  title: string;
+  time: string;
+  location: string;
+  members: number;
+}[] = [];
 
 interface RoutineSidebarProps {
   departmentId?: string;
@@ -47,22 +30,7 @@ export const RoutineSidebar = memo(function RoutineSidebar({
 
   const dropInFaculty = useMemo(() => {
     if (!isLive) {
-      return [
-        {
-          id: "demo-1",
-          name: "Dr. Farhana Khan",
-          schedule: "12:00 PM - 01:30 PM • Room 612",
-          status: "Open",
-          isOpen: true,
-        },
-        {
-          id: "demo-2",
-          name: CANONICAL_FACULTY.name,
-          schedule: `${CANONICAL_FACULTY.officeHours.replace("Mon ", "")} • ${CANONICAL_FACULTY.office}`,
-          status: "By Appt",
-          isOpen: false,
-        },
-      ];
+      return [];
     }
 
     const teachers = adminService

@@ -102,7 +102,9 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
       _auditLogs = List<Map<String, dynamic>>.from(MockData.adminAuditLogsDemo);
     } else {
       _auditLogs = [];
-      _loadLiveData();
+      if (AdminSettingsScreen.isSuperAdmin(_user)) {
+        _loadLiveData();
+      }
     }
   }
 
@@ -206,6 +208,11 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
     pushFormScreen<void>(
       context,
       title: 'New ID Format',
+      onDispose: () {
+        nameCtrl.dispose();
+        patternCtrl.dispose();
+        seqCtrl.dispose();
+      },
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
@@ -276,12 +283,14 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
                         ].map((tok) {
                           return SizedBox(
                             height: 44,
-                            child: OutlinedButton(
+                            child: UcButton(
+                              label: tok,
+                              variant: UcButtonVariant.outline,
+                              height: 44,
                               onPressed: () {
                                 patternCtrl.text = '${patternCtrl.text}$tok';
                                 setSheetState(() {});
                               },
-                              child: Text(tok, style: const TextStyle(fontSize: 12)),
                             ),
                           );
                         }).toList(),
@@ -363,9 +372,9 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
 
     final updated = _settings.copyWith(
       institutionName: _instNameCtrl.text.trim().isEmpty
-          ? 'Dhaka City College'
+          ? 'UniCampus'
           : _instNameCtrl.text.trim(),
-      institutionShortName: safeShort.isEmpty ? 'DCC' : safeShort,
+      institutionShortName: safeShort.isEmpty ? 'UC' : safeShort,
       institutionTagline: _instTaglineCtrl.text.trim(),
       sessionTimeoutMinutes: clampedTimeout,
       maintenanceReason: _maintenanceReasonCtrl.text.trim(),
@@ -601,7 +610,7 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
                       : _instShortCtrl.text.trim().toUpperCase(),
                   style: const TextStyle(
                     fontSize: 13,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                     color: Colors.white,
                   ),
                 ),

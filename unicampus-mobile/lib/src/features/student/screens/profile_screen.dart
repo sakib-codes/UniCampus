@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import '../../../core/i18n.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
@@ -11,7 +12,9 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../utils/external_link_helper.dart';
 import 'id_card_request_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -30,6 +33,8 @@ class _ProfileScreenState extends State<ProfileScreen>
   bool _isUploadingDoc = false;
   List<Map<String, dynamic>> _affiliations = [];
   List<Map<String, dynamic>> _academicDocs = [];
+  String? _liveAdvisorName;
+  String? _assetsError;
 
   @override
   void initState() {
@@ -52,44 +57,71 @@ class _ProfileScreenState extends State<ProfileScreen>
     if (SupabaseService.instance.isLiveMode) {
       _loadLiveProfileAssets();
     } else {
-      _affiliations = [
-        {
-          'id': 'aff_1',
-          'organization_name': 'Competitive Programming Wing',
-          'role_title': 'Executive Member',
-          'category': 'club',
-          'start_date': '2024',
-          'status': 'active',
-        },
-        {
-          'id': 'aff_2',
-          'organization_name': 'UniCampus Robotics Club',
-          'role_title': 'Active Member • Hardware Track',
-          'category': 'lab',
-          'start_date': '2025',
-          'status': 'active',
-        },
-      ];
+      _affiliations = [];
     }
   }
 
   Future<void> _loadLiveProfileAssets() async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
-    final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
+    final user = AuthController.instance.user;
+    final uid = supabase.currentUser?.id ?? user.id;
     if (uid.isEmpty) return;
+
+    if (mounted) {
+      setState(() => _assetsError = null);
+    }
 
     try {
       final results = await Future.wait([
         supabase.fetchStudentAffiliations(uid),
         supabase.listAcademicDocumentFiles(uid),
+        supabase.fetchDepartments(),
+        supabase.getCampusDirectory(),
+        supabase.fetchSystemSettings(),
       ]);
       if (!mounted) return;
+      final depts = List<Map<String, dynamic>>.from(results[2] as List);
+      final directory = results[3] as List<UserProfile>;
+
+      String? advisor;
+      for (final d in depts) {
+        final did = (d['id'] ?? '').toString();
+        final dcode = (d['code'] ?? '').toString();
+        if ((user.departmentId != null && did == user.departmentId) ||
+            (user.departmentCode != null && dcode == user.departmentCode)) {
+          final headName = (d['head_teacher_name'] ?? '').toString().trim();
+          if (headName.isNotEmpty) {
+            advisor = headName;
+            break;
+          }
+        }
+      }
+      if (advisor == null || advisor.isEmpty) {
+        for (final p in directory) {
+          if (p.role == UserRole.teacher &&
+              ((user.departmentId != null &&
+                      p.departmentId == user.departmentId) ||
+                  p.department.toLowerCase() ==
+                      user.department.toLowerCase())) {
+            advisor = p.name;
+            break;
+          }
+        }
+      }
+
       setState(() {
-        _affiliations = List<Map<String, dynamic>>.from(results[0]);
-        _academicDocs = List<Map<String, dynamic>>.from(results[1]);
+        _affiliations = List<Map<String, dynamic>>.from(results[0] as List);
+        _academicDocs = List<Map<String, dynamic>>.from(results[1] as List);
+        _assetsError = null;
+        if (advisor != null && advisor.isNotEmpty) {
+          _liveAdvisorName = advisor;
+        }
       });
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _assetsError = 'Could not load profile records: $e');
+    }
   }
 
   Future<void> _pickAndUploadAvatar(UserProfile user) async {
@@ -177,7 +209,14 @@ class _ProfileScreenState extends State<ProfileScreen>
     setState(() => _isUploadingDoc = true);
     try {
       final bytes = await supabase.readPlatformFileBytes(picked);
-      if (bytes == null) return;
+      if (bytes == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not read selected file.')),
+          );
+        }
+        return;
+      }
       final ext = (picked.extension ?? 'pdf').toLowerCase();
       final contentType = switch (ext) {
         'jpg' || 'jpeg' => 'image/jpeg',
@@ -224,15 +263,26 @@ class _ProfileScreenState extends State<ProfileScreen>
   Widget build(BuildContext context) {
     final colors = context.appColors;
 
-    return ListenableBuilder(
-      listenable: AuthController.instance,
-      builder: (context, _) {
-        final user = AuthController.instance.user;
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => ListenableBuilder(
+        listenable: AuthController.instance,
+        builder: (context, _) {
+          final user = AuthController.instance.user;
+          final isAdmin = user.role == UserRole.admin;
+          final isDeptAdmin =
+              isAdmin && user.adminRole?.trim().toLowerCase() == 'dept_admin';
 
-        return Scaffold(
-          backgroundColor: colors.canvas,
-          appBar: AppBar(
-            title: const Text('Digital Student ID'),
+          return Scaffold(
+            backgroundColor: colors.canvas,
+            appBar: AppBar(
+              title: Text(
+                isAdmin
+                    ? (isDeptAdmin
+                        ? AppLocale.pick('Department Head ID', 'বিভাগীয় প্রধান আইডি')
+                        : AppLocale.pick('Digital Admin ID', 'ডিজিটাল অ্যাডমিন আইডি'))
+                    : AppLocale.pick('Digital Student ID', 'ডিজিটাল শিক্ষার্থী আইডি'),
+              ),
             actions: [
               IconButton(
                 icon: const Icon(Icons.flip_camera_android_outlined),
@@ -250,8 +300,13 @@ class _ProfileScreenState extends State<ProfileScreen>
                     ),
                   );
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                        content: Text('Student ID link copied to clipboard')),
+                    SnackBar(
+                      content: Text(
+                        isAdmin
+                            ? 'Admin ID link copied to clipboard'
+                            : 'Student ID link copied to clipboard',
+                      ),
+                    ),
                   );
                 },
               ),
@@ -299,10 +354,12 @@ class _ProfileScreenState extends State<ProfileScreen>
                       child: Text(
                         _showFront
                             ? 'Tap card to view Library Barcode & Wallet Pass ↺'
-                            : 'Tap card to view Student Front ID ↻',
+                            : (isAdmin
+                                ? 'Tap card to view Admin Front ID ↻'
+                                : 'Tap card to view Student Front ID ↻'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                        style: TextStyle(fontSize: 12, color: colors.fgMuted),
                       ),
                     ),
                   ],
@@ -328,9 +385,12 @@ class _ProfileScreenState extends State<ProfileScreen>
                         onPressed: () {
                           AppHaptics.success();
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
+                            SnackBar(
                               content: Text(
-                                  'Student Pass added to Apple / Google Wallet!'),
+                                isAdmin
+                                    ? 'Admin Pass added to Apple / Google Wallet!'
+                                    : 'Student Pass added to Apple / Google Wallet!',
+                              ),
                             ),
                           );
                         },
@@ -338,48 +398,89 @@ class _ProfileScreenState extends State<ProfileScreen>
                     ),
                   ],
                 ),
-                const SizedBox(height: AppSpacing.md),
-                UcButton(
-                  label: 'Print / Reissue Physical ID',
-                  width: double.infinity,
-                  height: 44,
-                  variant: UcButtonVariant.secondary,
-                  icon: const Icon(Icons.credit_card_outlined, size: 18),
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const IdCardRequestScreen(),
-                      ),
-                    );
-                  },
-                ),
+                if (!isAdmin) ...[
+                  const SizedBox(height: AppSpacing.md),
+                  UcButton(
+                    label: 'Print / Reissue Physical ID',
+                    width: double.infinity,
+                    height: 44,
+                    variant: UcButtonVariant.secondary,
+                    icon: const Icon(Icons.credit_card_outlined, size: 18),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const IdCardRequestScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                ],
                 const SizedBox(height: AppSpacing.xl),
+                if (_assetsError != null) ...[
+                  UcCard(
+                    backgroundColor: colors.dangerSoft,
+                    borderColor: colors.danger,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                      vertical: AppSpacing.sm,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.error_outline,
+                            size: 18, color: colors.danger),
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                          child: Text(
+                            _assetsError!,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.danger,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _loadLiveProfileAssets,
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                ],
 
-                // Academic Registry Information
+                // Academic / Administrative Registry Information
                 _buildAcademicRegistryCard(colors, user),
-                const SizedBox(height: AppSpacing.md),
+                if (!isAdmin) ...[
+                  const SizedBox(height: AppSpacing.md),
 
-                // Campus Affiliations
-                _buildAffiliationsCard(colors, user),
+                  // Campus Affiliations
+                  _buildAffiliationsCard(colors, user),
+                ],
                 const SizedBox(height: AppSpacing.md),
 
                 // Contact & Emergency Details
                 _buildContactDetailsCard(context, colors, user),
-                const SizedBox(height: AppSpacing.md),
+                if (!isAdmin) ...[
+                  const SizedBox(height: AppSpacing.md),
 
-                // Academic Documents Vault
-                _buildAcademicDocumentsCard(context, colors, user),
+                  // Academic Documents Vault
+                  _buildAcademicDocumentsCard(context, colors, user),
+                ],
                 const SizedBox(height: AppSpacing.xxl),
               ],
             ),
           ),
         );
       },
+    ),
     );
   }
 
   Widget _buildCardFront(
       BuildContext context, AppColors colors, UserProfile user) {
+    final isAdmin = user.role == UserRole.admin;
+    final isDeptAdmin =
+        isAdmin && user.adminRole?.trim().toLowerCase() == 'dept_admin';
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.xl),
       borderRadius: AppRadius.xl,
@@ -394,17 +495,21 @@ class _ProfileScreenState extends State<ProfileScreen>
                     Container(
                       width: 34,
                       height: 34,
+                      padding: const EdgeInsets.all(2),
                       decoration: BoxDecoration(
                         color: colors.brand,
                         shape: BoxShape.circle,
                       ),
-                      child: const Center(
-                        child: Text(
-                          'DCC',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            SupabaseService.instance.institutionShortName,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
@@ -415,7 +520,8 @@ class _ProfileScreenState extends State<ProfileScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'DHAKA CITY COLLEGE',
+                            SupabaseService.instance.institutionName
+                                .toUpperCase(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -426,11 +532,15 @@ class _ProfileScreenState extends State<ProfileScreen>
                             ),
                           ),
                           Text(
-                            'STUDENT SMART IDENTITY',
+                            isAdmin
+                                ? (isDeptAdmin
+                                    ? 'DEPARTMENT ADMIN IDENTITY'
+                                    : 'ADMINISTRATION SMART IDENTITY')
+                                : 'STUDENT SMART IDENTITY',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: colors.brand,
                             ),
@@ -483,7 +593,8 @@ class _ProfileScreenState extends State<ProfileScreen>
                           child: _isUploadingAvatar
                               ? const Padding(
                                   padding: EdgeInsets.all(6),
-                                  child: CircularProgressIndicator(
+                                  child: UcLoadingIndicator.inline(
+                                    size: 16,
                                     strokeWidth: 2,
                                     color: Colors.white,
                                   ),
@@ -503,7 +614,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           const SizedBox(height: AppSpacing.md),
           Text(
-            user.name,
+            user.name.isNotEmpty ? user.name : 'Campus Member',
             style: TextStyle(
               fontSize: 20,
               fontWeight: FontWeight.w700,
@@ -513,7 +624,15 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           const SizedBox(height: 4),
           Text(
-            user.department,
+            isAdmin
+                ? (isDeptAdmin
+                    ? (user.department.isNotEmpty
+                        ? user.department
+                        : (user.departmentCode ?? 'Assigned Department'))
+                    : 'Central Administration')
+                : (user.department.isNotEmpty
+                    ? user.department
+                    : (user.departmentCode ?? '—')),
             style: TextStyle(
               fontSize: 13,
               color: colors.fgMuted,
@@ -530,7 +649,9 @@ class _ProfileScreenState extends State<ProfileScreen>
               border: Border.all(color: colors.line),
             ),
             child: Text(
-              'STUDENT ID: ${user.campusId}',
+              isAdmin
+                  ? 'ADMIN ID: ${user.campusId.isNotEmpty ? user.campusId : '—'}'
+                  : 'STUDENT ID: ${user.campusId.isNotEmpty ? user.campusId : '—'}',
               style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 13,
@@ -560,7 +681,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           const SizedBox(height: AppSpacing.sm),
           Text(
             'Campus Gate & Library RFID Compliant',
-            style: TextStyle(fontSize: 11, color: colors.fgSubtle),
+            style: TextStyle(fontSize: 12, color: colors.fgSubtle),
           ),
         ],
       ),
@@ -584,17 +705,21 @@ class _ProfileScreenState extends State<ProfileScreen>
                     Container(
                       width: 34,
                       height: 34,
+                      padding: const EdgeInsets.all(2),
                       decoration: BoxDecoration(
                         color: colors.brand,
                         shape: BoxShape.circle,
                       ),
-                      child: const Center(
-                        child: Text(
-                          'DCC',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w900,
-                            color: Colors.white,
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            SupabaseService.instance.institutionShortName,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
                           ),
                         ),
                       ),
@@ -605,7 +730,8 @@ class _ProfileScreenState extends State<ProfileScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'DHAKA CITY COLLEGE',
+                            SupabaseService.instance.institutionName
+                                .toUpperCase(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -620,7 +746,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                               color: colors.brand,
                             ),
@@ -633,7 +759,7 @@ class _ProfileScreenState extends State<ProfileScreen>
               ),
               const SizedBox(width: AppSpacing.xs),
               UcBadge(
-                label: 'VALID THRU 2026',
+                label: 'DIGITAL PASS',
                 variant: UcBadgeVariant.brand,
               ),
             ],
@@ -660,7 +786,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '*LIB-${user.campusId}*',
+                  '*LIB-${user.campusId.isNotEmpty ? user.campusId : '—'}*',
                   style: const TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 13,
@@ -684,21 +810,39 @@ class _ProfileScreenState extends State<ProfileScreen>
             ),
             child: Column(
               children: [
-                _buildCardInfoRow('Cardholder Name', user.name, colors),
+                _buildCardInfoRow(
+                  'Cardholder Name',
+                  user.name.isNotEmpty ? user.name : 'Campus Member',
+                  colors,
+                ),
                 const SizedBox(height: 6),
-                _buildCardInfoRow('Issued', 'January 15, 2023', colors),
+                _buildCardInfoRow(
+                  'Academic Year',
+                  (user.academicYear?.isNotEmpty == true)
+                      ? user.academicYear!
+                      : (user.batch?.isNotEmpty == true ? user.batch! : '—'),
+                  colors,
+                ),
                 const SizedBox(height: 6),
-                _buildCardInfoRow('Expires', 'December 31, 2026', colors),
+                _buildCardInfoRow(
+                  'Account Status',
+                  user.accountStatus.isNotEmpty
+                      ? user.accountStatus.toUpperCase()
+                      : '—',
+                  colors,
+                ),
                 const SizedBox(height: 6),
                 _buildCardInfoRow(
                   'Blood Group',
-                  user.bloodGroup ?? 'O (Positive)',
+                  (user.bloodGroup?.isNotEmpty == true)
+                      ? user.bloodGroup!
+                      : 'Not set',
                   colors,
                 ),
                 const SizedBox(height: 6),
                 _buildCardInfoRow(
                   'Emergency Phone',
-                  user.emergencyPhone ?? user.phone ?? '+880 1711-234567',
+                  user.emergencyPhone ?? user.phone ?? 'Not provided',
                   colors,
                 ),
               ],
@@ -708,10 +852,10 @@ class _ProfileScreenState extends State<ProfileScreen>
 
           // Security & Issuing Notice
           Text(
-            'This digital smart identity card is non-transferable and remains the official property of Dhaka City College.',
+            'This digital smart identity card is non-transferable and remains the official property of ${SupabaseService.instance.institutionName}.',
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 12,
               color: colors.fgMuted,
               height: 1.4,
             ),
@@ -727,7 +871,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       children: [
         Text(
           label,
-          style: TextStyle(fontSize: 11, color: colors.fgMuted),
+          style: TextStyle(fontSize: 12, color: colors.fgMuted),
         ),
         const SizedBox(width: AppSpacing.sm),
         Expanded(
@@ -737,7 +881,7 @@ class _ProfileScreenState extends State<ProfileScreen>
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: FontWeight.w600,
               color: colors.fg,
             ),
@@ -748,7 +892,71 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   Widget _buildAcademicRegistryCard(AppColors colors, UserProfile user) {
-    final isLive = SupabaseService.instance.isLiveMode;
+    final isAdmin = user.role == UserRole.admin;
+    final isDeptAdmin =
+        isAdmin && user.adminRole?.trim().toLowerCase() == 'dept_admin';
+    if (isAdmin) {
+      return UcCard(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Administrative Governance Profile',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: colors.fg,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildRegistryItem(
+                    'Governance Role',
+                    isDeptAdmin ? 'Department Admin' : 'Super Admin',
+                    colors,
+                  ),
+                ),
+                Expanded(
+                  child: _buildRegistryItem(
+                    'Scope',
+                    isDeptAdmin
+                        ? (user.department.isNotEmpty
+                            ? user.department
+                            : (user.departmentCode ?? 'Assigned Department'))
+                        : 'Campus Wide',
+                    colors,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              children: [
+                Expanded(
+                  child: _buildRegistryItem(
+                    'Email',
+                    user.email.isNotEmpty ? user.email : 'Not provided',
+                    colors,
+                  ),
+                ),
+                Expanded(
+                  child: _buildRegistryItem(
+                    'Status',
+                    user.accountStatus.isNotEmpty
+                        ? user.accountStatus.toUpperCase()
+                        : '—',
+                    colors,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.lg),
       child: Column(
@@ -768,16 +976,18 @@ class _ProfileScreenState extends State<ProfileScreen>
               Expanded(
                 child: _buildRegistryItem(
                   'Department',
-                  isLive
-                      ? (user.departmentCode ?? user.department)
-                      : 'CSE',
+                  (user.departmentCode?.isNotEmpty == true)
+                      ? user.departmentCode!
+                      : (user.department.isNotEmpty ? user.department : '—'),
                   colors,
                 ),
               ),
               Expanded(
                 child: _buildRegistryItem(
-                  'Semester',
-                  user.semesterName ?? '6th Semester',
+                  AppLocale.pick('Class / Semester', 'শ্রেণি / সেমিস্টার'),
+                  (user.semesterName?.isNotEmpty == true)
+                      ? user.semesterName!
+                      : '—',
                   colors,
                 ),
               ),
@@ -789,14 +999,16 @@ class _ProfileScreenState extends State<ProfileScreen>
               Expanded(
                 child: _buildRegistryItem(
                   'Section',
-                  user.sectionName ?? 'Section A',
+                  (user.sectionName?.isNotEmpty == true)
+                      ? user.sectionName!
+                      : '—',
                   colors,
                 ),
               ),
               Expanded(
                 child: _buildRegistryItem(
                   'Session',
-                  user.programName ?? (user.batch ?? '2022–2023'),
+                  user.programName ?? user.academicYear ?? user.batch ?? '—',
                   colors,
                 ),
               ),
@@ -808,14 +1020,24 @@ class _ProfileScreenState extends State<ProfileScreen>
               Expanded(
                 child: _buildRegistryItem(
                   'Advisor',
-                  user.academicGroup ?? 'Dr. Mahmudul Hasan',
+                  (_liveAdvisorName != null && _liveAdvisorName!.trim().isNotEmpty)
+                      ? _liveAdvisorName!
+                      : '—',
                   colors,
                 ),
               ),
               Expanded(
                 child: _buildRegistryItem(
-                  'Status',
-                  isLive ? user.accountStatus.toUpperCase() : 'Active • Regular',
+                  (user.academicGroup != null &&
+                          user.academicGroup!.trim().isNotEmpty)
+                      ? 'Academic Group'
+                      : 'Status',
+                  (user.academicGroup != null &&
+                          user.academicGroup!.trim().isNotEmpty)
+                      ? user.academicGroup!.trim()
+                      : (user.accountStatus.isNotEmpty
+                          ? user.accountStatus.toUpperCase()
+                          : '—'),
                   colors,
                 ),
               ),
@@ -832,7 +1054,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       children: [
         Text(
           label,
-          style: TextStyle(fontSize: 11, color: colors.fgMuted),
+          style: TextStyle(fontSize: 12, color: colors.fgMuted),
         ),
         const SizedBox(height: 2),
         Text(
@@ -925,8 +1147,18 @@ class _ProfileScreenState extends State<ProfileScreen>
                   final id = (_affiliations[i]['id'] ?? '').toString();
                   if (SupabaseService.instance.isLiveMode &&
                       SupabaseService.isValidUuid(id)) {
-                    await SupabaseService.instance.deleteStudentAffiliation(id);
-                    await _loadLiveProfileAssets();
+                    try {
+                      await SupabaseService.instance.deleteStudentAffiliation(id);
+                      await _loadLiveProfileAssets();
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Could not remove affiliation: $e'),
+                          ),
+                        );
+                      }
+                    }
                   } else {
                     setState(() => _affiliations.removeAt(i));
                   }
@@ -973,14 +1205,14 @@ class _ProfileScreenState extends State<ProfileScreen>
                 ),
                 Text(
                   subtitle,
-                  style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                  style: TextStyle(fontSize: 12, color: colors.fgMuted),
                 ),
               ],
             ),
           ),
           if (onDelete != null)
             IconButton(
-              icon: Icon(Icons.delete_outline, size: 18, color: colors.fgMuted),
+              icon: Icon(Icons.delete_outline, size: 18, color: colors.danger),
               tooltip: 'Remove Affiliation',
               onPressed: onDelete,
             ),
@@ -991,7 +1223,6 @@ class _ProfileScreenState extends State<ProfileScreen>
 
   Widget _buildContactDetailsCard(
       BuildContext context, AppColors colors, UserProfile user) {
-    final isLive = SupabaseService.instance.isLiveMode;
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.lg),
       child: Column(
@@ -1009,25 +1240,21 @@ class _ProfileScreenState extends State<ProfileScreen>
           _buildCopyableRow(
             context: context,
             label: 'Institutional Email',
-            value: isLive
-                ? user.email
-                : (user.email.isNotEmpty
-                    ? user.email
-                    : 'tanvir.ahmed@student.dcc.edu.bd'),
+            value: user.email.isNotEmpty ? user.email : 'Not provided',
             colors: colors,
           ),
           const Divider(),
           _buildCopyableRow(
             context: context,
             label: 'Mobile Phone',
-            value: user.phone ?? '+880 1700-123456',
+            value: user.phone ?? 'Not provided',
             colors: colors,
           ),
           const Divider(),
           _buildCopyableRow(
             context: context,
             label: 'Guardian Phone',
-            value: '+880 1711-234567',
+            value: user.emergencyPhone ?? 'Not provided',
             colors: colors,
           ),
         ],
@@ -1089,15 +1316,13 @@ class _ProfileScreenState extends State<ProfileScreen>
                   ),
                 ),
                 trailing: IconButton(
-                  icon: Icon(Icons.copy_outlined, size: 16, color: colors.brand),
-                  tooltip: 'Copy Signed Link',
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: url));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Document link copied to clipboard')),
-                    );
-                  },
+                  icon: Icon(Icons.open_in_new, size: 18, color: colors.brand),
+                  tooltip: 'Open or Copy Link',
+                  onPressed: () => openExternalUrlOrCopy(
+                    context,
+                    rawUrl: url,
+                    label: name,
+                  ),
                 ),
               );
             }),
@@ -1119,7 +1344,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(label, style: TextStyle(fontSize: 11, color: colors.fgMuted)),
+              Text(label, style: TextStyle(fontSize: 12, color: colors.fgMuted)),
               const SizedBox(height: 2),
               Text(
                 value,
@@ -1207,7 +1432,8 @@ class _AddAffiliationSheet extends StatefulWidget {
 class _AddAffiliationSheetState extends State<_AddAffiliationSheet> {
   final TextEditingController _orgCtrl = TextEditingController();
   final TextEditingController _roleCtrl = TextEditingController();
-  final TextEditingController _startCtrl = TextEditingController(text: '2026');
+  final TextEditingController _startCtrl =
+      TextEditingController(text: '${DateTime.now().year}');
   String _category = 'club';
   String _status = 'active';
 
@@ -1342,28 +1568,36 @@ class _AddAffiliationSheetState extends State<_AddAffiliationSheet> {
                   final role = _roleCtrl.text.trim();
                   if (org.isEmpty) return;
                   final supabase = SupabaseService.instance;
-                  if (supabase.isLiveMode && supabase.client != null) {
-                    final uid = supabase.currentUser?.id ?? widget.user.id;
-                    await supabase.upsertStudentAffiliation({
-                      'student_profile_id': uid,
-                      'organization_name': org,
-                      'role_title': role.isEmpty ? 'Member' : role,
-                      'category': _category,
-                      'start_date': _startCtrl.text.trim(),
-                      'status': _status,
-                    });
-                    await widget.onReloadLive();
-                  } else {
-                    widget.onLocalInsert({
-                      'id': 'aff_${DateTime.now().millisecondsSinceEpoch}',
-                      'organization_name': org,
-                      'role_title': role.isEmpty ? 'Member' : role,
-                      'category': _category,
-                      'start_date': _startCtrl.text.trim(),
-                      'status': _status,
-                    });
+                  try {
+                    if (supabase.isLiveMode && supabase.client != null) {
+                      final uid = supabase.currentUser?.id ?? widget.user.id;
+                      await supabase.upsertStudentAffiliation({
+                        'student_profile_id': uid,
+                        'organization_name': org,
+                        'role_title': role.isEmpty ? 'Member' : role,
+                        'category': _category,
+                        'start_date': _startCtrl.text.trim(),
+                        'status': _status,
+                      });
+                      await widget.onReloadLive();
+                    } else {
+                      widget.onLocalInsert({
+                        'id': 'aff_${DateTime.now().millisecondsSinceEpoch}',
+                        'organization_name': org,
+                        'role_title': role.isEmpty ? 'Member' : role,
+                        'category': _category,
+                        'start_date': _startCtrl.text.trim(),
+                        'status': _status,
+                      });
+                    }
+                    if (mounted) Navigator.pop(this.context);
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(this.context).showSnackBar(
+                        SnackBar(content: Text('Could not save affiliation: $e')),
+                      );
+                    }
                   }
-                  if (mounted) Navigator.pop(this.context);
                 },
               ),
             ],

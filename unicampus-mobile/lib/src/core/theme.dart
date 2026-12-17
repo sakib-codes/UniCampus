@@ -1,3 +1,4 @@
+import 'package:animations/animations.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -418,6 +419,21 @@ class AppTheme {
   static ThemeData lightTheme = ThemeData(
     useMaterial3: true,
     brightness: Brightness.light,
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: SharedAxisPageTransitionsBuilder(
+          transitionType: SharedAxisTransitionType.horizontal,
+        ),
+        TargetPlatform.iOS: SharedAxisPageTransitionsBuilder(
+          transitionType: SharedAxisTransitionType.horizontal,
+        ),
+        TargetPlatform.macOS: SharedAxisPageTransitionsBuilder(
+          transitionType: SharedAxisTransitionType.horizontal,
+        ),
+        TargetPlatform.linux: FadeThroughPageTransitionsBuilder(),
+        TargetPlatform.windows: FadeThroughPageTransitionsBuilder(),
+      },
+    ),
     scaffoldBackgroundColor: AppColors.light.canvas,
     primaryColor: AppColors.light.brand,
     colorScheme: ColorScheme.light(
@@ -427,6 +443,41 @@ class AppTheme {
       error: AppColors.light.danger,
       onPrimary: Colors.white,
       onSurface: AppColors.light.fg,
+      outline: AppColors.light.line,
+      outlineVariant: AppColors.light.line,
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: AppColors.light.surface,
+      selectedColor: AppColors.light.brandSoft,
+      disabledColor: AppColors.light.surface2,
+      side: BorderSide(color: AppColors.light.line, width: 1.0),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      labelStyle: TextStyle(
+        color: AppColors.light.fg,
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+      ),
+      secondaryLabelStyle: TextStyle(
+        color: AppColors.light.brand,
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+      ),
+      checkmarkColor: AppColors.light.brand,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      pressElevation: 0,
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppColors.light.fg,
+        side: BorderSide(color: AppColors.light.line, width: 1.0),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        minimumSize: const Size(0, 44),
+      ),
     ),
     extensions: const [AppColors.light],
     textTheme: _interTextTheme(
@@ -454,7 +505,7 @@ class AppTheme {
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: AppColors.light.surface2,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       hintStyle: TextStyle(color: AppColors.light.fgSubtle, fontSize: 14),
       labelStyle: TextStyle(color: AppColors.light.fgMuted, fontSize: 14),
       border: OutlineInputBorder(
@@ -479,6 +530,21 @@ class AppTheme {
   static ThemeData darkTheme = ThemeData(
     useMaterial3: true,
     brightness: Brightness.dark,
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: SharedAxisPageTransitionsBuilder(
+          transitionType: SharedAxisTransitionType.horizontal,
+        ),
+        TargetPlatform.iOS: SharedAxisPageTransitionsBuilder(
+          transitionType: SharedAxisTransitionType.horizontal,
+        ),
+        TargetPlatform.macOS: SharedAxisPageTransitionsBuilder(
+          transitionType: SharedAxisTransitionType.horizontal,
+        ),
+        TargetPlatform.linux: FadeThroughPageTransitionsBuilder(),
+        TargetPlatform.windows: FadeThroughPageTransitionsBuilder(),
+      },
+    ),
     scaffoldBackgroundColor: AppColors.dark.canvas,
     primaryColor: AppColors.dark.brand,
     colorScheme: ColorScheme.dark(
@@ -488,6 +554,41 @@ class AppTheme {
       error: AppColors.dark.danger,
       onPrimary: Colors.white,
       onSurface: AppColors.dark.fg,
+      outline: AppColors.dark.line,
+      outlineVariant: AppColors.dark.line,
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: AppColors.dark.surface,
+      selectedColor: AppColors.dark.brandSoft,
+      disabledColor: AppColors.dark.surface2,
+      side: BorderSide(color: AppColors.dark.line, width: 1.0),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      labelStyle: TextStyle(
+        color: AppColors.dark.fg,
+        fontSize: 13,
+        fontWeight: FontWeight.w500,
+      ),
+      secondaryLabelStyle: TextStyle(
+        color: AppColors.dark.brand,
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+      ),
+      checkmarkColor: AppColors.dark.brand,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      pressElevation: 0,
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppColors.dark.fg,
+        side: BorderSide(color: AppColors.dark.line, width: 1.0),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        minimumSize: const Size(0, 44),
+      ),
     ),
     extensions: const [AppColors.dark],
     textTheme: _interTextTheme(
@@ -515,7 +616,7 @@ class AppTheme {
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: AppColors.dark.surface2,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 11),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       hintStyle: TextStyle(color: AppColors.dark.fgSubtle, fontSize: 14),
       labelStyle: TextStyle(color: AppColors.dark.fgMuted, fontSize: 14),
       border: OutlineInputBorder(

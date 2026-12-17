@@ -28,14 +28,14 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const {
       amount = 23500,
-      invoiceId = "INV-2026-0622",
+      invoiceId = "",
       invoiceUuid = "",
       existingPaymentId = "",
       studentProfileId = "",
       studentId = "",
       semesterName = "",
-      studentName = "Sakib Ahmed",
-      studentEmail = "sakib.cse@unicampus.edu",
+      studentName = "Student",
+      studentEmail = "student@campus.local",
     } = body;
 
     const numericAmount = Number(amount);
@@ -77,7 +77,7 @@ export async function POST(req: NextRequest) {
       params.append("cus_city", "Dhaka");
       params.append("cus_postcode", "1216");
       params.append("cus_country", "Bangladesh");
-      params.append("cus_phone", "+8801712904511");
+      params.append("cus_phone", "N/A");
       params.append("product_name", "Semester Tuition & Fees");
       params.append("product_category", "Education");
       params.append("product_profile", "general");

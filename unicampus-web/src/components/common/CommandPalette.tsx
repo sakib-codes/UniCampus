@@ -46,6 +46,8 @@ import {
   MessageSquare,
   BarChart3,
   BookOpen,
+  Award,
+  FileBadge2,
 } from "lucide-react";
 
 const emptySubscribe = () => () => {};
@@ -59,6 +61,8 @@ interface CommandItem {
   badge?: string;
   action: () => void;
   keywords?: string[];
+  studentOnly?: boolean;
+  superAdminOnly?: boolean;
 }
 
 interface CommandPaletteProps {
@@ -181,6 +185,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       subtitle: "Live lectures, upcoming events & attendance",
       category: "Navigation",
       icon: Home,
+      studentOnly: true,
       action: () => {
         router.push("/dashboard");
         onClose();
@@ -194,6 +199,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       category: "Navigation",
       icon: Calendar,
       badge: "Schedule",
+      studentOnly: true,
       action: () => {
         router.push("/routine");
         onClose();
@@ -209,6 +215,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       category: "Academic",
       icon: BookOpen,
       badge: adaptiveMeta.studentAdvisingEnabled ? "Advising" : "Fixed",
+      studentOnly: true,
       action: () => {
         router.push("/advising");
         onClose();
@@ -222,6 +229,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       category: "Navigation",
       icon: Megaphone,
       badge: "Announcements",
+      studentOnly: true,
       action: () => {
         router.push("/notices");
         onClose();
@@ -234,7 +242,6 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       subtitle: "Full messaging hub with advisors, study groups & offices",
       category: "Navigation",
       icon: MessageSquare,
-      badge: currentUser?.role === "teacher" ? "4 New" : "2 New",
       action: () => {
         router.push("/messages");
         onClose();
@@ -259,6 +266,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       subtitle: "Peer directory and cohort classmates",
       category: "Navigation",
       icon: GraduationCap,
+      studentOnly: true,
       action: () => {
         router.push("/students");
         onClose();
@@ -271,6 +279,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       subtitle: "Download lecture slides, lab manuals & assignments",
       category: "Academic",
       icon: FolderGit2,
+      studentOnly: true,
       action: () => {
         router.push("/materials");
         onClose();
@@ -283,6 +292,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       subtitle: "CGPA tracking, credits completed & progress",
       category: "Academic",
       icon: TrendingUp,
+      studentOnly: true,
       action: () => {
         router.push("/dashboard/progress");
         onClose();
@@ -295,15 +305,16 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       subtitle: "Personal information, student ID & records",
       category: "Navigation",
       icon: User,
+      studentOnly: true,
       action: () => {
         router.push("/profile");
         onClose();
       },
-      keywords: ["account", "id", "sakib", "bio"],
+      keywords: ["account", "id", "profile", "bio"],
     },
     {
       id: "nav-settings",
-      title: "Preferences & System Settings",
+      title: "Account Preferences & Security",
       subtitle: "Theme, privacy, notifications & display options",
       category: "Navigation",
       icon: Settings,
@@ -311,7 +322,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         router.push("/settings");
         onClose();
       },
-      keywords: ["preferences", "theme", "config", "appearance"],
+      keywords: ["preferences", "theme", "config", "appearance", "settings"],
     },
 
     // Quick Actions
@@ -349,15 +360,16 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     },
     {
       id: "act-latest-notice",
-      title: "View Latest Pinned Notice",
-      subtitle: "Final Examination Schedule — 6th Semester 2026",
+      title: "Open Noticeboard & Circulars",
+      subtitle: "Browse official campus notices and exam schedules",
       category: "Quick Actions",
       icon: Megaphone,
+      studentOnly: true,
       action: () => {
-        router.push("/notices/not-exam-108");
+        router.push("/notices");
         onClose();
       },
-      keywords: ["latest", "midterm", "exam", "notice", "semester", "2026"],
+      keywords: ["latest", "midterm", "exam", "notice", "circular", "announcements"],
     },
 
     // Admin Console
@@ -381,6 +393,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       category: "Admin",
       icon: Layers,
       badge: "Admin",
+      superAdminOnly: true,
       action: () => {
         router.push("/admin/programs");
         onClose();
@@ -424,6 +437,42 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       keywords: ["routine", "timetable", "rooms", "schedule", "admin"],
     },
     {
+      id: "admin-results",
+      title: "Results & Tabulation",
+      subtitle: "Publish exam terms, tabulation sheets & report cards",
+      category: "Admin",
+      icon: Award,
+      action: () => {
+        router.push("/admin/results");
+        onClose();
+      },
+      keywords: ["results", "tabulation", "exam", "terms", "report card"],
+    },
+    {
+      id: "admin-promotion",
+      title: "Annual Class Promotion",
+      subtitle: "Promote cohorts & assign merit rolls",
+      category: "Admin",
+      icon: GraduationCap,
+      action: () => {
+        router.push("/admin/promotion");
+        onClose();
+      },
+      keywords: ["promotion", "merit", "roll", "advance"],
+    },
+    {
+      id: "admin-certificates",
+      title: "Certificates & Board Form",
+      subtitle: "Issue TC/Testimonial/Bonafide & check board eligibility",
+      category: "Admin",
+      icon: FileBadge2,
+      action: () => {
+        router.push("/admin/certificates");
+        onClose();
+      },
+      keywords: ["certificates", "tc", "bonafide", "testimonial", "board"],
+    },
+    {
       id: "admin-notices",
       title: "Admin Notices",
       subtitle: "Publish and manage official campus circulars",
@@ -465,6 +514,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       subtitle: "University-wide preferences and access controls",
       category: "Admin",
       icon: Settings,
+      superAdminOnly: true,
       action: () => {
         router.push("/admin/settings");
         onClose();
@@ -567,14 +617,22 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     },
   ];
 
-  const isStudent = !currentUser || currentUser.role === "student";
+  const isAdmin = currentUser?.role === "admin";
+  const isDeptAdmin = isAdmin && currentUser?.admin_role === "dept_admin";
   const isTeacher = currentUser?.role === "teacher";
+  const isStudent = !currentUser || currentUser.role === "student";
 
   const roleAllowedCommands = commands.filter((cmd) => {
     if (isStudent && (cmd.category === "Admin" || cmd.category === "Faculty")) {
       return false;
     }
-    if (isTeacher && cmd.category === "Admin") {
+    if (isTeacher && (cmd.category === "Admin" || cmd.studentOnly)) {
+      return false;
+    }
+    if (isAdmin && (cmd.category === "Faculty" || cmd.studentOnly)) {
+      return false;
+    }
+    if (isDeptAdmin && cmd.superAdminOnly) {
       return false;
     }
     return true;

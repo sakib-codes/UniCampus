@@ -11,8 +11,6 @@ export interface AttendanceRosterRowProps {
 }
 
 function getAcademicSubtitle(student: StudentRosterRecord): string {
-  if (student.name === "Anika Tabassum") return "Section A • CR Assistant";
-  if (student.name === "Farhan Sadik") return "Section A • Competitive Prog Lead";
   if (
     student.rankBadge &&
     !student.rankBadge.toLowerCase().includes("check") &&
@@ -21,7 +19,7 @@ function getAcademicSubtitle(student: StudentRosterRecord): string {
   ) {
     return student.rankBadge;
   }
-  return "Section A";
+  return "Enrolled";
 }
 
 export const AttendanceRosterRow = memo(function AttendanceRosterRow({
@@ -31,7 +29,10 @@ export const AttendanceRosterRow = memo(function AttendanceRosterRow({
   const isPresent = student.status === "present";
   const isLate = student.status === "late";
   const isAbsent = student.status === "absent";
-  const isUnscanned = student.status === "unscanned" || (!isPresent && !isLate && !isAbsent);
+  const isExcused = student.status === "excused";
+  const isUnscanned =
+    student.status === "unscanned" ||
+    (!isPresent && !isLate && !isAbsent && !isExcused);
 
   return (
     <tr
@@ -41,6 +42,8 @@ export const AttendanceRosterRow = memo(function AttendanceRosterRow({
           ? "bg-warning-light/20 hover:bg-warning-light/30"
           : isAbsent
           ? "bg-danger-light/20 hover:bg-danger-light/30"
+          : isExcused
+          ? "bg-brand-soft/15 hover:bg-brand-soft/25"
           : "hover:bg-surface-2/80"
       }`}
     >
@@ -74,6 +77,12 @@ export const AttendanceRosterRow = memo(function AttendanceRosterRow({
           <span className="text-fg-subtle text-xs sm:text-[13px] font-normal">
             —
           </span>
+        ) : isExcused ? (
+          <div className="text-xs sm:text-[13px] font-medium flex items-center gap-1.5 text-brand">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-brand-soft text-brand">
+              Excused
+            </span>
+          </div>
         ) : (
           <div
             className={`text-xs sm:text-[13px] font-medium flex items-center gap-1.5 tabular-nums ${

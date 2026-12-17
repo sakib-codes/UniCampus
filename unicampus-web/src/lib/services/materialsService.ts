@@ -1,3 +1,4 @@
+import { normalizeCourseCode } from "@/components/advising/advisingData";
 import {
   COURSE_GROUPS,
   type CourseGroup,
@@ -105,22 +106,42 @@ class MaterialsService {
     }
 
     const subjects = adminService.getSubjects();
-    const subjectMap = new Map(subjects.map((s) => [s.code.toUpperCase(), s]));
+    const subjectMap = new Map(
+      subjects.map((s) => [
+        normalizeCourseCode(s.code) || s.code.trim().toUpperCase(),
+        s,
+      ])
+    );
+
+    const deptId = options.departmentId?.trim() || "";
+    const deptCode = options.departmentCode?.trim().toUpperCase() || "";
+    const hasScopedDept =
+      Boolean(deptId) || (Boolean(deptCode) && deptCode !== "GEN");
 
     const filtered = stored.filter((m) => {
-      if (!options.departmentId && !options.departmentCode) return true;
-      if (options.departmentId && m.departmentId === options.departmentId) return true;
-      const sub = subjectMap.get(m.courseCode.toUpperCase());
-      if (sub && options.departmentId && sub.department_id === options.departmentId) {
-        return true;
+      if (!hasScopedDept) {
+        return options.isDemoMode;
       }
-      if (
-        options.departmentCode &&
-        m.courseCode.toUpperCase().startsWith(options.departmentCode.toUpperCase())
-      ) {
-        return true;
+      const normCode =
+        normalizeCourseCode(m.courseCode) || m.courseCode.trim().toUpperCase();
+      const sub = subjectMap.get(normCode);
+
+      if (deptId) {
+        if (m.departmentId) {
+          return m.departmentId === deptId;
+        }
+        if (sub) {
+          return sub.department_id === deptId;
+        }
+        return Boolean(
+          deptCode && deptCode !== "GEN" && normCode.startsWith(deptCode)
+        );
       }
-      return !m.departmentId;
+
+      if (deptCode && deptCode !== "GEN") {
+        return normCode.startsWith(deptCode);
+      }
+      return false;
     });
 
     const source = filtered;

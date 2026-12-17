@@ -11,10 +11,7 @@ import {
   messagesService,
   MESSAGES_UPDATED_EVENT,
 } from "@/lib/services/messagesService";
-import {
-  callSignalingService,
-  type CallSessionState,
-} from "@/lib/services/callSignalingService";
+import { callSignalingService } from "@/lib/services/callSignalingService";
 import {
   Conversation,
   MessageItem,
@@ -25,8 +22,6 @@ import {
   MessageStream,
   MessageComposer,
   ThreadInfoDrawer,
-  ActiveCallModal,
-  NoteModal,
   NewChatModal,
   LightboxModal,
 } from "@/components/messages";
@@ -76,29 +71,17 @@ export default function MessagesPage() {
   const [isSearchInChatOpen, setIsSearchInChatOpen] = useState(false);
   const [inChatSearchTerm, setInChatSearchTerm] = useState("");
 
-  // Status Note Modal
-  const [isNoteModalOpen, setIsNoteModalOpen] = useState(false);
-  const [userStatusNote, setUserStatusNote] = useState("Studying for Midterms 📚");
-
   // New Chat Modal
   const [isNewChatModalOpen, setIsNewChatModalOpen] = useState(false);
 
-  // Real WebRTC Audio Call & Screen Share state (Supabase Realtime Broadcast)
-  const [callState, setCallState] = useState<CallSessionState>(() =>
-    callSignalingService.getState()
-  );
-
+  // Listen for incoming WebRTC audio/screen-share calls (rendered by global call overlay)
   useEffect(() => {
-    const unsub = callSignalingService.subscribe(setCallState);
     if (!isDemoMode && currentUser?.id) {
       callSignalingService.listenForIncomingCalls(
         currentUser.id,
         currentUser.full_name || currentUser.email || "UniCampus User"
       );
     }
-    return () => {
-      unsub();
-    };
   }, [currentUser, isDemoMode]);
 
   // Resizable panel widths
@@ -562,14 +545,12 @@ export default function MessagesPage() {
         activeCategory={activeCategory}
         searchQuery={searchQuery}
         isTyping={isTyping}
-        userStatusNote={userStatusNote}
         isMobileConversationOpen={isMobileConversationOpen}
         onSearchChange={setSearchQuery}
         onCategoryChange={setActiveCategory}
         onSelectConversation={handleSelectConversation}
         onToggleMute={handleToggleMute}
         onOpenNewChatModal={() => setIsNewChatModalOpen(true)}
-        onOpenNoteModal={() => setIsNoteModalOpen(true)}
       />
 
       {/* Resizer Handle: Column 1 <-> Column 2 (Desktop) */}
@@ -692,13 +673,6 @@ export default function MessagesPage() {
         onClose={() => setLightboxImage(null)}
       />
 
-      <NoteModal
-        isOpen={isNoteModalOpen}
-        initialNote={userStatusNote}
-        onClose={() => setIsNoteModalOpen(false)}
-        onSaveNote={setUserStatusNote}
-      />
-
       <NewChatModal
         isOpen={isNewChatModalOpen}
         conversations={conversations}
@@ -710,6 +684,7 @@ export default function MessagesPage() {
         open={toast.open}
         tone={toast.tone || "success"}
         message={toast.message}
+        durationMs={2800}
         onClose={() => setToast((prev) => ({ ...prev, open: false }))}
       />
     </div>

@@ -138,9 +138,17 @@ export function AdminRoleGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // If user is admin but suspended or unapproved
-  if (currentUser?.role === 'admin' && (isSuspended || !isApproved || accountStatus === 'suspended' || accountStatus === 'pending')) {
+  // If user is admin but suspended, rejected, or unapproved
+  if (
+    currentUser?.role === 'admin' &&
+    (isSuspended ||
+      !isApproved ||
+      accountStatus === 'suspended' ||
+      accountStatus === 'rejected' ||
+      accountStatus === 'pending')
+  ) {
     const isSusp = isSuspended || accountStatus === 'suspended';
+    const isRej = !isSusp && accountStatus === 'rejected';
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-md bg-surface border border-line rounded-[20px] p-6 sm:p-8 text-center shadow-sm">
@@ -148,12 +156,20 @@ export function AdminRoleGate({ children }: { children: React.ReactNode }) {
             <UserX className="w-7 h-7" />
           </div>
           <h2 className="text-xl font-semibold text-fg tracking-tight mb-2">
-            {isSusp ? 'Administrative Account Suspended' : 'Account Pending Review'}
+            {isSusp
+              ? 'Administrative Account Suspended'
+              : isRej
+                ? 'Administrative Account Rejected'
+                : 'Account Pending Review'}
           </h2>
           <p className="text-xs text-fg-muted leading-relaxed mb-6 font-sans">
             {isSusp
               ? 'Your institutional administrator access has been suspended. Please contact the Central Systems Administrator.'
-              : 'Your administrator profile is currently awaiting approval by the Central Administration office.'}
+              : isRej
+                ? currentUser?.rejection_reason
+                  ? `Your administrator application was rejected: ${currentUser.rejection_reason}`
+                  : 'Your administrator application was rejected by the Central Administration office.'
+                : 'Your administrator profile is currently awaiting approval by the Central Administration office.'}
           </p>
           <div className="flex flex-col gap-2.5">
             <Button

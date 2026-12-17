@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/i18n.dart';
 import '../../core/models/user_role.dart';
 import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
@@ -20,6 +21,21 @@ class MoreSheet extends StatefulWidget {
     this.onNavigate,
     this.embedded = false,
   });
+
+  @visibleForTesting
+  static String resolveTeacherRosterSubtitle(UserProfile user) {
+    final code = (user.departmentCode ?? '').trim();
+    final dept = user.department.trim();
+    final label = code.isNotEmpty
+        ? code
+        : (dept.isNotEmpty && dept.toLowerCase() != 'general'
+            ? dept
+            : 'Department');
+    return AppLocale.pick(
+      '$label faculty & staff',
+      '$label শিক্ষক ও কর্মকর্তা',
+    );
+  }
 
   @override
   State<MoreSheet> createState() => _MoreSheetState();
@@ -42,19 +58,22 @@ class _MoreSheetState extends State<MoreSheet> {
     final currentThemeMode = AppTheme.currentThemeMode;
     final isLive = SupabaseService.instance.isLiveMode;
 
-    return ValueListenableBuilder<Map<String, int>>(
-      valueListenable: AdaptivePortalShell.notificationBadges,
-      builder: (context, badges, _) {
-        final msgCount = badges['messages'] ?? 0;
-        final pendingUsers = badges['pending_users'] ?? 0;
-        final msgBadge = msgCount > 0 ? '$msgCount' : null;
-        final pendingBadge = pendingUsers > 0 ? '$pendingUsers' : null;
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => ValueListenableBuilder<Map<String, int>>(
+        valueListenable: AdaptivePortalShell.notificationBadges,
+        builder: (context, badges, _) {
+          final msgCount = badges['messages'] ?? 0;
+          final pendingUsers = badges['pending_users'] ?? 0;
+          final msgBadge = msgCount > 0 ? '$msgCount' : null;
+          final pendingBadge = pendingUsers > 0 ? '$pendingUsers' : null;
 
-        final List<_MenuSection> sections = _buildSections(
-          role: role,
-          msgBadge: msgBadge,
-          pendingBadge: pendingBadge,
-        );
+          final List<_MenuSection> sections = _buildSections(
+            role: role,
+            user: user,
+            msgBadge: msgBadge,
+            pendingBadge: pendingBadge,
+          );
 
         final listBody = ListView(
           padding: EdgeInsets.fromLTRB(
@@ -345,41 +364,43 @@ class _MoreSheetState extends State<MoreSheet> {
           ),
         );
       },
+    ),
     );
   }
 
   List<_MenuSection> _buildSections({
     required UserRole role,
+    required UserProfile user,
     required String? msgBadge,
     required String? pendingBadge,
   }) {
     if (role == UserRole.student) {
       return [
-        const _MenuSection(
-          title: 'Academics',
+        _MenuSection(
+          title: AppLocale.pick('Academics', 'একাডেমিক্স'),
           items: [
             _MoreItem(
               icon: Icons.menu_book_outlined,
-              title: 'Course Materials',
-              subtitle: 'Lecture notes & PDFs',
+              title: AppLocale.pick('Course Materials', 'পাঠ্যসামগ্রী'),
+              subtitle: AppLocale.pick('Lecture notes & PDFs', 'লেকচার নোট ও পিডিএফ'),
               route: '/materials',
             ),
             _MoreItem(
               icon: Icons.assignment_outlined,
-              title: 'Assignments',
-              subtitle: 'Labs & submissions',
+              title: AppLocale.pick('Assignments', 'অ্যাসাইনমেন্ট'),
+              subtitle: AppLocale.pick('Labs & submissions', 'ল্যাব ও জমা'),
               route: '/student/assignments',
             ),
             _MoreItem(
               icon: Icons.playlist_add_check_outlined,
-              title: 'Course Advising',
-              subtitle: 'Registration & credit limits',
+              title: AppLocale.pick('Course Advising', 'কোর্স অ্যাডভাইজিং'),
+              subtitle: AppLocale.pick('Registration & credit limits', 'নিবন্ধন ও ক্রেডিট সীমা'),
               route: '/student/advising',
             ),
             _MoreItem(
               icon: Icons.qr_code_2_outlined,
-              title: 'Exam Admit Card',
-              subtitle: 'Clearance & QR pass',
+              title: AppLocale.pick('Exam Admit Card', 'পরীক্ষার প্রবেশপত্র'),
+              subtitle: AppLocale.pick('Clearance & QR pass', 'ছাড়পত্র ও কিউআর পাস'),
               route: '/student/admit-card',
             ),
           ],
@@ -489,10 +510,10 @@ class _MoreSheetState extends State<MoreSheet> {
               route: '/messages',
               badge: msgBadge,
             ),
-            const _MoreItem(
+            _MoreItem(
               icon: Icons.people_outline_rounded,
-              title: 'Department Roster',
-              subtitle: 'CSE faculty & staff',
+              title: AppLocale.pick('Department Roster', 'বিভাগীয় তালিকা'),
+              subtitle: MoreSheet.resolveTeacherRosterSubtitle(user),
               route: '/teachers',
             ),
           ],

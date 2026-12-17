@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/mock_data.dart';
@@ -10,11 +9,13 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_form_screen.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../../student/utils/external_link_helper.dart';
 
 class TeacherAssignmentsScreen extends StatefulWidget {
   final UserProfile? userOverride;
@@ -37,6 +38,44 @@ class TeacherAssignmentsScreen extends StatefulWidget {
     return options;
   }
 
+  @visibleForTesting
+  static List<AssignmentSubmission> filterSubmissionsByAssignments(
+    List<Map<String, dynamic>> rows,
+    Set<String> assignmentIds,
+  ) {
+    if (assignmentIds.isEmpty) return const [];
+    return rows
+        .map(AssignmentSubmission.fromSupabase)
+        .where((s) => assignmentIds.contains(s.assignmentId))
+        .toList();
+  }
+
+  @visibleForTesting
+  static bool canDeleteAssignment({
+    required Map<String, dynamic> assignmentRow,
+    required UserProfile user,
+    bool isLiveMode = true,
+  }) {
+    if (!isLiveMode) return true;
+    final rowDept = (assignmentRow['department_id'] ?? '').toString().trim();
+    final userDept = (user.departmentId ?? '').trim();
+    if (rowDept.isNotEmpty && userDept.isNotEmpty && rowDept != userDept) {
+      return false;
+    }
+    final rowInstId = (assignmentRow['instructor_id'] ?? '').toString().trim();
+    final userId = user.id.trim();
+    if (rowInstId.isNotEmpty) {
+      return userId.isNotEmpty && rowInstId == userId;
+    }
+    final rowInstName =
+        (assignmentRow['instructor_name'] ?? '').toString().trim().toLowerCase();
+    final userName = user.name.trim().toLowerCase();
+    if (rowInstName.isNotEmpty && userName.isNotEmpty) {
+      return rowInstName == userName;
+    }
+    return false;
+  }
+
   @override
   State<TeacherAssignmentsScreen> createState() =>
       _TeacherAssignmentsScreenState();
@@ -52,6 +91,7 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
 
   List<CourseAssignment> _assignments = const [];
   List<AssignmentSubmission> _submissions = const [];
+  Map<String, Map<String, dynamic>> _assignmentMetaById = const {};
   List<Map<String, String>> _courseOptions = const [];
   final Set<String> _expandedAssignmentIds = <String>{};
 
@@ -60,13 +100,7 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
 
   UserProfile get _user => widget.userOverride ?? AuthController.instance.user;
 
-  static const List<Map<String, String>> _demoCourseOptions = [
-    {'code': 'CSE-3101', 'title': 'Distributed Systems'},
-    {'code': 'CSE-3102', 'title': 'Distributed Systems Lab'},
-    {'code': 'CSE-3205', 'title': 'Software Engineering'},
-    {'code': 'CSE-4101', 'title': 'Artificial Intelligence & Neural Networks'},
-    {'code': 'CSE-4109', 'title': 'Cloud & Microservices Architecture'},
-  ];
+  static const List<Map<String, String>> _demoCourseOptions = [];
 
   @override
   void initState() {
@@ -114,10 +148,16 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
 
     try {
       final deptId = _user.departmentId;
-      var subjects = await supabase.fetchSubjects(departmentId: deptId);
-      if (subjects.isEmpty && SupabaseService.isValidUuid(deptId)) {
-        subjects = await supabase.fetchSubjects();
+      if (!SupabaseService.isValidUuid(deptId)) {
+        setState(() {
+          _assignments = const [];
+          _submissions = const [];
+          _assignmentMetaById = const {};
+          _courseOptions = const [];
+        });
+        return;
       }
+      var subjects = await supabase.fetchSubjects(departmentId: deptId);
       final results = await Future.wait([
         supabase.fetchAssignments(departmentId: deptId),
         supabase.fetchAssignmentSubmissions(),
@@ -127,12 +167,22 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
       final options = TeacherAssignmentsScreen.buildCourseOptions(subjects);
 
       final loadedAsg = results[0].map(CourseAssignment.fromSupabase).toList();
+      final metaById = <String, Map<String, dynamic>>{
+        for (final row in results[0])
+          if ((row['id'] ?? '').toString().isNotEmpty)
+            row['id'].toString(): row,
+      };
+      final assignmentIds = loadedAsg.map((a) => a.id).toSet();
       final loadedSubs =
-          results[1].map(AssignmentSubmission.fromSupabase).toList();
+          TeacherAssignmentsScreen.filterSubmissionsByAssignments(
+        results[1],
+        assignmentIds,
+      );
 
       setState(() {
         _assignments = loadedAsg;
         _submissions = loadedSubs;
+        _assignmentMetaById = metaById;
         _courseOptions = options;
         if (_expandedAssignmentIds.isEmpty && loadedAsg.isNotEmpty) {
           _expandedAssignmentIds.add(loadedAsg.first.id);
@@ -143,8 +193,19 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
       _asgStream = supabase.streamAssignments(departmentId: deptId).listen(
         (rows) {
           if (!mounted) return;
+          final nextAsg = rows.map(CourseAssignment.fromSupabase).toList();
+          final nextIds = nextAsg.map((a) => a.id).toSet();
+          final nextMeta = <String, Map<String, dynamic>>{
+            for (final row in rows)
+              if ((row['id'] ?? '').toString().isNotEmpty)
+                row['id'].toString(): row,
+          };
           setState(() {
-            _assignments = rows.map(CourseAssignment.fromSupabase).toList();
+            _assignments = nextAsg;
+            _assignmentMetaById = nextMeta;
+            _submissions = _submissions
+                .where((s) => nextIds.contains(s.assignmentId))
+                .toList();
           });
         },
         onError: (_) {},
@@ -154,8 +215,13 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
       _subStream = supabase.streamAssignmentSubmissions().listen(
         (rows) {
           if (!mounted) return;
+          final activeIds = _assignments.map((a) => a.id).toSet();
           setState(() {
-            _submissions = rows.map(AssignmentSubmission.fromSupabase).toList();
+            _submissions =
+                TeacherAssignmentsScreen.filterSubmissionsByAssignments(
+              rows,
+              activeIds,
+            );
           });
         },
         onError: (_) {},
@@ -202,8 +268,35 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
     }).toList();
   }
 
+  bool _canDelete(CourseAssignment assignment) {
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode) return true;
+    final row = _assignmentMetaById[assignment.id] ??
+        <String, dynamic>{
+          'instructor_name': assignment.instructorName,
+        };
+    final effectiveUser = _user.copyWith(
+      id: supabase.currentUser?.id ?? _user.id,
+    );
+    return TeacherAssignmentsScreen.canDeleteAssignment(
+      assignmentRow: row,
+      user: effectiveUser,
+      isLiveMode: true,
+    );
+  }
+
   Future<void> _deleteAssignment(CourseAssignment assignment) async {
     final supabase = SupabaseService.instance;
+    if (supabase.isLiveMode && !_canDelete(assignment)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Only the owning instructor can delete this assignment.'),
+          ),
+        );
+      }
+      return;
+    }
     if (!supabase.isLiveMode) {
       setState(() {
         _assignments =
@@ -256,14 +349,11 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
       final resolved =
           await SupabaseService.instance.resolveAssignmentStorageUrl(raw);
       final link = resolved ?? raw;
-      await Clipboard.setData(ClipboardData(text: link));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Resolved link copied for ${sub.studentName} (${sub.fileName}).',
-          ),
-        ),
+      await openExternalUrlOrCopy(
+        context,
+        rawUrl: link,
+        label: '${sub.studentName} (${sub.fileName})',
       );
     } catch (e) {
       if (!mounted) return;
@@ -539,10 +629,7 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
                 ),
               ),
               if (_loading && _assignments.isEmpty)
-                const SliverFillRemaining(
-                  hasScrollBody: false,
-                  child: Center(child: CircularProgressIndicator()),
-                )
+                const UcSliverLoadingIndicator()
               else if (_error != null && _assignments.isEmpty)
                 SliverFillRemaining(
                   hasScrollBody: false,
@@ -565,12 +652,8 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
                     subtitle: isLiveNoCourses
                         ? 'No subjects were found for your department in Live Mode. Ask an administrator to configure courses before publishing assignments.'
                         : 'Create a new assignment or adjust your search and grading filters.',
-                    actionLabel: isLiveNoCourses
-                        ? 'Refresh'
-                        : (canCreate ? 'New Assignment' : null),
-                    onAction: isLiveNoCourses
-                        ? _loadData
-                        : (canCreate ? _openCreateAssignmentSheet : null),
+                    actionLabel: isLiveNoCourses ? 'Refresh' : null,
+                    onAction: isLiveNoCourses ? _loadData : null,
                   ),
                 )
               else
@@ -624,18 +707,19 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
                                     ],
                                   ),
                                 ),
-                                IconButton(
-                                  constraints: const BoxConstraints(
-                                    minWidth: 44,
-                                    minHeight: 44,
+                                if (_canDelete(asg))
+                                  IconButton(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 44,
+                                      minHeight: 44,
+                                    ),
+                                    tooltip: 'Delete Assignment',
+                                    icon: Icon(
+                                      Icons.delete_outline,
+                                      color: colors.danger,
+                                    ),
+                                    onPressed: () => _deleteAssignment(asg),
                                   ),
-                                  tooltip: 'Delete Assignment',
-                                  icon: Icon(
-                                    Icons.delete_outline,
-                                    color: colors.danger,
-                                  ),
-                                  onPressed: () => _deleteAssignment(asg),
-                                ),
                               ],
                             ),
                             const SizedBox(height: 6),
@@ -668,9 +752,15 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
                                   'Max: ${asg.maxMarks.toStringAsFixed(0)} pts',
                                   style: AppTypography.metadata(context),
                                 ),
-                                OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(44, 44),
+                                UcButton(
+                                  label: 'Submissions (${subs.length})',
+                                  variant: UcButtonVariant.outline,
+                                  height: 44,
+                                  icon: Icon(
+                                    isExpanded
+                                        ? Icons.expand_less
+                                        : Icons.expand_more,
+                                    size: 18,
                                   ),
                                   onPressed: () {
                                     setState(() {
@@ -681,15 +771,6 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
                                       }
                                     });
                                   },
-                                  icon: Icon(
-                                    isExpanded
-                                        ? Icons.expand_less
-                                        : Icons.expand_more,
-                                    size: 18,
-                                  ),
-                                  label: Text(
-                                    'Submissions (${subs.length})',
-                                  ),
                                 ),
                               ],
                             ),
@@ -794,18 +875,17 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
                                                 (sub.submissionLink ?? '')
                                                     .trim()
                                                     .isNotEmpty)
-                                              OutlinedButton.icon(
-                                                style: OutlinedButton.styleFrom(
-                                                  minimumSize:
-                                                      const Size(44, 44),
-                                                ),
-                                                onPressed: () =>
-                                                    _openSubmissionLink(sub),
+                                              UcButton(
+                                                label: 'Copy Link',
+                                                variant:
+                                                    UcButtonVariant.outline,
+                                                height: 44,
                                                 icon: const Icon(
                                                   Icons.link,
                                                   size: 16,
                                                 ),
-                                                label: const Text('Copy Link'),
+                                                onPressed: () =>
+                                                    _openSubmissionLink(sub),
                                               ),
                                             UcButton(
                                               label: isGraded
@@ -1291,13 +1371,13 @@ class _GradeSubmissionSheetState extends State<_GradeSubmissionSheet> {
                     if ((sub.fileUrl ?? '').trim().isNotEmpty ||
                         (sub.submissionLink ?? '').trim().isNotEmpty) ...[
                       const SizedBox(height: AppSpacing.sm),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(44, 44),
-                        ),
-                        onPressed: widget.onCopyLink,
+                      UcButton(
+                        label: 'Copy Resolved Submission Link',
+                        variant: UcButtonVariant.outline,
+                        width: double.infinity,
+                        height: 44,
                         icon: const Icon(Icons.link, size: 16),
-                        label: const Text('Copy Resolved Submission Link'),
+                        onPressed: widget.onCopyLink,
                       ),
                     ],
                   ],

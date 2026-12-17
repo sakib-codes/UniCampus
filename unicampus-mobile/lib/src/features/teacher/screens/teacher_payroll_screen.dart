@@ -10,6 +10,8 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
@@ -242,11 +244,26 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
 
   TeacherWageItem? get _currentMonthWage {
     if (_wages.isEmpty) return null;
-    final currentYear = DateTime.now().year.toString();
-    final nov = _wages
-        .where((w) => w.month.toLowerCase().contains('november $currentYear'))
+    const months = <String>[
+      'january',
+      'february',
+      'march',
+      'april',
+      'may',
+      'june',
+      'july',
+      'august',
+      'september',
+      'october',
+      'november',
+      'december',
+    ];
+    final now = DateTime.now();
+    final target = '${months[now.month - 1]} ${now.year}';
+    final current = _wages
+        .where((w) => w.month.toLowerCase().contains(target))
         .firstOrNull;
-    return nov ?? _wages.first;
+    return current ?? _wages.first;
   }
 
   String _formatBdt(double amount) {
@@ -263,12 +280,14 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
     return rounded < 0 ? '-BDT ${buf.toString()}' : 'BDT ${buf.toString()}';
   }
 
+  String _csvCell(String value) => '"${value.replaceAll('"', '""')}"';
+
   Future<void> _exportAnnualCsv() async {
     final rows = <String>[
       'Month,Teacher Code,Department,Base Salary,Allowances,Deductions,Net Amount,Status,Payment Method,Transaction ID',
       ..._wages.map((w) {
         final txn = w.transactionId ?? '';
-        return '"${w.month}","${w.teacherCode}","${w.departmentName}",${w.baseAmount.toStringAsFixed(2)},${w.allowances.toStringAsFixed(2)},${w.deductions.toStringAsFixed(2)},${w.netAmount.toStringAsFixed(2)},"${w.status}","${w.paymentMethod}","$txn"';
+        return '${_csvCell(w.month)},${_csvCell(w.teacherCode)},${_csvCell(w.departmentName)},${w.baseAmount.toStringAsFixed(2)},${w.allowances.toStringAsFixed(2)},${w.deductions.toStringAsFixed(2)},${w.netAmount.toStringAsFixed(2)},${_csvCell(w.status)},${_csvCell(w.paymentMethod)},${_csvCell(txn)}';
       }),
     ];
     await Clipboard.setData(ClipboardData(text: rows.join('\n')));
@@ -505,7 +524,15 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.lg),
+                  const SizedBox(height: AppSpacing.md),
+                  if (b.isEstimatedBreakdown) ...[
+                    Text(
+                      PayslipBreakdown.estimatedDisclaimer,
+                      style: AppTypography.metadata(ctx),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
+                  const SizedBox(height: AppSpacing.xs),
                   Row(
                     children: [
                       TextButton(
@@ -541,6 +568,8 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
                               'Welfare Fund (10%): -${_formatBdt(b.welfareFund)}',
                               'Total Deductions: -${_formatBdt(b.totalDeductions)}',
                               'NET DISBURSED: ${_formatBdt(b.netDisbursed)}',
+                              if (b.isEstimatedBreakdown)
+                                'Note: ${PayslipBreakdown.estimatedDisclaimer}',
                             ].join('\n');
                             await Clipboard.setData(ClipboardData(text: receipt));
                             if (!ctx.mounted) return;
@@ -590,10 +619,12 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
     final filtered = _filteredWages;
     final years = _yearOptions;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Payroll & Payslips'),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(AppLocale.pick('Payroll & Payslips', 'বেতন ও পে-স্লিপ')),
         actions: [
           IconButton(
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
@@ -833,32 +864,13 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
                       const SizedBox(height: AppSpacing.md),
 
                       // Segmented Tab Switcher
-                      Row(
-                        children: [
-                          Expanded(
-                            child: UcButton(
-                              label: 'Salary Ledger (${_wages.length})',
-                              height: 44,
-                              variant: _activeTab == 0
-                                  ? UcButtonVariant.primary
-                                  : UcButtonVariant.secondary,
-                              onPressed: () =>
-                                  setState(() => _activeTab = 0),
-                            ),
-                          ),
-                          const SizedBox(width: AppSpacing.sm),
-                          Expanded(
-                            child: UcButton(
-                              label: 'Payout Account',
-                              height: 44,
-                              variant: _activeTab == 1
-                                  ? UcButtonVariant.primary
-                                  : UcButtonVariant.secondary,
-                              onPressed: () =>
-                                  setState(() => _activeTab = 1),
-                            ),
-                          ),
+                      UcSegmentedTabs(
+                        tabs: [
+                          'Salary Ledger (${_wages.length})',
+                          'Payout Account',
                         ],
+                        selectedIndex: _activeTab,
+                        onSelected: (idx) => setState(() => _activeTab = idx),
                       ),
                     ],
                   ),
@@ -910,10 +922,7 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
                     ),
                   ),
                 if (_loading && _wages.isEmpty)
-                  const SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(child: CircularProgressIndicator()),
-                  )
+                  const UcSliverLoadingIndicator()
                 else if (_error != null && _wages.isEmpty)
                   SliverFillRemaining(
                     hasScrollBody: false,
@@ -1071,7 +1080,10 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Configure where your monthly university salary is deposited.',
+                            AppLocale.pick(
+                              'Configure where your monthly institutional salary is deposited.',
+                              'আপনার মাসিক প্রাতিষ্ঠানিক বেতন কোথায় জমা হবে তা নির্ধারণ করুন।',
+                            ),
                             style: AppTypography.metadata(context),
                           ),
                           const SizedBox(height: AppSpacing.md),
@@ -1168,16 +1180,15 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
                             spacing: AppSpacing.sm,
                             runSpacing: AppSpacing.sm,
                             children: [
-                              OutlinedButton(
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(44, 44),
-                                ),
+                              UcButton(
+                                label: 'Discard',
+                                variant: UcButtonVariant.dangerTonal,
+                                height: 44,
                                 onPressed: _isDirty && !_saving
                                     ? () => setState(
                                           _applySavedPrefsToControllers,
                                         )
                                     : null,
-                                child: const Text('Discard'),
                               ),
                               UcButton(
                                 label: 'Save Payout Preferences',
@@ -1199,6 +1210,7 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 

@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  canAdminResetTargetPassword,
+  evaluateAdminApiAccess,
+} from "@/lib/routeAccess";
 import { checkRateLimit, getClientRateLimitKey } from "@/lib/scalability/rateLimiter";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 
@@ -50,14 +54,17 @@ export async function POST(req: NextRequest) {
 
     const { data: callerProfile } = await supabaseAdmin
       .from("profiles")
-      .select("role")
+      .select("role, admin_role, department_id, is_approved, is_suspended, account_status")
       .eq("id", callerAuth.user.id)
       .maybeSingle();
 
-    if (callerProfile?.role !== "admin") {
+    const callerAccess = evaluateAdminApiAccess(callerProfile, {
+      forbiddenMessage: "Only active, approved administrators can set temporary passwords for user accounts.",
+    });
+    if (!callerAccess.allowed) {
       return NextResponse.json(
-        { error: "Only administrators can set temporary passwords for user accounts." },
-        { status: 403 }
+        { error: callerAccess.error },
+        { status: callerAccess.status }
       );
     }
 
@@ -73,27 +80,103 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let resolvedAuthId = UUID_REGEX.test(targetUserId) ? targetUserId : "";
+    if (targetUserId && !UUID_REGEX.test(targetUserId)) {
+      return NextResponse.json(
+        { error: "Invalid target user ID format." },
+        { status: 400 }
+      );
+    }
+
+    let targetProfile: {
+      id: string;
+      role?: string | null;
+      department_id?: string | null;
+      email?: string | null;
+    } | null = null;
+
+    if (UUID_REGEX.test(targetUserId)) {
+      const { data: byId } = await supabaseAdmin
+        .from("profiles")
+        .select("id, role, department_id, email")
+        .eq("id", targetUserId)
+        .maybeSingle();
+      if (!byId) {
+        return NextResponse.json(
+          { error: "Target user profile was not found." },
+          { status: 404 }
+        );
+      }
+      if (targetEmail) {
+        const profileEmail = (byId.email ?? "").trim().toLowerCase();
+        if (!profileEmail || profileEmail !== targetEmail) {
+          return NextResponse.json(
+            { error: "Provided email does not match the specified user profile." },
+            { status: 400 }
+          );
+        }
+      }
+      targetProfile = byId;
+    }
+
+    if (!targetProfile && targetEmail) {
+      const { data: byEmail } = await supabaseAdmin
+        .from("profiles")
+        .select("id, role, department_id, email")
+        .eq("email", targetEmail)
+        .maybeSingle();
+      if (byEmail) targetProfile = byEmail;
+    }
+
+    const initialAccess = canAdminResetTargetPassword(callerProfile, targetProfile);
+    if (!initialAccess.allowed) {
+      return NextResponse.json(
+        { error: initialAccess.error },
+        { status: initialAccess.status }
+      );
+    }
+
+    let resolvedAuthId = targetProfile?.id && UUID_REGEX.test(targetProfile.id)
+      ? targetProfile.id
+      : UUID_REGEX.test(targetUserId)
+      ? targetUserId
+      : "";
+    let resolvedAuthEmail = "";
     let existingMeta: Record<string, unknown> = {};
 
     if (resolvedAuthId) {
       const { data: existingUser } = await supabaseAdmin.auth.admin.getUserById(resolvedAuthId);
       if (existingUser?.user) {
         existingMeta = (existingUser.user.user_metadata as Record<string, unknown>) || {};
+        resolvedAuthEmail = (existingUser.user.email || "").trim().toLowerCase();
       } else {
         resolvedAuthId = "";
       }
     }
 
-    // Fallback: locate Auth user by email if profile ID differs
-    if (!resolvedAuthId && targetEmail) {
-      const { data: listed } = await supabaseAdmin.auth.admin.listUsers({ perPage: 200 });
-      const found = listed?.users?.find(
-        (u) => (u.email || "").toLowerCase() === targetEmail
-      );
-      if (found) {
-        resolvedAuthId = found.id;
-        existingMeta = (found.user_metadata as Record<string, unknown>) || {};
+    // Fallback: locate Auth user strictly by targetProfile.email (never untrusted body.email when targetProfile is already resolved)
+    const fallbackLookupEmail = targetProfile
+      ? (targetProfile.email ?? "").trim().toLowerCase()
+      : targetEmail;
+
+    if (!resolvedAuthId && fallbackLookupEmail) {
+      let page = 1;
+      while (page <= 10 && !resolvedAuthId) {
+        const { data: listed } = await supabaseAdmin.auth.admin.listUsers({
+          page,
+          perPage: 200,
+        });
+        const usersPage = listed?.users ?? [];
+        const found = usersPage.find(
+          (u) => (u.email || "").trim().toLowerCase() === fallbackLookupEmail
+        );
+        if (found) {
+          resolvedAuthId = found.id;
+          resolvedAuthEmail = (found.email || "").trim().toLowerCase();
+          existingMeta = (found.user_metadata as Record<string, unknown>) || {};
+          break;
+        }
+        if (usersPage.length < 200) break;
+        page += 1;
       }
     }
 
@@ -101,6 +184,47 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Target user was not found in Supabase Authentication." },
         { status: 404 }
+      );
+    }
+
+    let resolvedProfile: typeof targetProfile = null;
+    const { data: profileByAuthId } = await supabaseAdmin
+      .from("profiles")
+      .select("id, role, department_id, email")
+      .eq("id", resolvedAuthId)
+      .maybeSingle();
+    if (profileByAuthId) {
+      resolvedProfile = profileByAuthId;
+    } else if (resolvedAuthEmail) {
+      const { data: profileByAuthEmail } = await supabaseAdmin
+        .from("profiles")
+        .select("id, role, department_id, email")
+        .eq("email", resolvedAuthEmail)
+        .maybeSingle();
+      if (profileByAuthEmail) {
+        resolvedProfile = profileByAuthEmail;
+      }
+    }
+
+    if (!resolvedProfile) {
+      return NextResponse.json(
+        { error: "Target authentication account has no matching authorized profile." },
+        { status: 403 }
+      );
+    }
+
+    if (targetUserId && (!targetProfile || resolvedProfile.id !== targetProfile.id)) {
+      return NextResponse.json(
+        { error: "Resolved authentication account does not match the requested user profile." },
+        { status: 403 }
+      );
+    }
+
+    const targetAccess = canAdminResetTargetPassword(callerProfile, resolvedProfile);
+    if (!targetAccess.allowed) {
+      return NextResponse.json(
+        { error: targetAccess.error },
+        { status: targetAccess.status }
       );
     }
 

@@ -36,10 +36,12 @@ import { Toast, type ToastTone } from "@/components/ui/Toast";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import {
+  matchesSectionName,
   supabaseSyncBridge,
   type SyncStudentGradeRow,
   type SyncStudentInquiry,
 } from "@/lib/supabase/syncBridge";
+import { normalizeCourseCode } from "@/components/advising/advisingData";
 import {
   fetchStudentAttendanceSummary,
   getActiveSession,
@@ -52,9 +54,30 @@ import {
 } from "@/lib/attendanceService";
 import { ACTIVE_TERM, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
+import {
+  bdEducationService,
+  BD_ERP_UPDATED_EVENT,
+} from "@/lib/services/bdEducationService";
+import { advisingService } from "@/lib/services/advisingService";
 import { messagesService, MESSAGES_UPDATED_EVENT } from "@/lib/services/messagesService";
+import {
+  evaluateStudentGradesByScale,
+  filterStudentPublishedGrades,
+} from "@/components/progress/progressHelpers";
+import { useLanguage } from "@/context/LanguageContext";
 import type { Profile } from "@/types/admin";
+
+function parseTimeMinutes(raw: string): number {
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if (!m) return Number.MAX_SAFE_INTEGER;
+  let h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  const mer = m[3]?.toUpperCase();
+  if (mer === "PM" && h < 12) h += 12;
+  if (mer === "AM" && h === 12) h = 0;
+  return h * 60 + min;
+}
 
 interface DashboardScheduleSlot {
   courseCode: string;
@@ -68,41 +91,9 @@ interface DashboardScheduleSlot {
   isLab?: boolean;
 }
 
-const MONDAY_SCHEDULE: DashboardScheduleSlot[] = [
-  {
-    courseCode: "CSE-3101",
-    courseTitle: "Design & Analysis of Algorithms",
-    timeRange: "10:15 AM - 11:45 AM",
-    room: "Room 402",
-    instructorName: "Dr. Asif Rahman",
-    status: "ongoing",
-    statusText: "Ongoing",
-  },
-  {
-    courseCode: "CSE-3205",
-    courseTitle: "Software Engineering",
-    timeRange: "01:00 PM - 02:30 PM",
-    room: "Room 604-B",
-    instructorName: "Dr. Farhana Khan",
-    status: "upcoming",
-    statusText: "Upcoming",
-    secondaryNote: "Starts in 1h 15m",
-  },
-  {
-    courseCode: "CSE-3102",
-    courseTitle: "Algorithms Sessional Lab",
-    timeRange: "02:45 PM - 04:45 PM",
-    room: "Lab 4A",
-    instructorName: "Tanvir Hasan",
-    status: "scheduled",
-    statusText: "Scheduled",
-    secondaryNote: "Lab Workstation #14",
-    isLab: true,
-  },
-];
-
 export default function DashboardPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { t } = useLanguage();
   const isLive = !isDemoMode && supabaseSyncBridge.isLive();
   const { isLocked: maintenanceLocked, reason: maintenanceReason } =
     useMaintenanceLockdown(currentUser?.role);
@@ -123,12 +114,20 @@ export default function DashboardPage() {
   const [dataRevision, setDataRevision] = useState(0);
 
   useEffect(() => {
-    void adminService.hydrateFromSupabase();
+    void Promise.all([
+      adminService.hydrateFromSupabase(),
+      bdEducationService.hydrateFromSupabase(),
+    ]).then(() => {
+      setDataRevision((v) => v + 1);
+    });
     const bump = () => setDataRevision((v) => v + 1);
     window.addEventListener("unicampus:profiles-updated", bump);
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("unicampus:routines-updated", bump);
     window.addEventListener("unicampus:notices-updated", bump);
+    window.addEventListener("unicampus:grades-updated", bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener(BD_ERP_UPDATED_EVENT, bump);
     window.addEventListener(MESSAGES_UPDATED_EVENT, bump);
     window.addEventListener("storage", bump);
     return () => {
@@ -136,6 +135,9 @@ export default function DashboardPage() {
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("unicampus:routines-updated", bump);
       window.removeEventListener("unicampus:notices-updated", bump);
+      window.removeEventListener("unicampus:grades-updated", bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener(BD_ERP_UPDATED_EVENT, bump);
       window.removeEventListener(MESSAGES_UPDATED_EVENT, bump);
       window.removeEventListener("storage", bump);
     };
@@ -146,10 +148,17 @@ export default function DashboardPage() {
     return adminService.getDepartments();
   }, [dataRevision]);
 
-  const student = useMemo(
-    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
-    [currentUser, isDemoMode, departments]
-  );
+  const student = useMemo(() => {
+    void dataRevision;
+    return resolveStudentIdentity(
+      currentUser,
+      isDemoMode,
+      departments,
+      adminService.getPrograms(),
+      adminService.getSubjects()
+    );
+  }, [currentUser, dataRevision, departments, isDemoMode]);
+  const isGpa5 = student.gradingScale === "gpa_5";
 
   const inquiryTeachers = useMemo<InquiryTeacherOption[]>(() => {
     void dataRevision;
@@ -160,15 +169,15 @@ export default function DashboardPage() {
     if (teachers.length > 0) {
       return teachers.map((t) => ({ id: t.id, name: t.full_name }));
     }
-    return isDemoMode ? [{ id: "1", name: "Dr. Asif Rahman", courses: ["CSE-3101", "CSE-4109"] }] : [];
-  }, [dataRevision, isDemoMode]);
+    return [];
+  }, [dataRevision]);
 
   const inquiryCourses = useMemo<string[]>(() => {
     void dataRevision;
     const subs = adminService.getSubjects(student.departmentId || undefined);
     if (subs.length > 0) return subs.map((s) => s.code);
-    return isDemoMode ? ["CSE-3101", "CSE-3205", "CSE-3102", "CSE-4109"] : [];
-  }, [dataRevision, isDemoMode, student.departmentId]);
+    return [];
+  }, [dataRevision, student.departmentId]);
 
   const demoInquiryStorageKey = useMemo(
     () => `unicampus:demo-inquiries:${currentUser?.id || student.studentId}`,
@@ -268,20 +277,45 @@ export default function DashboardPage() {
   );
 
   useEffect(() => {
-    if (isDemoMode || !student.studentId || !supabaseSyncBridge.isLive()) return;
+    const profileId = student.id || currentUser?.id;
+    if (!student.studentId && !profileId) return;
     let cancelled = false;
-    void supabaseSyncBridge
-      .fetchStudentGrades({ studentId: student.studentId })
-      .then((rows) => {
+    const loadGrades = async () => {
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        const rows = await supabaseSyncBridge.fetchStudentGrades({
+          studentId: student.studentId,
+          studentProfileId: profileId,
+        });
         if (!cancelled) setLiveGrades(rows);
-      });
+        return;
+      }
+      await Promise.resolve();
+      if (cancelled) return;
+      let matching: SyncStudentGradeRow[] = [];
+      try {
+        const localRaw = localStorage.getItem("unicampus:all-student-grades");
+        if (localRaw) {
+          const parsed = JSON.parse(localRaw) as SyncStudentGradeRow[];
+          if (Array.isArray(parsed)) {
+            matching = parsed.filter(
+              (g) =>
+                (student.studentId && g.studentId === student.studentId) ||
+                (profileId && g.studentProfileId === profileId)
+            );
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (!cancelled) setLiveGrades(matching);
+    };
+    void loadGrades();
     return () => {
       cancelled = true;
     };
-  }, [isDemoMode, student.studentId, dataRevision]);
+  }, [currentUser?.id, dataRevision, isDemoMode, student.id, student.studentId]);
 
   useEffect(() => {
-    if (isDemoMode || !supabaseSyncBridge.isLive()) return;
     if (!student.id && !student.studentId && !currentUser?.id) return;
     let cancelled = false;
     void fetchStudentAttendanceSummary({
@@ -293,34 +327,51 @@ export default function DashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [currentUser?.id, dataRevision, isDemoMode, student.id, student.studentId]);
+  }, [currentUser?.id, dataRevision, student.id, student.studentId]);
+
+  const approvedSubmission = useMemo(() => {
+    void dataRevision;
+    if (!student.studentId) return null;
+    const sub = advisingService.getStudentSubmission(student.studentId);
+    return sub && sub.status === "approved" && sub.items.length > 0 ? sub : null;
+  }, [dataRevision, student.studentId]);
 
   const liveKpis = useMemo(() => {
     void dataRevision;
-    if (isDemoMode) {
-      return {
-        cgpa: "3.78",
-        attendance: "92.4%",
-        creditsCompleted: 96,
-        totalCredits: 144,
-        activeCourses: 5,
-      };
-    }
 
-    const graded = liveGrades.filter((g) => g.isSubmitted || g.total > 0);
-    const totalGradedCredits = graded.reduce((sum, g) => sum + (g.credits || 3), 0);
-    const weightedPoints = graded.reduce((sum, g) => sum + g.gpa * (g.credits || 3), 0);
-    const cgpa =
-      totalGradedCredits > 0 ? (weightedPoints / totalGradedCredits).toFixed(2) : "—";
-    const completedCredits = graded
-      .filter((g) => g.gpa > 0)
-      .reduce((sum, g) => sum + (g.credits || 3), 0);
-    const totalCredits =
-      adminService.getDepartmentSemesterCount(
-        student.departmentId || student.departmentCode
-      ) * 18;
     const deptSubjects = adminService.getSubjects(student.departmentId || undefined);
-    const activeCourses = deptSubjects.length;
+    const examTerms = bdEducationService.getExamTerms();
+    const graded = filterStudentPublishedGrades(liveGrades, examTerms);
+    const scaleEval = evaluateStudentGradesByScale(
+      graded,
+      deptSubjects,
+      student.gradingScale,
+      {
+        fallbackSemesterName: student.semester,
+        examTerms,
+      }
+    );
+    const cgpa =
+      scaleEval.evaluatedCount > 0 ? scaleEval.finalGpa.toFixed(2) : "—";
+    const totalCredits = isGpa5
+      ? 0
+      : adminService.getDepartmentSemesterCount(
+          student.departmentId || student.departmentCode
+        ) * 18;
+    const deptSemesters = adminService.getSemesters(student.departmentId || undefined);
+    const targetSem = student.semester
+      ? deptSemesters.find(
+          (sem) => sem.name.toLowerCase() === student.semester.toLowerCase()
+        )
+      : undefined;
+    const semSubjects = targetSem
+      ? deptSubjects.filter((s) => s.semester_id === targetSem.id)
+      : deptSubjects;
+    const activeCourses = approvedSubmission
+      ? approvedSubmission.items.length
+      : semSubjects.length > 0
+        ? semSubjects.length
+        : deptSubjects.length;
 
     const attendanceDisplay =
       attendanceSummary &&
@@ -334,41 +385,54 @@ export default function DashboardPage() {
     return {
       cgpa,
       attendance: attendanceDisplay,
-      creditsCompleted: completedCredits,
+      creditsCompleted: scaleEval.completedCredits,
+      passedSubjects: scaleEval.passedSubjectsCount,
+      gradedCount: scaleEval.evaluatedCount,
       totalCredits,
       activeCourses,
     };
   }, [
+    approvedSubmission,
     attendanceSummary,
     dataRevision,
-    isDemoMode,
+    isGpa5,
     liveGrades,
     student.departmentCode,
     student.departmentId,
+    student.gradingScale,
+    student.semester,
   ]);
 
   const liveNotices = useMemo(() => {
     void dataRevision;
-    if (isDemoMode) return null;
     return adminService
       .getNotices()
-      .filter(
-        (n) =>
+      .filter((n) => {
+        if (n.status === "Draft" || n.status === "Archived") return false;
+        const roleOk =
           n.target_role === "all" ||
           n.target_role === "student" ||
-          !n.target_role
-      )
+          !n.target_role;
+        if (!roleOk) return false;
+        if (
+          n.department_id &&
+          student.departmentId &&
+          n.department_id !== student.departmentId
+        ) {
+          return false;
+        }
+        return true;
+      })
       .slice(0, 3);
-  }, [dataRevision, isDemoMode]);
+  }, [dataRevision, student.departmentId]);
 
   const liveConversations = useMemo(() => {
     void dataRevision;
-    if (isDemoMode) return null;
     return messagesService
       .getConversations(currentUser, false)
       .filter((c) => c.messages.length > 0)
       .slice(0, 2);
-  }, [currentUser, dataRevision, isDemoMode]);
+  }, [currentUser, dataRevision]);
 
   const studentProfile = useMemo<Profile | null>(() => {
     void dataRevision;
@@ -385,13 +449,31 @@ export default function DashboardPage() {
 
   const scheduleSlots = useMemo<DashboardScheduleSlot[]>(() => {
     void dataRevision;
-    if (isDemoMode) return MONDAY_SCHEDULE;
-    const liveRoutines = adminService.getRoutines(student.departmentName, student.semester);
-    if (liveRoutines.length === 0) return [];
+    const allLiveRoutines = adminService.getRoutines(student.departmentName, student.semester);
+    if (allLiveRoutines.length === 0) return [];
+    let scoped = allLiveRoutines;
+    if (approvedSubmission) {
+      const approvedMatches = allLiveRoutines.filter((r) =>
+        approvedSubmission.items.some(
+          (item) =>
+            (normalizeCourseCode(item.courseCode) || item.courseCode.trim().toUpperCase()) ===
+              (normalizeCourseCode(r.subject_code) || r.subject_code.trim().toUpperCase()) &&
+            matchesSectionName(r.section, item.sectionId)
+        )
+      );
+      if (approvedMatches.length > 0) scoped = approvedMatches;
+    } else if (
+      student.sectionName &&
+      student.sectionName.toLowerCase() !== "all" &&
+      student.sectionName.toLowerCase() !== "all sections"
+    ) {
+      scoped = allLiveRoutines.filter((r) => matchesSectionName(r.section, student.sectionName));
+    }
     const todayDow = new Date().getDay();
-    const todays = liveRoutines.filter((r) => r.day_of_week === todayDow);
-    const source = todays.length > 0 ? todays : liveRoutines.slice(0, 4);
-    return source.map((r, idx) => ({
+    const todays = scoped
+      .filter((r) => r.day_of_week === todayDow)
+      .sort((a, b) => parseTimeMinutes(a.start_time) - parseTimeMinutes(b.start_time));
+    return todays.map((r, idx) => ({
       courseCode: r.subject_code,
       courseTitle: r.subject_title,
       timeRange: `${r.start_time} - ${r.end_time}`,
@@ -403,7 +485,7 @@ export default function DashboardPage() {
         r.room.toLowerCase().includes("lab") ||
         r.subject_code.toLowerCase().includes("lab"),
     }));
-  }, [dataRevision, isDemoMode, student.departmentName, student.semester]);
+  }, [approvedSubmission, dataRevision, student.departmentName, student.sectionName, student.semester]);
 
   const ongoingClass = useMemo(
     () => scheduleSlots.find((s) => s.status === "ongoing"),
@@ -496,11 +578,11 @@ export default function DashboardPage() {
   const checkedInCourseCode =
     checkedInSession?.courseCode ||
     ongoingClass?.courseCode ||
-    (isDemoMode ? "CSE-3101" : "Class Session");
+    "Class Session";
   const checkedInRoom =
     checkedInSession?.room ||
     ongoingClass?.room ||
-    (isDemoMode ? "Room 402" : "Classroom");
+    "Classroom";
 
   const openDirectMessage = (peerName: string) => {
     window.dispatchEvent(
@@ -531,7 +613,7 @@ export default function DashboardPage() {
                       ? "Institutional Financial Hold Active"
                       : "Academic Administrative Hold Active"}
                   </span>
-                  <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-danger/10 text-danger border border-danger/20 uppercase tracking-wider">
+                  <span className="px-2 py-0.5 rounded text-xs font-bold bg-danger/10 text-danger border border-danger/20 uppercase tracking-wider">
                     Restricted Access
                   </span>
                 </div>
@@ -672,7 +754,7 @@ export default function DashboardPage() {
           className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand h-full"
         >
           <Stat
-            label="Current CGPA"
+            label={isGpa5 ? "Current GPA" : "Current CGPA"}
             value={
               liveKpis.cgpa === "—" ? (
                 <span>—</span>
@@ -680,7 +762,7 @@ export default function DashboardPage() {
                 <>
                   <span>{liveKpis.cgpa}</span>
                   <span className="text-base font-medium ml-1 text-fg-muted">
-                    / 4.00
+                    {isGpa5 ? "/ 5.00" : "/ 4.00"}
                   </span>
                 </>
               )
@@ -697,7 +779,7 @@ export default function DashboardPage() {
         <MotionItem>
         <div className="rounded-2xl bg-surface border border-line p-5 h-full">
           <Stat
-            label="Attendance Rate"
+            label={t.student.attendance}
             value={liveKpis.attendance}
             icon={
               <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-line bg-brand-soft text-brand">
@@ -714,14 +796,23 @@ export default function DashboardPage() {
           className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand h-full"
         >
           <Stat
-            label="Credits Completed"
+            label={isGpa5 ? "Subjects Passed" : "Credits Completed"}
             value={
-              <>
-                <span>{liveKpis.creditsCompleted}</span>
-                <span className="text-base font-medium ml-1 text-fg-muted">
-                  / {liveKpis.totalCredits}
-                </span>
-              </>
+              isGpa5 ? (
+                <>
+                  <span>{liveKpis.passedSubjects}</span>
+                  <span className="text-base font-medium ml-1 text-fg-muted">
+                    / {Math.max(liveKpis.gradedCount, liveKpis.activeCourses)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span>{liveKpis.creditsCompleted}</span>
+                  <span className="text-base font-medium ml-1 text-fg-muted">
+                    / {liveKpis.totalCredits}
+                  </span>
+                </>
+              )
             }
             icon={
               <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border border-line bg-brand-soft text-brand">
@@ -738,7 +829,7 @@ export default function DashboardPage() {
           className="group block rounded-2xl bg-surface border border-line p-5 hover:border-fg-subtle/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand h-full"
         >
           <Stat
-            label="Active Courses"
+            label={t.student.activeCourses}
             value={
               <>
                 <span>{liveKpis.activeCourses}</span>
@@ -769,7 +860,7 @@ export default function DashboardPage() {
               </div>
               <div>
                 <h2 className="font-semibold text-base md:text-lg text-fg">
-                  Today&apos;s Schedule
+                  {t.student.upcomingSchedule}
                 </h2>
                 <div className="flex items-center gap-2 mt-0.5 text-xs text-fg-muted">
                   <span>{student.departmentCode} · {student.semester}</span>
@@ -827,14 +918,14 @@ export default function DashboardPage() {
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-brand" />
                 <h2 className="font-semibold text-sm text-fg">
-                  Campus Notices
+                  {t.student.recentNotices}
                 </h2>
               </div>
               <Link
                 href="/notices"
                 className="text-xs text-fg-muted hover:text-brand transition-colors cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
               >
-                View all
+                {t.common.viewAll}
               </Link>
             </div>
 
@@ -871,22 +962,22 @@ export default function DashboardPage() {
                     id="not-exam-108"
                     category="URGENT"
                     timeAgo="2h ago"
-                    title="Final Examination Schedule (6th Semester, 2026) released"
+                    title={`Final Examination Schedule (${student.semester}, ${new Date().getFullYear()}) released`}
                     description="Controller of Examinations published the master final seat plan & time slots."
                   />
                   <NoticeSnippetCard
                     id="not-reg-089"
                     category="ACADEMIC"
                     timeAgo="Yesterday"
-                    title="Course Add/Drop Deadline Extended for CSE & EEE"
-                    description="Academic registrar approved extended window for semester credit adjustments."
+                    title={`Academic Registration Window Updated (${student.departmentCode || "Campus Wide"})`}
+                    description="Academic office published updated registration and term schedule guidelines."
                   />
                   <NoticeSnippetCard
                     id="not-hack-044"
                     category="EVENT"
                     timeAgo="3d ago"
-                    title="National Inter-University Hackathon 2026 Registration"
-                    description="Department inviting 3-member teams to represent UniCampus in national contest."
+                    title={`Annual Academic & Co-Curricular Carnival ${new Date().getFullYear()}`}
+                    description="Students invited to register teams for science, debate, and coding showcases."
                   />
                 </>
               )}
@@ -946,51 +1037,9 @@ export default function DashboardPage() {
                   ))
                 )
               ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => openDirectMessage("Dr. Asif Rahman")}
-                    className="w-full text-left p-3 rounded-xl bg-canvas hover:bg-surface-2 border border-line transition-colors flex items-start gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                  >
-                    <div className="relative shrink-0 mt-0.5">
-                      <ProfileAvatar alt="Dr. Asif Rahman" size="sm" className="rounded-xl" />
-                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-success rounded-full border-2 border-surface" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-semibold text-xs text-fg group-hover:text-brand transition-colors truncate">
-                          Dr. Asif Rahman
-                        </span>
-                        <span className="text-xs text-fg-muted tabular-nums shrink-0">12m ago</span>
-                      </div>
-                      <p className="text-xs text-fg-muted mt-0.5 line-clamp-1">
-                        Please upload your lab group roster by 5 PM.
-                      </p>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => openDirectMessage("Nusrat Jahan")}
-                    className="w-full text-left p-3 rounded-xl bg-canvas hover:bg-surface-2 border border-line transition-colors flex items-start gap-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                  >
-                    <div className="relative shrink-0 mt-0.5">
-                      <ProfileAvatar alt="Nusrat Jahan" size="sm" className="rounded-xl" />
-                      <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-success rounded-full border-2 border-surface" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-semibold text-xs text-fg group-hover:text-brand transition-colors truncate">
-                          Nusrat Jahan
-                        </span>
-                        <span className="text-xs text-fg-muted tabular-nums shrink-0">1h ago</span>
-                      </div>
-                      <p className="text-xs text-fg-muted mt-0.5 line-clamp-1">
-                        Shared the CSE-3101 DP notes in Google Drive.
-                      </p>
-                    </div>
-                  </button>
-                </>
+                <p className="text-xs text-fg-muted py-3 text-center">
+                  No direct messages yet.
+                </p>
               )}
             </div>
 
@@ -1131,7 +1180,7 @@ export default function DashboardPage() {
             departmentName={student.departmentName}
             departmentCode={student.departmentCode}
             photoUrl={studentProfile?.avatar_url || null}
-            section="Section A"
+            section={student.sectionName}
             semesterName={student.semester}
             bloodGroup={studentProfile?.blood_group || undefined}
             phone={student.phone}

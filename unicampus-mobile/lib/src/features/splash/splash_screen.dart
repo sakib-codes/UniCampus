@@ -105,11 +105,12 @@ class _SplashScreenState extends State<SplashScreen>
     );
 
     final Color bgColor =
-        isDark ? const Color(0xFF0A0815) : const Color(0xFFF7F8FD);
-    final Color titleColor = isDark ? Colors.white : const Color(0xFF0F172A);
+        isDark ? const Color(0xFF0B0B10) : const Color(0xFFF5F5FA);
+    final Color titleColor =
+        isDark ? const Color(0xFFEDEDF3) : const Color(0xFF14141B);
     final Color subtitleColor = isDark
-        ? Colors.white.withValues(alpha: 0.4)
-        : const Color(0xFF94A3B8);
+        ? const Color(0xFF9C9CAE)
+        : const Color(0xFF6B6E80);
 
     return Scaffold(
       backgroundColor: bgColor,
@@ -156,19 +157,19 @@ class _SplashScreenState extends State<SplashScreen>
                           Text(
                             'UniCampus',
                             style: TextStyle(
-                              fontSize: 32,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: -0.5,
+                              fontSize: 30,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.4,
                               color: titleColor,
                             ),
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'PREMIUM PORTAL',
+                            'CAMPUS PORTAL',
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 2.8,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 2.2,
                               color: subtitleColor,
                             ),
                           ),

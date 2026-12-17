@@ -15,13 +15,9 @@ import {
   RotateCcw,
   FileUp,
 } from "lucide-react";
-import {
-  ACTIVE_TERM,
-  CANONICAL_COURSES,
-  CANONICAL_FACULTY,
-} from "@/lib/canonicalCampus";
+import { ACTIVE_TERM, CANONICAL_COURSES } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import {
   MATERIALS_UPDATED_EVENT,
   materialsService,
@@ -104,44 +100,7 @@ const MATERIAL_TYPE_META: Record<
   },
 };
 
-const INITIAL_MATERIALS: CourseMaterial[] = [
-  {
-    id: "mat-1",
-    courseCode: "CSE-3101",
-    title: "Lecture 09: Shortest Paths & Dijkstra's Algorithm.pdf",
-    type: "Slides",
-    fileSize: "4.2 MB",
-    uploadedAt: "Mar 06, 2026",
-    downloads: 48,
-  },
-  {
-    id: "mat-2",
-    courseCode: "CSE-3101",
-    title: `Syllabus & Course Outline - ${ACTIVE_TERM}.pdf`,
-    type: "Syllabus",
-    fileSize: "1.1 MB",
-    uploadedAt: "Jan 18, 2026",
-    downloads: 96,
-  },
-  {
-    id: "mat-3",
-    courseCode: "CSE-3102",
-    title: "Lab 04: Network Flow & Ford-Fulkerson Implementation.pdf",
-    type: "Lab Manual",
-    fileSize: "2.8 MB",
-    uploadedAt: "Mar 08, 2026",
-    downloads: 45,
-  },
-  {
-    id: "mat-4",
-    courseCode: "CSE-4109",
-    title: "Assignment 02: NP-Completeness & Reductions.pdf",
-    type: "Assignment",
-    fileSize: "850 KB",
-    uploadedAt: "Mar 02, 2026",
-    downloads: 36,
-  },
-];
+const INITIAL_MATERIALS: CourseMaterial[] = [];
 
 /** Format a byte count into a human-readable size label. */
 function formatFileSize(bytes: number): string {
@@ -220,7 +179,7 @@ const MaterialCard = memo(function MaterialCard({
           onClick={() => onDelete(item.id)}
           title={disabled ? "Disabled during Maintenance Lockdown" : "Remove Document"}
           aria-label={`Remove ${item.title}`}
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-danger/80 hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         >
           <Trash2 className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -233,16 +192,19 @@ export default function TeacherMaterialsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
   const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
     useMaintenanceLockdown(currentUser?.role);
-  const faculty = useMemo(
-    () =>
-      resolveFacultyIdentity(
-        currentUser,
-        isDemoMode,
-        adminService.getDepartments(),
-        adminService.getSubjects()
-      ),
-    [currentUser, isDemoMode]
-  );
+  const [metaTick, setMetaTick] = useState(0);
+  const faculty = useMemo(() => {
+    void metaTick;
+    return resolveFacultyIdentity(
+      currentUser,
+      isDemoMode,
+      adminService.getDepartments(),
+      adminService.getSubjects(),
+      adminService.getPrograms()
+    );
+  }, [currentUser, isDemoMode, metaTick]);
+
+  const facultyCoursesKey = faculty.courses.join("|");
 
   const [materials, setMaterials] = useState<CourseMaterial[]>(() =>
     isDemoMode ? INITIAL_MATERIALS : []
@@ -253,7 +215,36 @@ export default function TeacherMaterialsPage() {
   const [toastState, setToastState] = useState<ToastState>(null);
 
   const syncMaterialsList = useCallback(() => {
-    const stored = materialsService.getAllMaterials().map((m) => ({
+    const myCourses = new Set(
+      facultyCoursesKey
+        .split("|")
+        .map((c) => c.trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const deptSubjects = faculty.departmentId
+      ? new Set(
+          adminService
+            .getSubjects(faculty.departmentId)
+            .map((s) => s.code.trim().toUpperCase())
+        )
+      : null;
+    const allStored = materialsService.getAllMaterials();
+    const scopedStored =
+      isDemoMode || currentUser?.role === "admin"
+        ? allStored
+        : allStored.filter((m) => {
+            if (currentUser?.id && m.instructorId === currentUser.id) return true;
+            const code = m.courseCode.trim().toUpperCase();
+            if (myCourses.size > 0 && myCourses.has(code)) return true;
+            if (faculty.departmentId && m.departmentId) {
+              return m.departmentId === faculty.departmentId;
+            }
+            if (deptSubjects && deptSubjects.size > 0) {
+              return deptSubjects.has(code);
+            }
+            return !faculty.departmentId && myCourses.size === 0;
+          });
+    const stored = scopedStored.map((m) => ({
       id: m.id,
       courseCode: m.courseCode,
       title: m.title,
@@ -277,27 +268,56 @@ export default function TeacherMaterialsPage() {
     } else {
       setMaterials(stored);
     }
-  }, [isDemoMode]);
+  }, [currentUser, faculty.departmentId, facultyCoursesKey, isDemoMode]);
+
+  const syncMaterialsRef = useRef(syncMaterialsList);
+  useEffect(() => {
+    syncMaterialsRef.current = syncMaterialsList;
+  }, [syncMaterialsList]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void adminService.hydrateFromSupabase().then((hydrated) => {
+      if (!cancelled && hydrated) {
+        setMetaTick((v) => v + 1);
+      }
+    });
+    void materialsService.hydrateFromSupabase().then((hydrated) => {
+      if (!cancelled && hydrated) {
+        syncMaterialsRef.current();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     queueMicrotask(syncMaterialsList);
-    void adminService.hydrateFromSupabase();
-    void materialsService.hydrateFromSupabase().then((hydrated) => {
-      if (hydrated) syncMaterialsList();
-    });
+    const bumpMeta = () => {
+      setMetaTick((v) => v + 1);
+      syncMaterialsList();
+    };
     window.addEventListener(MATERIALS_UPDATED_EVENT, syncMaterialsList);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bumpMeta);
+    window.addEventListener("unicampus:departments-updated", bumpMeta);
     window.addEventListener("storage", syncMaterialsList);
     return () => {
       window.removeEventListener(MATERIALS_UPDATED_EVENT, syncMaterialsList);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bumpMeta);
+      window.removeEventListener("unicampus:departments-updated", bumpMeta);
       window.removeEventListener("storage", syncMaterialsList);
     };
   }, [syncMaterialsList]);
 
   const assignedCourses = useMemo(() => {
-    if (isDemoMode) {
-      return CANONICAL_FACULTY.courses.map((code) => CANONICAL_COURSES[code]);
-    }
+    void metaTick;
     const subjects = adminService.getSubjects(faculty.departmentId || undefined);
+    const semNameById = new Map(
+      adminService
+        .getSemesters(faculty.departmentId || undefined)
+        .map((sem) => [sem.id, sem.name])
+    );
     const mine = subjects.filter(
       (s) =>
         (faculty.id && s.assigned_teacher_id === faculty.id) ||
@@ -309,16 +329,22 @@ export default function TeacherMaterialsPage() {
       title: s.title,
       credit: s.credit,
       type: s.type || ("Theory" as const),
-      semester: "1st Semester" as const,
+      semester: semNameById.get(s.semester_id) || "Assigned Term",
       instructor: faculty.name,
     }));
-  }, [isDemoMode, faculty.departmentId, faculty.id, faculty.courses, faculty.name]);
+  }, [faculty.departmentId, faculty.id, faculty.courses, faculty.name, metaTick]);
 
   // Upload modal state
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadCourse, setUploadCourse] = useState<string>(
-    assignedCourses[0]?.code || "CSE-3101"
+    assignedCourses[0]?.code || ""
   );
+  useEffect(() => {
+    if (!uploadCourse && assignedCourses[0]?.code) {
+      const nextCode = assignedCourses[0].code;
+      queueMicrotask(() => setUploadCourse(nextCode));
+    }
+  }, [uploadCourse, assignedCourses]);
   const [uploadType, setUploadType] = useState<MaterialType>("Slides");
   const [uploadTitle, setUploadTitle] = useState("");
   const [selectedFile, setSelectedFile] = useState<{
@@ -471,7 +497,7 @@ export default function TeacherMaterialsPage() {
       return;
     }
     setUploadCourse(
-      selectedCourse === "all" ? (assignedCourses[0]?.code || "CSE-3101") : selectedCourse
+      selectedCourse === "all" ? (assignedCourses[0]?.code || "") : selectedCourse
     );
     setUploadType(selectedType === "All" ? "Slides" : selectedType);
     setUploadTitle("");
@@ -504,6 +530,10 @@ export default function TeacherMaterialsPage() {
       e.preventDefault();
       if (isMaintenanceLocked) {
         showTimedToast({ kind: "error", message: maintenanceReason }, 4500);
+        return;
+      }
+      if (!uploadCourse.trim()) {
+        setUploadError("Please select a course before publishing.");
         return;
       }
       if (isPublishing) return;
@@ -886,7 +916,7 @@ export default function TeacherMaterialsPage() {
                       if (fileInputRef.current) fileInputRef.current.value = "";
                     }}
                     aria-label="Remove attached file"
-                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-fg-muted hover:text-fg hover:bg-surface transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                   </button>

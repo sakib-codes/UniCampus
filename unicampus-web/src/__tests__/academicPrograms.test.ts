@@ -56,6 +56,15 @@ describe("academicPrograms", () => {
         expect(slugs.has(template.programSlug)).toBe(true);
         expect(template.units.length).toBeGreaterThan(0);
       }
+
+      for (const slug of ["primary", "secondary_ssc", "hsc"] as const) {
+        const seed = BANGLADESH_PROGRAM_SEED_TEMPLATES[slug];
+        for (const unit of seed.units) {
+          for (const subject of unit.subjects) {
+            expect(subject.credit).toBe(0);
+          }
+        }
+      }
     });
   });
 
@@ -212,6 +221,23 @@ describe("academicPrograms", () => {
       expect(state.minCredits).toBe(12);
       expect(state.maxCredits).toBe(20);
       expect(state.honorMaxCredits).toBe(21);
+    });
+
+    it("returns minCredits: 0 and maxCredits: 0 when effective advising is closed", () => {
+      const prog = makeProgram({
+        default_credit_mode: "closed",
+        min_credits: 9,
+        max_credits: 18,
+        honor_max_credits: 21,
+      });
+      const state = resolveEffectiveAdvisingState(prog, makeDepartment(), [
+        makeSubject("BAN-101", "closed"),
+      ]);
+      expect(state.effectiveMode).toBe("closed");
+      expect(state.advisingEnabled).toBe(false);
+      expect(state.minCredits).toBe(0);
+      expect(state.maxCredits).toBe(0);
+      expect(state.honorMaxCredits).toBe(0);
     });
   });
 });

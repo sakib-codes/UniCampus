@@ -1,4 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+import '../../auth/controllers/auth_controller.dart';
+import '../../../core/models/academic_programs.dart';
+import '../../../core/models/grading_engine.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -7,49 +10,118 @@ import '../../../widgets/common/uc_card.dart';
 class AdminAnalyticsScreen extends StatefulWidget {
   const AdminAnalyticsScreen({super.key});
 
+  /// Aggregates grade rows separately for BD `gpa_5` (0–5.00) and UGC
+  /// `cgpa_4` (0–4.00) so mixed-tier institutions never average 4.0 and 5.0
+  /// GPAs into a single number.
+  @visibleForTesting
+  static ({
+    double? avgGpa5,
+    int gpa5Count,
+    double? avgCgpa4,
+    int cgpa4Count,
+    double passRate,
+    int totalGrades,
+    String headline,
+  }) aggregateGradesByScale(
+    List<Map<String, dynamic>> grades, {
+    Map<String, Map<String, dynamic>> deptById = const {},
+    Map<String, Map<String, dynamic>> progById = const {},
+    Map<String, String> studentDeptLookup = const {},
+  }) {
+    var gpa5Sum = 0.0;
+    var gpa5Count = 0;
+    var cgpa4Sum = 0.0;
+    var cgpa4Count = 0;
+    var passCount = 0;
+
+    for (final g in grades) {
+      final rawGpa = g['gpa'] ?? g['grade_point'];
+      final parsedGpa = rawGpa is num
+          ? rawGpa.toDouble()
+          : (double.tryParse(rawGpa?.toString() ?? '') ?? 0.0);
+      final gpa = GradingEngine.sanitizeFinite(parsedGpa);
+      final letter = (g['letter_grade'] ?? '').toString().trim().toUpperCase();
+
+      final sid =
+          (g['student_profile_id'] ?? g['student_id'] ?? '').toString().trim();
+      final deptId = (g['department_id'] ?? studentDeptLookup[sid] ?? '')
+          .toString()
+          .trim();
+      final dept = deptById[deptId];
+      final progId =
+          (g['program_id'] ?? dept?['program_id'] ?? '').toString().trim();
+      final prog = progById[progId];
+
+      final scale = resolveEffectiveGradingScaleFromMap(
+        program: prog,
+        department: dept,
+        gradeRows: [g],
+      );
+
+      if (scale == 'gpa_5') {
+        gpa5Sum += gpa;
+        gpa5Count++;
+      } else {
+        cgpa4Sum += gpa;
+        cgpa4Count++;
+      }
+
+      final componentsOk = g['cq_passed'] != false &&
+          g['mcq_passed'] != false &&
+          g['practical_passed'] != false;
+      if (gpa > 0 && letter != 'F' && componentsOk) {
+        passCount++;
+      }
+    }
+
+    final total = gpa5Count + cgpa4Count;
+    final double? avgGpa5 = gpa5Count > 0 ? gpa5Sum / gpa5Count : null;
+    final double? avgCgpa4 = cgpa4Count > 0 ? cgpa4Sum / cgpa4Count : null;
+    final passRate = total > 0 ? (passCount / total) * 100 : 0.0;
+
+    final String headline;
+    if (avgGpa5 != null && avgCgpa4 != null) {
+      headline =
+          'GPA 5.00: ${avgGpa5.toStringAsFixed(2)} • CGPA 4.00: ${avgCgpa4.toStringAsFixed(2)}';
+    } else if (avgGpa5 != null) {
+      headline = '${avgGpa5.toStringAsFixed(2)} / 5.00 Avg GPA';
+    } else if (avgCgpa4 != null) {
+      headline = '${avgCgpa4.toStringAsFixed(2)} / 4.00 Avg CGPA';
+    } else {
+      headline = '0.00 Avg GPA / CGPA';
+    }
+
+    return (
+      avgGpa5: avgGpa5,
+      gpa5Count: gpa5Count,
+      avgCgpa4: avgCgpa4,
+      cgpa4Count: cgpa4Count,
+      passRate: passRate,
+      totalGrades: total,
+      headline: headline,
+    );
+  }
+
   @override
   State<AdminAnalyticsScreen> createState() => _AdminAnalyticsScreenState();
 }
 
 class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
-  String _attendanceAvgLabel = '90.8%';
-  String _attendanceSubLabel = 'Highest: CSE (92%) • Lowest: ENG (86%)';
-  String _dauLabel = '2,840 Users / Day';
-  String _dauSubLabel = '83% Student Engagement Rate';
-  String _cgpaLabel = '3.62 Avg CGPA';
-  String _passRateLabel = '94.2% Course Pass Rate';
-  List<Map<String, String>> _deptMetrics = const [
-    {'code': 'CSE', 'name': 'Computer Science & Engineering', 'rate': '92%'},
-    {'code': 'BBA', 'name': 'Business Administration', 'rate': '88%'},
-    {'code': 'ENG', 'name': 'English Language & Literature', 'rate': '86%'},
-    {'code': 'ACC', 'name': 'Accounting & Finance', 'rate': '89%'},
-  ];
-  List<Map<String, dynamic>> _auditLogs = const [
-    {
-      'category': 'Access',
-      'title': 'Account Approval Policy Active',
-      'description': 'All faculty & student registrations require Registrar sign-off.',
-    },
-    {
-      'category': 'Finance',
-      'title': 'Fall 2026 Fee Settlement Audit',
-      'description': '89.4% tuition collection verified across campus gateways.',
-    },
-  ];
+  String _attendanceAvgLabel = '0.0%';
+  String _attendanceSubLabel = 'No attendance records yet';
+  String _dauLabel = '0 Active Profiles';
+  String _dauSubLabel = '0 Pending • 0 Suspended';
+  String _cgpaLabel = '0.00 Avg GPA / CGPA';
+  String _passRateLabel = '0.0% Pass Rate';
+  List<Map<String, String>> _deptMetrics = const [];
+  List<Map<String, dynamic>> _auditLogs = const [];
   bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
     if (SupabaseService.instance.isLiveMode) {
-      _attendanceAvgLabel = '0.0%';
       _attendanceSubLabel = 'Calculating live campus metrics...';
-      _dauLabel = '0 Active Profiles';
-      _dauSubLabel = '0 Pending • 0 Suspended';
-      _cgpaLabel = '0.00 Avg GPA';
-      _passRateLabel = '0.0% Pass Rate';
-      _deptMetrics = const [];
-      _auditLogs = const [];
       _loadLiveAnalytics();
     }
   }
@@ -65,28 +137,79 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         supabase.fetchStudentGrades(),
         supabase.fetchAllProfiles(),
         supabase.fetchDepartments(),
-        supabase.fetchPayments(),
+        supabase.fetchAcademicPrograms(activeOnly: false),
         supabase.fetchAuditLogs(limit: 20),
       ]);
       if (!mounted) return;
 
-      final attendance = results[0];
-      final grades = results[1];
-      final profiles = results[2];
-      final departments = results[3];
-      final logs = results[5];
+      final currentUser = AuthController.instance.user;
+      final isDeptAdmin =
+          currentUser.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+              (currentUser.departmentId ?? '').isNotEmpty;
+      final scopedDeptId = currentUser.departmentId ?? '';
 
+      final allProfiles = results[2];
       final studentDeptLookup = <String, String>{};
-      var activeUsers = 0;
-      var pendingUsers = 0;
-      var suspendedUsers = 0;
-
-      for (final p in profiles) {
+      for (final p in allProfiles) {
         final uid = (p['id'] ?? '').toString();
         final did = (p['department_id'] ?? '').toString();
         if (uid.isNotEmpty && did.isNotEmpty) {
           studentDeptLookup[uid] = did;
         }
+      }
+
+      final profiles = isDeptAdmin
+          ? allProfiles.where((p) {
+              final r = (p['role'] ?? 'student').toString().toLowerCase();
+              return r != 'admin' && (p['department_id'] ?? '').toString() == scopedDeptId;
+            }).toList()
+          : allProfiles;
+
+      final departments = isDeptAdmin
+          ? results[3].where((d) => (d['id'] ?? '').toString() == scopedDeptId).toList()
+          : results[3];
+      final deptById = <String, Map<String, dynamic>>{
+        for (final d in results[3])
+          if (d['id'] != null) d['id'].toString(): d,
+      };
+      final progById = <String, Map<String, dynamic>>{
+        for (final p in results[4])
+          if (p['id'] != null) p['id'].toString(): p,
+      };
+
+      final attendance = isDeptAdmin
+          ? results[0].where((a) {
+              final aDept = (a['department_id'] ?? '').toString();
+              if (aDept.isNotEmpty) return aDept == scopedDeptId;
+              final sid = (a['student_profile_id'] ?? '').toString();
+              return sid.isNotEmpty && studentDeptLookup[sid] == scopedDeptId;
+            }).toList()
+          : results[0];
+
+      final grades = isDeptAdmin
+          ? results[1].where((g) {
+              final sid = (g['student_profile_id'] ?? g['student_id'] ?? '').toString();
+              final gDept = (g['department_id'] ?? '').toString();
+              if (gDept.isNotEmpty) return gDept == scopedDeptId;
+              return sid.isNotEmpty && studentDeptLookup[sid] == scopedDeptId;
+            }).toList()
+          : results[1];
+
+      final logs = isDeptAdmin
+          ? results[5].where((l) {
+              final actorId = (l['actor_id'] ?? '').toString();
+              if (actorId.isNotEmpty && studentDeptLookup.containsKey(actorId)) {
+                return studentDeptLookup[actorId] == scopedDeptId;
+              }
+              return (l['actor_name'] ?? '').toString() == currentUser.name;
+            }).toList()
+          : results[5];
+
+      var activeUsers = 0;
+      var pendingUsers = 0;
+      var suspendedUsers = 0;
+
+      for (final p in profiles) {
         final status = (p['account_status'] ?? 'pending').toString().toLowerCase();
         if (status == 'active') {
           activeUsers++;
@@ -104,7 +227,9 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         final st = (rec['status'] ?? '').toString().toLowerCase();
         final ok = st == 'present' || st == 'late';
         if (ok) presentCount++;
-        final did = studentDeptLookup[(rec['student_profile_id'] ?? '').toString()];
+        final did = (rec['department_id'] ?? '').toString().isNotEmpty
+            ? (rec['department_id'] ?? '').toString()
+            : studentDeptLookup[(rec['student_profile_id'] ?? '').toString()];
         if (did != null && did.isNotEmpty) {
           deptTot[did] = (deptTot[did] ?? 0) + 1;
           if (ok) deptPres[did] = (deptPres[did] ?? 0) + 1;
@@ -114,23 +239,12 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           ? (presentCount / attendance.length) * 100
           : 0.0;
 
-      double gpaSum = 0;
-      var gpaCount = 0;
-      var passCount = 0;
-      for (final g in grades) {
-        final rawGpa = g['gpa'] ?? g['grade_point'];
-        final gpa = rawGpa is num
-            ? rawGpa.toDouble()
-            : (double.tryParse(rawGpa?.toString() ?? '') ?? 0.0);
-        final letter = (g['letter_grade'] ?? '').toString().toUpperCase();
-        gpaSum += gpa;
-        gpaCount++;
-        if (gpa > 0 && letter != 'F') {
-          passCount++;
-        }
-      }
-      final avgGpa = gpaCount > 0 ? gpaSum / gpaCount : 0.0;
-      final passRate = gpaCount > 0 ? (passCount / gpaCount) * 100 : 0.0;
+      final gradeStats = AdminAnalyticsScreen.aggregateGradesByScale(
+        grades,
+        deptById: deptById,
+        progById: progById,
+        studentDeptLookup: studentDeptLookup,
+      );
 
       final deptMetrics = departments.map((d) {
         final did = (d['id'] ?? '').toString();
@@ -151,9 +265,9 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         _dauLabel = '$activeUsers Active Accounts';
         _dauSubLabel =
             '$pendingUsers Pending • $suspendedUsers Suspended (${profiles.length} total)';
-        _cgpaLabel = '${avgGpa.toStringAsFixed(2)} Avg GPA';
+        _cgpaLabel = gradeStats.headline;
         _passRateLabel =
-            '${passRate.toStringAsFixed(1)}% Pass Rate (${grades.length} grades)';
+            '${gradeStats.passRate.toStringAsFixed(1)}% Pass Rate (${gradeStats.totalGrades} grades)';
         _deptMetrics = deptMetrics;
         _auditLogs = logs;
       });
@@ -201,7 +315,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                     style: TextStyle(
                       fontFamily: 'monospace',
                       fontSize: 28,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                       color: colors.fg,
                     ),
                   ),

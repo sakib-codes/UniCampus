@@ -4,20 +4,20 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import { motion } from "framer-motion";
 import {
   CreditCard,
-  Check,
   Building2,
   Receipt,
   DollarSign,
   Smartphone,
 } from "lucide-react";
 import { adminService } from "@/lib/services/adminService";
+import { buildPayrollMonthCycles, formatMonthYearLabel } from "@/lib/financeUtils";
 import { TabPanel } from "@/components/ui/Tabs";
+import { Toast } from "@/components/ui/Toast";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
   PaymentTransaction,
   TeacherWage,
   Department,
-  OrdinalSemesterName,
   PaymentMethod,
 } from "@/types/admin";
 import { FinanceOverviewTab } from "@/components/admin/finance/FinanceOverviewTab";
@@ -30,14 +30,6 @@ import { TeacherPayrollTab } from "@/components/admin/finance/TeacherPayrollTab"
 import { GatewayConfigPanel } from "@/components/admin/finance/GatewayConfigPanel";
 import { MonthlyBatchFeeModal } from "@/components/admin/finance/MonthlyBatchFeeModal";
 import { SuperAdminGate } from "@/components/admin/SuperAdminGate";
-
-const MONTH_CYCLES = [
-  "August 2026",
-  "September 2026",
-  "October 2026",
-  "November 2026",
-  "December 2026",
-];
 
 const formatTransactionType = (type: string) => {
   switch (type) {
@@ -70,15 +62,14 @@ export default function AdminFinancePage() {
   const [monthlyBatchOpen, setMonthlyBatchOpen] = useState(false);
 
   // Semester Dues Breakdown States
-  const [activeDeptTab, setActiveDeptTab] = useState<string>("dept-cse");
-  const [expandedSemester, setExpandedSemester] = useState<OrdinalSemesterName | null>(
-    "1st Semester"
-  );
-  const [reminderModalSemester, setReminderModalSemester] =
-    useState<OrdinalSemesterName | null>(null);
+  const [activeDeptTab, setActiveDeptTab] = useState<string>("");
+  const [expandedSemester, setExpandedSemester] = useState<string | null>(null);
+  const [reminderModalSemester, setReminderModalSemester] = useState<string | null>(null);
 
   // Payroll States
-  const [selectedMonth, setSelectedMonth] = useState<string>("October 2026");
+  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
+    formatMonthYearLabel(new Date())
+  );
 
   const loadData = useCallback(() => {
     setTransactions(adminService.getTransactions());
@@ -119,7 +110,6 @@ export default function AdminFinancePage() {
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3200);
   }, []);
 
   const copyToClipboard = useCallback(
@@ -157,10 +147,24 @@ export default function AdminFinancePage() {
     return undefined;
   }, [isDeptAdmin, currentUser, effectiveDeptId, departments]);
 
+  const hasDeptScope = isDeptAdmin || effectiveDeptId !== "all";
+
+  const scopedDepartments = useMemo(() => {
+    if (isDeptAdmin) {
+      if (!currentUser?.department_id) return [];
+      return departments.filter((d) => d.id === currentUser.department_id);
+    }
+    if (effectiveDeptId !== "all") {
+      return departments.filter((d) => d.id === effectiveDeptId);
+    }
+    return departments;
+  }, [departments, effectiveDeptId, isDeptAdmin, currentUser]);
+
   const scopedTransactions = useMemo(() => {
+    if (hasDeptScope && !targetDeptName) return [];
     if (!targetDeptName) return transactions;
     return transactions.filter((t) => t.department_name === targetDeptName);
-  }, [transactions, targetDeptName]);
+  }, [transactions, targetDeptName, hasDeptScope]);
 
   // Overview Calculations
   const totalInflow = useMemo(
@@ -235,18 +239,33 @@ export default function AdminFinancePage() {
   }, [departments, transactions]);
 
   const scopedDeptProgressList = useMemo(() => {
+    if (hasDeptScope && !targetDeptName) return [];
     if (!targetDeptName) return deptProgressList;
     return deptProgressList.filter((dp) => dp.department.name === targetDeptName);
-  }, [deptProgressList, targetDeptName]);
+  }, [deptProgressList, targetDeptName, hasDeptScope]);
+
+  const effectiveDeptTab = useMemo(() => {
+    if (activeDeptTab && scopedDepartments.some((d) => d.id === activeDeptTab)) {
+      return activeDeptTab;
+    }
+    return scopedDepartments[0]?.id || "";
+  }, [activeDeptTab, scopedDepartments]);
+
+  const monthCycles = useMemo(() => buildPayrollMonthCycles(wages), [wages]);
 
   const currentDeptObj = useMemo(
-    () => departments.find((d) => d.id === activeDeptTab) || departments[0],
-    [departments, activeDeptTab]
+    () =>
+      scopedDepartments.find((d) => d.id === effectiveDeptTab) ||
+      scopedDepartments[0] ||
+      (isDeptAdmin ? undefined : departments[0]),
+    [departments, effectiveDeptTab, isDeptAdmin, scopedDepartments]
   );
 
   const currentDeptProgress = useMemo(
-    () => deptProgressList.find((dp) => dp.department.id === activeDeptTab) || deptProgressList[0],
-    [deptProgressList, activeDeptTab]
+    () =>
+      deptProgressList.find((dp) => dp.department.id === currentDeptObj?.id) ||
+      (isDeptAdmin ? undefined : deptProgressList[0]),
+    [deptProgressList, currentDeptObj?.id, isDeptAdmin]
   );
 
   const departmentTransactions = useMemo(() => {
@@ -265,10 +284,14 @@ export default function AdminFinancePage() {
   }, [transactions, currentDeptObj, reminderModalSemester]);
 
   // Payroll Calculations
-  const currentMonthWages = useMemo(
-    () => wages.filter((w) => w.month.toLowerCase() === selectedMonth.toLowerCase()),
-    [wages, selectedMonth]
-  );
+  const currentMonthWages = useMemo(() => {
+    if (hasDeptScope && !targetDeptName) return [];
+    return wages.filter(
+      (w) =>
+        w.month.toLowerCase() === selectedMonth.toLowerCase() &&
+        (!targetDeptName || w.department_name === targetDeptName)
+    );
+  }, [wages, selectedMonth, targetDeptName, hasDeptScope]);
 
   const payrollSummary = useMemo(() => {
     const totalBudget = currentMonthWages.reduce((sum, w) => sum + w.net_amount, 0);
@@ -327,7 +350,7 @@ export default function AdminFinancePage() {
     [currentUser?.full_name, showToast]
   );
 
-  const handleToggleSemester = useCallback((semName: OrdinalSemesterName) => {
+  const handleToggleSemester = useCallback((semName: string) => {
     setExpandedSemester((prev) => (prev === semName ? null : semName));
   }, []);
 
@@ -374,11 +397,13 @@ export default function AdminFinancePage() {
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-5 pb-12 min-w-0 max-w-full overflow-x-clip">
       {/* Toast Alert */}
-      {toastMessage && (
-        <div className="fixed top-6 right-8 z-50 bg-success text-on-brand px-4 py-2.5 rounded-xl flex items-center gap-2 text-xs font-semibold border border-success/30">
-          <Check className="w-4 h-4" /> {toastMessage}
-        </div>
-      )}
+      <Toast
+        open={Boolean(toastMessage)}
+        message={toastMessage ?? ""}
+        tone="success"
+        durationMs={3200}
+        onClose={() => setToastMessage(null)}
+      />
 
       {/* Header Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-surface border border-line min-w-0">
@@ -413,7 +438,7 @@ export default function AdminFinancePage() {
             id: "transactions" as const,
             label: "Transactions Ledger",
             icon: CreditCard,
-            count: transactions.length,
+            count: scopedTransactions.length,
           },
           { id: "dues" as const, label: "Semester Dues & Reminders", icon: Building2 },
           { id: "payroll" as const, label: "Faculty Payroll", icon: DollarSign },
@@ -426,7 +451,7 @@ export default function AdminFinancePage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`relative min-h-[38px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 shrink-0 cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+              className={`relative min-h-[44px] px-4 py-2 rounded-xl text-xs font-semibold transition-colors flex items-center gap-2 shrink-0 cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                 isActive ? "text-fg" : "text-fg-muted hover:text-fg"
               }`}
             >
@@ -478,7 +503,7 @@ export default function AdminFinancePage() {
       {activeTab === "transactions" && (
         <TransactionsLedgerTab
           transactions={scopedTransactions}
-          departments={departments}
+          departments={scopedDepartments}
           isDeptAdmin={isDeptAdmin}
           defaultDepartment={targetDeptName}
           formatTransactionType={formatTransactionType}
@@ -501,8 +526,8 @@ export default function AdminFinancePage() {
       {/* Tab 3: Semester Dues Breakdown */}
       {activeTab === "dues" && currentDeptObj && currentDeptProgress && (
         <SemesterDuesTab
-          departments={departments}
-          activeDeptTab={activeDeptTab}
+          departments={scopedDepartments}
+          activeDeptTab={effectiveDeptTab}
           onSelectDeptTab={setActiveDeptTab}
           currentDeptObj={currentDeptObj}
           currentDeptProgress={currentDeptProgress}
@@ -530,7 +555,7 @@ export default function AdminFinancePage() {
         <TeacherPayrollTab
           isDeptAdmin={isDeptAdmin}
           adminDepartmentName={adminDepartmentName}
-          monthCycles={MONTH_CYCLES}
+          monthCycles={monthCycles}
           selectedMonth={selectedMonth}
           onSelectMonth={setSelectedMonth}
           currentMonthWages={currentMonthWages}

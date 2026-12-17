@@ -11,7 +11,6 @@ import { AdvisingConfirmModal } from "@/components/advising/AdvisingConfirmModal
 import { AdvisingSlipModal } from "@/components/advising/AdvisingSlipModal";
 import { FixedCurriculumView } from "@/components/advising/FixedCurriculumView";
 import {
-  ADVISING_OFFERINGS,
   buildLiveAdvisingOfferings,
   detectScheduleClashes,
   type AdvisingCourse,
@@ -22,12 +21,19 @@ import {
   adminService,
   PROGRAMS_UPDATED_EVENT,
 } from "@/lib/services/adminService";
+import {
+  bdEducationService,
+  BD_ERP_UPDATED_EVENT,
+} from "@/lib/services/bdEducationService";
+import {
+  evaluateStudentGradesByScale,
+  filterStudentPublishedGrades,
+} from "@/components/progress/progressHelpers";
 import { supabaseSyncBridge, type SyncStudentGradeRow } from "@/lib/supabase/syncBridge";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import {
   BUILT_IN_ACADEMIC_PROGRAMS,
-  resolveEffectiveAdvisingState,
 } from "@/lib/academicPrograms";
 import {
   isSchoolOrCollegeTier,
@@ -36,13 +42,6 @@ import {
 import { useAdminAuth } from "@/context/AdminAuthContext";
 
 const STORAGE_KEY = "unicampus:course-advising";
-
-const INITIAL_SELECTED: SelectedRegistrationItem[] = [
-  { courseCode: "CSE-4101", sectionId: "cse-4101-sec-a", addedAt: new Date().toISOString() },
-  { courseCode: "CSE-4102", sectionId: "cse-4102-sec-a", addedAt: new Date().toISOString() },
-  { courseCode: "CSE-4109", sectionId: "cse-4109-sec-a", addedAt: new Date().toISOString() },
-  { courseCode: "CSE-4111", sectionId: "cse-4111-sec-a", addedAt: new Date().toISOString() },
-];
 
 export default function AdvisingPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
@@ -57,36 +56,64 @@ export default function AdvisingPage() {
   const holdReason = currentUser?.hold_reason ?? null;
 
   useEffect(() => {
-    void adminService.hydrateFromSupabase().then((hydrated) => {
-      if (hydrated) setCatalogTick((t) => t + 1);
-    });
+    void Promise.all([
+      adminService.hydrateFromSupabase(),
+      bdEducationService.hydrateFromSupabase(),
+    ]).then(() => setCatalogTick((t) => t + 1));
     const bump = () => setCatalogTick((t) => t + 1);
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("unicampus:routines-updated", bump);
     window.addEventListener("unicampus:advising-updated", bump);
     window.addEventListener("unicampus:grades-updated", bump);
     window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener(BD_ERP_UPDATED_EVENT, bump);
+    window.addEventListener("storage", bump);
     return () => {
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("unicampus:routines-updated", bump);
       window.removeEventListener("unicampus:advising-updated", bump);
       window.removeEventListener("unicampus:grades-updated", bump);
       window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener(BD_ERP_UPDATED_EVENT, bump);
+      window.removeEventListener("storage", bump);
     };
   }, []);
 
   useEffect(() => {
-    if (isDemoMode || !supabaseSyncBridge.isLive()) return;
-    if (!currentUser?.id && !currentUser?.student_id) return;
+    const studentId = currentUser?.student_id || undefined;
+    const profileId = currentUser?.id;
+    if (!profileId && !studentId) return;
     let cancelled = false;
-    void supabaseSyncBridge
-      .fetchStudentGrades({
-        studentProfileId: currentUser?.id,
-        studentId: currentUser?.student_id || undefined,
-      })
-      .then((rows) => {
+    const loadGrades = async () => {
+      if (!isDemoMode && supabaseSyncBridge.isLive()) {
+        const rows = await supabaseSyncBridge.fetchStudentGrades({
+          studentProfileId: profileId,
+          studentId,
+        });
         if (!cancelled) setStudentGrades(rows);
-      });
+        return;
+      }
+      await Promise.resolve();
+      if (cancelled) return;
+      let matching: SyncStudentGradeRow[] = [];
+      try {
+        const localRaw = localStorage.getItem("unicampus:all-student-grades");
+        if (localRaw) {
+          const parsed = JSON.parse(localRaw) as SyncStudentGradeRow[];
+          if (Array.isArray(parsed)) {
+            matching = parsed.filter(
+              (g) =>
+                (studentId && g.studentId === studentId) ||
+                (profileId && g.studentProfileId === profileId)
+            );
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (!cancelled) setStudentGrades(matching);
+    };
+    void loadGrades();
     return () => {
       cancelled = true;
     };
@@ -120,23 +147,7 @@ export default function AdvisingPage() {
         (p) => p.id === student.programId || p.slug === student.programSlug
       ) ?? programPool[0] ?? null;
 
-    // Resolve effective advising state (in Demo Mode, align with ADVISING_OFFERINGS
-    // credit modes so Hybrid/Open works unless program/department is explicitly Closed)
-    const demoTermSubjects = ADVISING_OFFERINGS.map((c) => ({
-      code: c.code,
-      credit_mode: c.creditMode,
-    }));
-    const isExplicitlyClosedInDemo =
-      isDemoMode &&
-      ((department?.credit_mode && department.credit_mode === "closed") ||
-        (!department?.credit_mode || department.credit_mode === "inherit") &&
-          program?.default_credit_mode === "closed");
-
-    const effectiveAdvisingState = isDemoMode
-      ? isExplicitlyClosedInDemo
-        ? resolveEffectiveAdvisingState(program, department, [])
-        : resolveEffectiveAdvisingState(program, department, demoTermSubjects)
-      : student.effectiveAdvisingState;
+    const effectiveAdvisingState = student.effectiveAdvisingState;
 
     const perCreditRate =
       department?.per_credit_rate ?? program?.per_credit_rate ?? 0;
@@ -146,36 +157,54 @@ export default function AdvisingPage() {
     const terminology = resolveProgramTerminology(program);
     const isSchoolOrCollege = isSchoolOrCollegeTier(student.programTier);
 
-    let offerings: AdvisingCourse[];
-    if (isDemoMode) {
-      const lockedSet = new Set(effectiveAdvisingState.lockedCourseCodes);
-      offerings = ADVISING_OFFERINGS.map((course) => ({
-        ...course,
-        creditMode:
-          effectiveAdvisingState.effectiveMode === "open"
-            ? "open"
-            : course.creditMode,
-        isLocked:
-          effectiveAdvisingState.effectiveMode === "open"
-            ? false
-            : effectiveAdvisingState.effectiveMode === "closed"
-            ? true
-            : lockedSet.has(course.code),
-      }));
-    } else {
-      offerings = buildLiveAdvisingOfferings({
+    const liveExamTerms = bdEducationService.getExamTerms();
+    const publishedGrades = filterStudentPublishedGrades(
+      studentGrades,
+      liveExamTerms
+    );
+
+    const offerings: AdvisingCourse[] = buildLiveAdvisingOfferings({
+      subjects,
+      routines,
+      departments,
+      semesters,
+      departmentId: student.departmentId,
+      departmentCode: student.departmentCode,
+      semesterName: student.semester,
+      effectiveMode: effectiveAdvisingState.effectiveMode,
+      lockedCourseCodes: effectiveAdvisingState.lockedCourseCodes,
+      approvedSubmissions: advisingService.getSubmissions(),
+      studentGrades: publishedGrades,
+    });
+
+    const advisorProfile =
+      adminService
+        .getProfiles()
+        .find(
+          (p) =>
+            (department?.head_teacher_id && p.id === department.head_teacher_id) ||
+            (p.role === "teacher" &&
+              p.full_name.trim().toLowerCase() === student.advisorName.trim().toLowerCase())
+        ) ?? null;
+    const resolvedAdvisorOffice =
+      advisorProfile?.office_room || student.advisorOffice;
+    const resolvedAdvisorHours =
+      advisorProfile?.office_hours || student.advisorHours;
+
+    let computedLiveCgpa: number | null = student.cgpa;
+    if (publishedGrades.length > 0) {
+      const evalRes = evaluateStudentGradesByScale(
+        publishedGrades,
         subjects,
-        routines,
-        departments,
-        semesters,
-        departmentId: student.departmentId,
-        departmentCode: student.departmentCode,
-        semesterName: student.semester,
-        effectiveMode: effectiveAdvisingState.effectiveMode,
-        lockedCourseCodes: effectiveAdvisingState.lockedCourseCodes,
-        approvedSubmissions: advisingService.getSubmissions(),
-        studentGrades,
-      });
+        student.gradingScale,
+        {
+          fallbackSemesterName: student.semester,
+          examTerms: liveExamTerms,
+        }
+      );
+      computedLiveCgpa = evalRes.evaluatedCount > 0 ? evalRes.finalGpa : null;
+    } else {
+      computedLiveCgpa = null;
     }
 
     return {
@@ -187,6 +216,9 @@ export default function AdvisingPage() {
       baseTermFee,
       terminology,
       isSchoolOrCollege,
+      resolvedAdvisorOffice,
+      resolvedAdvisorHours,
+      computedLiveCgpa,
       activeOfferings: offerings,
     };
   }, [catalogTick, currentUser, isDemoMode, studentGrades]);
@@ -198,12 +230,13 @@ export default function AdvisingPage() {
     baseTermFee,
     terminology,
     isSchoolOrCollege,
+    resolvedAdvisorOffice,
+    resolvedAdvisorHours,
+    computedLiveCgpa,
     activeOfferings,
   } = catalogData;
 
-  const [selectedItems, setSelectedItems] = useState<SelectedRegistrationItem[]>(() =>
-    isDemoMode ? INITIAL_SELECTED : []
-  );
+  const [selectedItems, setSelectedItems] = useState<SelectedRegistrationItem[]>(() => []);
   const [status, setStatus] = useState<"draft" | "submitted" | "approved">("draft");
   const [advisorNote, setAdvisorNote] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -291,7 +324,11 @@ export default function AdvisingPage() {
       departmentId: student.departmentId,
       departmentCode: student.departmentCode,
       semesterName: student.semester,
-      cgpa: student.cgpa ?? 0,
+      cgpa: computedLiveCgpa ?? 0,
+      programId: student.programId,
+      gradingScale: student.gradingScale,
+      maxCredits: effectiveAdvisingState.maxCredits,
+      honorMaxCredits: effectiveAdvisingState.honorMaxCredits,
     });
   };
 
@@ -615,8 +652,15 @@ export default function AdvisingPage() {
         <AdvisingHeader
           status={status}
           semesterName={student.semester}
+          batchLabel={student.batch}
           advisorName={student.advisorName}
-          advisorOffice={student.advisorOffice}
+          advisorOffice={resolvedAdvisorOffice}
+          advisorHours={resolvedAdvisorHours}
+          cgpa={computedLiveCgpa}
+          gradingScale={student.gradingScale}
+          minCredits={effectiveAdvisingState.minCredits}
+          maxCredits={effectiveAdvisingState.maxCredits}
+          honorMaxCredits={effectiveAdvisingState.honorMaxCredits}
         />
       </MotionSection>
 
@@ -767,6 +811,8 @@ export default function AdvisingPage() {
             clashes={clashes}
             status={status}
             hasHold={hasAnyHold || isMaintenanceLocked}
+            cgpa={computedLiveCgpa}
+            gradingScale={student.gradingScale}
             minCredits={effectiveAdvisingState.minCredits}
             maxCredits={effectiveAdvisingState.maxCredits}
             honorMaxCredits={effectiveAdvisingState.honorMaxCredits}

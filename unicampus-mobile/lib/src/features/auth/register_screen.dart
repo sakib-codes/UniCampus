@@ -1,14 +1,15 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:animations/animations.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/academic_programs.dart';
 import '../../core/models/user_role.dart';
 import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
 import '../../widgets/brand_logo.dart';
+import '../../widgets/common/uc_button.dart';
 import 'controllers/auth_controller.dart';
 import 'widgets/auth_text_field.dart';
 
@@ -22,9 +23,32 @@ class RegisterScreen extends StatefulWidget {
 class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _fullNameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _emailOtpController = TextEditingController();
+  final TextEditingController _phoneOtpController = TextEditingController();
 
   final TextEditingController _rollNoController = TextEditingController();
   final TextEditingController _designationController = TextEditingController();
+  final TextEditingController _academicYearController =
+      TextEditingController(text: DateTime.now().year.toString());
+  final TextEditingController _nidOrBirthCertController =
+      TextEditingController();
+
+  // Optional BD Board Exam & Admission Payment controllers (Student)
+  final TextEditingController _boardNameController =
+      TextEditingController(text: 'Dhaka');
+  final TextEditingController _boardYearController = TextEditingController();
+  final TextEditingController _boardRollController = TextEditingController();
+  final TextEditingController _boardGpaController = TextEditingController();
+  final TextEditingController _admPayTrxController = TextEditingController();
+  final TextEditingController _admPayAmountController = TextEditingController();
+
+  // Optional Faculty Qualifications controllers (Teacher)
+  final TextEditingController _qualDegreeController = TextEditingController();
+  final TextEditingController _qualInstitutionController =
+      TextEditingController();
+  final TextEditingController _qualSpecController = TextEditingController();
+  final TextEditingController _qualExpController = TextEditingController();
 
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _confirmPasswordController =
@@ -33,84 +57,292 @@ class _RegisterScreenState extends State<RegisterScreen> {
   int _currentStep = 0; // 0: Role, 1: Info, 2: Academic, 3: Password
   bool _isGoingBack = false;
   bool _isSubmitting = false;
+  bool _isLoadingOptions = false;
+  String? _optionsError;
   UserRole _role = UserRole.student;
   Timer? _redirectTimer;
 
-  List<Map<String, dynamic>> _departments = const [
-    {
-      'id': 'dept_cse',
-      'name': 'Computer Science & Engineering',
-      'code': 'CSE',
-    },
-    {
-      'id': 'dept_eee',
-      'name': 'Electrical & Electronic Engineering',
-      'code': 'EEE',
-    },
-    {
-      'id': 'dept_bba',
-      'name': 'Business Administration',
-      'code': 'BBA',
-    },
-  ];
+  List<Map<String, dynamic>> _programs = const [];
+  List<Map<String, dynamic>> _departments = const [];
+  List<Map<String, dynamic>> _semesters = const [];
 
-  List<Map<String, dynamic>> _semesters = const [
-    {'id': 'sem_1', 'name': '1st Semester'},
-    {'id': 'sem_2', 'name': '2nd Semester'},
-    {'id': 'sem_3', 'name': '3rd Semester'},
-    {'id': 'sem_4', 'name': '4th Semester'},
-    {'id': 'sem_5', 'name': '5th Semester'},
-    {'id': 'sem_6', 'name': '6th Semester'},
-    {'id': 'sem_7', 'name': '7th Semester'},
-    {'id': 'sem_8', 'name': '8th Semester'},
-  ];
-
+  String? _selectedProgramName;
   String? _selectedDepartmentName;
   String? _selectedSemesterName;
+  String? _selectedAcademicGroup;
+  String _selectedIdDocType = 'NID';
+  String _selectedBoardExamType = 'SSC';
+  String _selectedAdmPayMethod = 'bKash';
+  bool _showExtraCredentials = false;
+
+  bool _showOtpSection = false;
+  bool _emailOtpSent = false;
+  bool _phoneOtpSent = false;
+  bool _emailVerified = false;
+  bool _phoneVerified = false;
+  bool _isSendingEmailOtp = false;
+  bool _isVerifyingEmailOtp = false;
+  bool _isSendingPhoneOtp = false;
+  bool _isVerifyingPhoneOtp = false;
 
   @override
   void initState() {
     super.initState();
-    _selectedDepartmentName = _departments.first['name'] as String?;
-    _selectedSemesterName = _semesters.first['name'] as String?;
-    if (SupabaseService.instance.isLiveMode) {
-      _loadAcademicOptions();
+    _loadAcademicOptions();
+  }
+
+  List<Map<String, dynamic>> get _filteredDepartments {
+    if (_selectedProgramName == null) return _departments;
+    final prog = _programs.firstWhere(
+      (p) => p['name']?.toString() == _selectedProgramName,
+      orElse: () => const {},
+    );
+    final pid = prog['id']?.toString();
+    final pslug = prog['slug']?.toString();
+    if ((pid == null || pid.isEmpty) && (pslug == null || pslug.isEmpty)) {
+      return _departments;
     }
+    return _departments.where((d) {
+      final dPid = d['program_id']?.toString();
+      final dSlug = d['program_slug']?.toString();
+      if (pid != null && pid.isNotEmpty && dPid != null && dPid.isNotEmpty) {
+        return dPid == pid;
+      }
+      if (pslug != null &&
+          pslug.isNotEmpty &&
+          dSlug != null &&
+          dSlug.isNotEmpty) {
+        return dSlug == pslug;
+      }
+      return false;
+    }).toList();
+  }
+
+  Map<String, dynamic>? get _selectedProgram {
+    if (_selectedProgramName == null) return null;
+    for (final p in _programs) {
+      if (p['name']?.toString() == _selectedProgramName) return p;
+    }
+    return null;
+  }
+
+  bool get _isSchoolOrCollegeProgram {
+    final tier =
+        (_selectedProgram?['tier_category'] ?? '').toString().toLowerCase();
+    return tier == 'primary' ||
+        tier == 'secondary' ||
+        tier == 'higher_secondary';
   }
 
   Future<void> _loadAcademicOptions() async {
-    try {
-      final depts = await SupabaseService.instance.fetchDepartments();
-      if (!mounted || depts.isEmpty) return;
-
-      final firstDeptId = depts.first['id']?.toString();
-      final sems = await SupabaseService.instance.fetchSemesters(
-        departmentId: firstDeptId,
+    if (!SupabaseService.instance.isLiveMode) {
+      final demoProgs = builtInAcademicPrograms
+          .map((p) => <String, dynamic>{
+                'id': p.id,
+                'slug': p.slug,
+                'name': p.name,
+                'tier_category': p.tierCategory,
+                'term_labels': p.termLabels,
+                'grading_scale': p.gradingScale,
+              })
+          .toList();
+      final demoDepts = <Map<String, dynamic>>[
+        const {
+          'id': 'dept-cse',
+          'code': 'CSE',
+          'name': 'Computer Science & Engineering',
+          'program_id': 'prog-undergraduate',
+          'program_slug': 'undergraduate',
+        },
+        const {
+          'id': 'dept-bba',
+          'code': 'BBA',
+          'name': 'Business Administration',
+          'program_id': 'prog-undergraduate',
+          'program_slug': 'undergraduate',
+        },
+        const {
+          'id': 'dept-msc-cse',
+          'code': 'MS-CSE',
+          'name': 'M.Sc. in Computer Science',
+          'program_id': 'prog-postgraduate',
+          'program_slug': 'postgraduate',
+        },
+        const {
+          'id': 'dept-mba',
+          'code': 'MBA',
+          'name': 'Master of Business Administration (MBA)',
+          'program_id': 'prog-postgraduate',
+          'program_slug': 'postgraduate',
+        },
+        const {
+          'id': 'dept-hsc-sci',
+          'code': 'HSC-SCI',
+          'name': 'HSC Science',
+          'program_id': 'prog-hsc',
+          'program_slug': 'hsc',
+        },
+        const {
+          'id': 'dept-sec-sci',
+          'code': 'SEC-SCI',
+          'name': 'Secondary Science (Class 6–10)',
+          'program_id': 'prog-secondary-ssc',
+          'program_slug': 'secondary_ssc',
+        },
+        const {
+          'id': 'dept-pri-gen',
+          'code': 'PRI-GEN',
+          'name': 'Primary General (Class 1–5)',
+          'program_id': 'prog-primary',
+          'program_slug': 'primary',
+        },
+      ];
+      final ugProg = demoProgs.firstWhere(
+        (p) => p['slug'] == 'undergraduate',
+        orElse: () => demoProgs.first,
       );
+      final ugPid = ugProg['id']?.toString();
+      final ugDepts = demoDepts
+          .where((d) => d['program_id']?.toString() == ugPid)
+          .toList();
+      final defaultDept = ugDepts.isNotEmpty ? ugDepts.first : demoDepts.first;
+      final ugLabels = (ugProg['term_labels'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      final demoSems = List.generate(
+        ugLabels.length,
+        (i) => <String, dynamic>{
+          'id': 'sem-demo-${i + 1}',
+          'name': ugLabels[i],
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _programs = demoProgs;
+        _departments = demoDepts;
+        _selectedProgramName = ugProg['name']?.toString();
+        _selectedDepartmentName = defaultDept['name']?.toString();
+        _semesters = demoSems;
+        _selectedSemesterName =
+            demoSems.isNotEmpty ? demoSems.first['name']?.toString() : null;
+        _isLoadingOptions = false;
+        _optionsError = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoadingOptions = true;
+      _optionsError = null;
+    });
+    try {
+      final results = await Future.wait([
+        SupabaseService.instance.fetchAcademicPrograms(activeOnly: true),
+        SupabaseService.instance.fetchDepartments(),
+      ]);
+      if (!mounted) return;
+      final progs = results[0];
+      final depts = results[1];
+
+      Map<String, dynamic>? initialProg = progs.isNotEmpty ? progs.first : null;
+      if (progs.isNotEmpty && depts.isNotEmpty) {
+        for (final p in progs) {
+          final pid = p['id']?.toString();
+          if (pid != null &&
+              pid.isNotEmpty &&
+              depts.any((d) => d['program_id']?.toString() == pid)) {
+            initialProg = p;
+            break;
+          }
+        }
+      }
+      final firstProgName = initialProg?['name']?.toString();
+      final firstProgId = initialProg?['id']?.toString();
+      final initialDepts = (firstProgId != null && firstProgId.isNotEmpty)
+          ? depts
+              .where((d) => d['program_id']?.toString() == firstProgId)
+              .toList()
+          : depts;
+
+      List<Map<String, dynamic>> sems = const [];
+      String? firstDeptName;
+      if (initialDepts.isNotEmpty) {
+        firstDeptName = initialDepts.first['name']?.toString();
+        final firstDeptId = initialDepts.first['id']?.toString();
+        if (firstDeptId != null && firstDeptId.isNotEmpty) {
+          sems = await SupabaseService.instance.fetchSemesters(
+            departmentId: firstDeptId,
+          );
+        }
+      }
       if (!mounted) return;
 
       setState(() {
+        _programs = progs;
         _departments = depts;
-        _selectedDepartmentName = depts.first['name']?.toString();
-        if (sems.isNotEmpty) {
-          _semesters = sems;
-          _selectedSemesterName = sems.first['name']?.toString();
+        _selectedProgramName = firstProgName;
+        _selectedDepartmentName = firstDeptName;
+        _semesters = sems;
+        _selectedSemesterName =
+            sems.isNotEmpty ? sems.first['name']?.toString() : null;
+        _isLoadingOptions = false;
+        if (depts.isEmpty) {
+          _optionsError =
+              'No departments configured yet. Tap Retry once an admin adds departments.';
         }
       });
-    } catch (_) {
-      // Keep fallback options cleanly on transient error.
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingOptions = false;
+        _optionsError = 'Failed to load academic options: $e';
+      });
     }
+  }
+
+  Future<void> _onProgramChanged(String? programName) async {
+    setState(() {
+      _selectedProgramName = programName;
+      _selectedAcademicGroup = null;
+      _semesters = const [];
+      _selectedSemesterName = null;
+    });
+    final filtered = _filteredDepartments;
+    final nextDept =
+        filtered.isNotEmpty ? filtered.first['name']?.toString() : null;
+    await _onDepartmentChanged(nextDept);
   }
 
   Future<void> _onDepartmentChanged(String? departmentName) async {
     setState(() {
       _selectedDepartmentName = departmentName;
+      _semesters = const [];
+      _selectedSemesterName = null;
     });
-    if (!SupabaseService.instance.isLiveMode || departmentName == null) return;
+    if (departmentName == null) return;
+    if (!SupabaseService.instance.isLiveMode) {
+      final prog = _selectedProgram;
+      final labels = (prog?['term_labels'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      final demoSems = List.generate(
+        labels.length,
+        (i) => <String, dynamic>{'id': 'sem-demo-${i + 1}', 'name': labels[i]},
+      );
+      setState(() {
+        _semesters = demoSems;
+        _selectedSemesterName =
+            demoSems.isNotEmpty ? demoSems.first['name']?.toString() : null;
+      });
+      return;
+    }
 
-    final dept = _departments.firstWhere(
+    final dept = _filteredDepartments.firstWhere(
       (d) => d['name']?.toString() == departmentName,
-      orElse: () => const {},
+      orElse: () => _departments.firstWhere(
+        (d) => d['name']?.toString() == departmentName,
+        orElse: () => const {},
+      ),
     );
     final deptId = dept['id']?.toString();
     if (deptId == null || deptId.isEmpty) return;
@@ -119,12 +351,131 @@ class _RegisterScreenState extends State<RegisterScreen> {
       final sems = await SupabaseService.instance.fetchSemesters(
         departmentId: deptId,
       );
-      if (!mounted || sems.isEmpty) return;
+      if (!mounted || _selectedDepartmentName != departmentName) return;
       setState(() {
         _semesters = sems;
-        _selectedSemesterName = sems.first['name']?.toString();
+        _selectedSemesterName =
+            sems.isNotEmpty ? sems.first['name']?.toString() : null;
       });
-    } catch (_) {}
+    } catch (_) {
+      if (!mounted || _selectedDepartmentName != departmentName) return;
+      setState(() {
+        _semesters = const [];
+        _selectedSemesterName = null;
+      });
+    }
+  }
+
+  Future<void> _sendOtp(String channel) async {
+    final target = channel == 'email'
+        ? _emailController.text.trim()
+        : _phoneController.text.trim();
+    if (target.isEmpty) {
+      _showMessage(
+        channel == 'email'
+            ? 'Enter your email address first'
+            : 'Enter your phone number first',
+        isError: true,
+      );
+      return;
+    }
+    setState(() {
+      if (channel == 'email') {
+        _isSendingEmailOtp = true;
+      } else {
+        _isSendingPhoneOtp = true;
+      }
+    });
+    try {
+      final res = await SupabaseService.instance.sendRegistrationOtp(
+        channel: channel,
+        target: target,
+      );
+      if (!mounted) return;
+      final sandboxCode = res['sandboxCode']?.toString();
+      setState(() {
+        if (channel == 'email') {
+          _emailOtpSent = true;
+          if (sandboxCode != null && sandboxCode.isNotEmpty) {
+            _emailOtpController.text = sandboxCode;
+          }
+        } else {
+          _phoneOtpSent = true;
+          if (sandboxCode != null && sandboxCode.isNotEmpty) {
+            _phoneOtpController.text = sandboxCode;
+          }
+        }
+      });
+      _showMessage(
+        sandboxCode != null && sandboxCode.isNotEmpty
+            ? 'Verification code sent (sandbox: $sandboxCode)'
+            : 'Verification code sent to $target',
+      );
+    } catch (e) {
+      _showMessage('Failed to send OTP: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          if (channel == 'email') {
+            _isSendingEmailOtp = false;
+          } else {
+            _isSendingPhoneOtp = false;
+          }
+        });
+      }
+    }
+  }
+
+  Future<void> _verifyOtp(String channel) async {
+    final target = channel == 'email'
+        ? _emailController.text.trim()
+        : _phoneController.text.trim();
+    final code = channel == 'email'
+        ? _emailOtpController.text.trim()
+        : _phoneOtpController.text.trim();
+    if (target.isEmpty || code.length != 6) {
+      _showMessage('Enter the 6-digit verification code', isError: true);
+      return;
+    }
+    setState(() {
+      if (channel == 'email') {
+        _isVerifyingEmailOtp = true;
+      } else {
+        _isVerifyingPhoneOtp = true;
+      }
+    });
+    try {
+      final res = await SupabaseService.instance.verifyRegistrationOtp(
+        channel: channel,
+        target: target,
+        code: code,
+      );
+      if (!mounted) return;
+      if (res['verified'] == true) {
+        setState(() {
+          if (channel == 'email') {
+            _emailVerified = true;
+          } else {
+            _phoneVerified = true;
+          }
+        });
+        _showMessage('${channel == 'email' ? 'Email' : 'Phone'} verified!');
+      } else {
+        _showMessage('Verification failed', isError: true);
+      }
+    } catch (e) {
+      _showMessage('Verification failed: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          if (channel == 'email') {
+            _isVerifyingEmailOtp = false;
+          } else {
+            _isVerifyingPhoneOtp = false;
+          }
+        });
+      }
+    }
   }
 
   @override
@@ -132,8 +483,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _redirectTimer?.cancel();
     _fullNameController.dispose();
     _emailController.dispose();
+    _phoneController.dispose();
+    _emailOtpController.dispose();
+    _phoneOtpController.dispose();
     _rollNoController.dispose();
     _designationController.dispose();
+    _academicYearController.dispose();
+    _nidOrBirthCertController.dispose();
+    _boardNameController.dispose();
+    _boardYearController.dispose();
+    _boardRollController.dispose();
+    _boardGpaController.dispose();
+    _admPayTrxController.dispose();
+    _admPayAmountController.dispose();
+    _qualDegreeController.dispose();
+    _qualInstitutionController.dispose();
+    _qualSpecController.dispose();
+    _qualExpController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     super.dispose();
@@ -188,14 +554,65 @@ class _RegisterScreenState extends State<RegisterScreen> {
       return;
     }
 
-    final dept = _departments.firstWhere(
+    final prog = _selectedProgram;
+    final dept = _filteredDepartments.firstWhere(
       (d) => d['name']?.toString() == _selectedDepartmentName,
-      orElse: () => const {},
+      orElse: () => _departments.firstWhere(
+        (d) => d['name']?.toString() == _selectedDepartmentName,
+        orElse: () => const {},
+      ),
     );
     final sem = _semesters.firstWhere(
       (s) => s['name']?.toString() == _selectedSemesterName,
       orElse: () => const {},
     );
+
+    List<Map<String, dynamic>>? boardExams;
+    Map<String, dynamic>? admissionPayment;
+    Map<String, dynamic>? teacherQualifications;
+
+    if (_role == UserRole.student) {
+      final bRoll = _boardRollController.text.trim();
+      final bGpa = _boardGpaController.text.trim();
+      final bYear = _boardYearController.text.trim();
+      final bName = _boardNameController.text.trim();
+      if (bRoll.isNotEmpty || bGpa.isNotEmpty || bYear.isNotEmpty) {
+        boardExams = [
+          <String, dynamic>{
+            'exam': _selectedBoardExamType,
+            if (bName.isNotEmpty) 'board': bName,
+            if (bYear.isNotEmpty) 'passing_year': int.tryParse(bYear) ?? bYear,
+            if (bRoll.isNotEmpty) 'roll': bRoll,
+            if (bGpa.isNotEmpty) 'gpa': double.tryParse(bGpa) ?? bGpa,
+          },
+        ];
+      }
+      final trx = _admPayTrxController.text.trim();
+      final amt = double.tryParse(_admPayAmountController.text.trim());
+      if (trx.isNotEmpty || (amt != null && amt > 0)) {
+        admissionPayment = <String, dynamic>{
+          'method': _selectedAdmPayMethod,
+          if (trx.isNotEmpty) 'transaction_id': trx,
+          if (amt != null && amt > 0) 'amount': amt,
+        };
+      }
+    } else {
+      final deg = _qualDegreeController.text.trim();
+      final inst = _qualInstitutionController.text.trim();
+      final spec = _qualSpecController.text.trim();
+      final exp = _qualExpController.text.trim();
+      if (deg.isNotEmpty ||
+          inst.isNotEmpty ||
+          spec.isNotEmpty ||
+          exp.isNotEmpty) {
+        teacherQualifications = <String, dynamic>{
+          if (deg.isNotEmpty) 'highest_degree': deg,
+          if (inst.isNotEmpty) 'institution': inst,
+          if (spec.isNotEmpty) 'specialization': spec,
+          if (exp.isNotEmpty) 'experience_years': int.tryParse(exp) ?? exp,
+        };
+      }
+    }
 
     setState(() => _isSubmitting = true);
     final result = await AuthController.instance.register(
@@ -210,6 +627,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
       semesterName: _selectedSemesterName,
       rollNumber: _rollNoController.text.trim(),
       designation: _designationController.text.trim(),
+      programId: prog?['id']?.toString(),
+      programName: _selectedProgramName,
+      phone: _phoneController.text.trim(),
+      academicGroup: _selectedAcademicGroup,
+      idDocumentType: _nidOrBirthCertController.text.trim().isNotEmpty
+          ? _selectedIdDocType
+          : null,
+      nidOrBirthCert: _nidOrBirthCertController.text.trim(),
+      academicYear: _academicYearController.text.trim(),
+      emailVerified: _emailVerified,
+      phoneVerified: _phoneVerified,
+      boardExams: boardExams,
+      teacherQualifications: teacherQualifications,
+      admissionPayment: admissionPayment,
     );
 
     if (!mounted) return;
@@ -244,38 +675,59 @@ class _RegisterScreenState extends State<RegisterScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // Custom Back Navigation
+            // Thin top onboarding progress bar (Slack / Google progressive flow)
+            TweenAnimationBuilder<double>(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              tween: Tween<double>(end: (_currentStep + 1) / 4),
+              builder: (context, value, _) {
+                return LinearProgressIndicator(
+                  value: value,
+                  minHeight: 3.5,
+                  backgroundColor: colors.line,
+                  valueColor: AlwaysStoppedAnimation<Color>(colors.brand),
+                );
+              },
+            ),
+
+            // Custom Back Navigation + Step Indicator
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: ClipOval(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: colors.surface.withValues(alpha: 0.7),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: colors.line,
-                          width: 1.0,
-                        ),
-                      ),
-                      child: IconButton(
-                        onPressed: _prevStep,
-                        icon: const Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          size: 20,
-                        ),
-                        color: colors.fg,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: colors.line,
+                        width: 1.0,
                       ),
                     ),
+                    child: IconButton(
+                      onPressed: _prevStep,
+                      icon: const Icon(
+                        Icons.arrow_back_ios_new_rounded,
+                        size: 18,
+                      ),
+                      color: colors.fg,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                    ),
                   ),
-                ),
+                  Text(
+                    'Step ${_currentStep + 1} of 4',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colors.fgMuted,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
               ),
             ),
 
@@ -289,26 +741,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     const SizedBox(height: 12),
 
                     // App Logo
-                    const BrandLogo(size: 96, withOuterContainer: true),
-                    const SizedBox(height: 24),
+                    const BrandLogo(size: 80, withOuterContainer: true),
+                    const SizedBox(height: 20),
 
                     // Welcome Text
                     Text(
                       'Join UniCampus',
                       style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w900,
+                        fontSize: 26,
+                        fontWeight: FontWeight.w700,
                         color: colors.fg,
-                        letterSpacing: -0.5,
+                        letterSpacing: -0.4,
                       ),
                     ),
-                    const SizedBox(height: 32),
+                    const SizedBox(height: 28),
 
                     // Content area - conditionally wrapped
                     if (_currentStep == 0)
                       // Role selection renders WITHOUT the outer white card
                       PageTransitionSwitcher(
-                        duration: const Duration(milliseconds: 400),
+                        duration: const Duration(milliseconds: 180),
                         reverse: _isGoingBack,
                         transitionBuilder: (
                           Widget child,
@@ -349,7 +801,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               secondaryAnimation: secondaryAnimation,
                               transitionType:
                                   SharedAxisTransitionType.horizontal,
-                              fillColor: Colors.white,
+                              fillColor: colors.surface,
                               child: child,
                             );
                           },
@@ -386,12 +838,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
       key: const ValueKey('role_step'),
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        const Text(
+        Text(
           'Choose your role',
           style: TextStyle(
             fontSize: 22,
-            fontWeight: FontWeight.w900,
-            color: Color(0xFF0F172A),
+            fontWeight: FontWeight.w700,
+            color: context.appColors.fg,
           ),
         ),
         const SizedBox(height: 36),
@@ -415,27 +867,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ],
         ),
         const SizedBox(height: 36),
-        SizedBox(
+        UcButton(
+          label: 'Continue',
+          onPressed: _nextStep,
           width: double.infinity,
           height: 52,
-          child: ElevatedButton(
-            onPressed: _nextStep,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF605BFF),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: const Text(
-              'Continue',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
+          borderRadius: 16,
         ),
       ],
     );
@@ -478,7 +915,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               label,
               style: TextStyle(
                 fontSize: 16,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w700,
                 color: isSelected ? colors.brand : colors.fg,
                 letterSpacing: -0.3,
               ),
@@ -502,6 +939,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Widget _buildInfoStep() {
     final colors = context.appColors;
+    final hasOtpTransport = SupabaseService.instance.hasPortalLookupTransport;
     return Column(
       key: const ValueKey('info_step'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -511,7 +949,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             'Basic Info',
             style: TextStyle(
               fontSize: 22,
-              fontWeight: FontWeight.w900,
+              fontWeight: FontWeight.w700,
               color: colors.fg,
             ),
           ),
@@ -529,43 +967,163 @@ class _RegisterScreenState extends State<RegisterScreen> {
           controller: _emailController,
           keyboardType: TextInputType.emailAddress,
         ),
-        const SizedBox(height: 28),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: ElevatedButton(
-            onPressed: () {
-              final fullName = _fullNameController.text.trim();
-              final email = _emailController.text.trim();
-              if (fullName.isEmpty || email.isEmpty) {
-                _showMessage('Please fill in all fields', isError: true);
-                return;
-              }
-              if (!email.contains('@')) {
-                _showMessage(
-                  'Please enter a valid email address',
-                  isError: true,
-                );
-                return;
-              }
-              _nextStep();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF605BFF),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
+        const SizedBox(height: 16),
+        AuthTextField(
+          label: 'Phone Number (Optional)',
+          hintText: 'e.g. 017XXXXXXXX',
+          controller: _phoneController,
+          keyboardType: TextInputType.phone,
+        ),
+        if (hasOtpTransport) ...[
+          const SizedBox(height: 12),
+          TextButton.icon(
+            onPressed: () => setState(() => _showOtpSection = !_showOtpSection),
+            icon: Icon(
+              _showOtpSection ? Icons.expand_less : Icons.verified_user_outlined,
+              size: 18,
             ),
-            child: const Text(
-              'Continue',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
+            label: Text(
+              _showOtpSection
+                  ? 'Hide Contact Verification'
+                  : 'Verify Email / Phone via OTP (Optional)',
             ),
           ),
+          if (_showOtpSection) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surface2,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: colors.line),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _emailVerified
+                              ? 'Email Verified'
+                              : 'Email Verification',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _emailVerified ? colors.success : colors.fg,
+                          ),
+                        ),
+                      ),
+                      UcButton(
+                        label: _emailOtpSent ? 'Resend' : 'Send Code',
+                        height: 44,
+                        variant: UcButtonVariant.outline,
+                        isLoading: _isSendingEmailOtp,
+                        onPressed:
+                            _emailVerified ? null : () => _sendOtp('email'),
+                      ),
+                    ],
+                  ),
+                  if (_emailOtpSent && !_emailVerified) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _emailOtpController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              hintText: '6-digit email OTP',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        UcButton(
+                          label: 'Verify',
+                          height: 44,
+                          isLoading: _isVerifyingEmailOtp,
+                          onPressed: () => _verifyOtp('email'),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _phoneVerified
+                              ? 'Phone Verified'
+                              : 'Phone Verification',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _phoneVerified ? colors.success : colors.fg,
+                          ),
+                        ),
+                      ),
+                      UcButton(
+                        label: _phoneOtpSent ? 'Resend' : 'Send Code',
+                        height: 44,
+                        variant: UcButtonVariant.outline,
+                        isLoading: _isSendingPhoneOtp,
+                        onPressed:
+                            _phoneVerified ? null : () => _sendOtp('phone'),
+                      ),
+                    ],
+                  ),
+                  if (_phoneOtpSent && !_phoneVerified) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _phoneOtpController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              hintText: '6-digit phone OTP',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        UcButton(
+                          label: 'Verify',
+                          height: 44,
+                          isLoading: _isVerifyingPhoneOtp,
+                          onPressed: () => _verifyOtp('phone'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+        const SizedBox(height: 28),
+        UcButton(
+          label: 'Continue',
+          width: double.infinity,
+          height: 52,
+          borderRadius: 16,
+          onPressed: () {
+            final fullName = _fullNameController.text.trim();
+            final email = _emailController.text.trim();
+            if (fullName.isEmpty || email.isEmpty) {
+              _showMessage('Please fill in all fields', isError: true);
+              return;
+            }
+            if (!email.contains('@')) {
+              _showMessage(
+                'Please enter a valid email address',
+                isError: true,
+              );
+              return;
+            }
+            _nextStep();
+          },
         ),
         const SizedBox(height: 28),
         _buildFooter(),
@@ -574,7 +1132,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Widget _buildAcademicStep() {
-    final departmentNames = _departments
+    final colors = context.appColors;
+    final programNames = _programs
+        .map((p) => p['name']?.toString() ?? '')
+        .where((name) => name.isNotEmpty)
+        .toList();
+    final departmentNames = _filteredDepartments
         .map((d) => d['name']?.toString() ?? '')
         .where((name) => name.isNotEmpty)
         .toList();
@@ -582,6 +1145,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         .map((s) => s['name']?.toString() ?? '')
         .where((name) => name.isNotEmpty)
         .toList();
+    final isLive = SupabaseService.instance.isLiveMode;
 
     return Column(
       key: const ValueKey('academic_step'),
@@ -590,21 +1154,64 @@ class _RegisterScreenState extends State<RegisterScreen> {
         Center(
           child: Text(
             _role == UserRole.student ? 'Student Portal' : 'Teacher Portal',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 22,
-              fontWeight: FontWeight.w900,
-              color: Color(0xFF0F172A),
+              fontWeight: FontWeight.w700,
+              color: colors.fg,
             ),
           ),
         ),
         const SizedBox(height: 32),
+        if (_isLoadingOptions) ...[
+          const Center(child: CircularProgressIndicator()),
+          const SizedBox(height: 16),
+        ] else if (_optionsError != null && isLive) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: colors.warningSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: colors.warning),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _optionsError!,
+                  style: TextStyle(fontSize: 12, color: colors.fg),
+                ),
+                const SizedBox(height: 8),
+                UcButton(
+                  label: 'Retry Loading Options',
+                  height: 44,
+                  variant: UcButtonVariant.outline,
+                  onPressed: _loadAcademicOptions,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
         if (_role == UserRole.student) ...[
           AuthTextField(
             label: 'Roll Number',
-            hintText: 'e.g. 2023-1-60-042',
+            hintText: 'Enter student academic ID',
             controller: _rollNoController,
           ),
           const SizedBox(height: 16),
+          if (programNames.isNotEmpty) ...[
+            AuthTextField(
+              label: 'Academic Program',
+              hintText: 'Select program',
+              dropdownItems: programNames,
+              selectedDropdownValue: programNames.contains(_selectedProgramName)
+                  ? _selectedProgramName
+                  : null,
+              onDropdownChanged: _onProgramChanged,
+            ),
+            const SizedBox(height: 16),
+          ],
           AuthTextField(
             label: 'Department',
             hintText: 'Select department',
@@ -627,7 +1234,172 @@ class _RegisterScreenState extends State<RegisterScreen> {
               setState(() => _selectedSemesterName = val);
             },
           ),
+          if (_isSchoolOrCollegeProgram) ...[
+            const SizedBox(height: 16),
+            AuthTextField(
+              label: 'Academic Group',
+              hintText: 'Select group (optional)',
+              dropdownItems: const ['Science', 'Commerce', 'Humanities'],
+              selectedDropdownValue: _selectedAcademicGroup,
+              onDropdownChanged: (val) {
+                setState(() => _selectedAcademicGroup = val);
+              },
+            ),
+          ],
+          const SizedBox(height: 16),
+          AuthTextField(
+            label: 'Academic Year',
+            hintText: 'e.g. 2026',
+            controller: _academicYearController,
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 16),
+          AuthTextField(
+            label: 'ID Document Type',
+            hintText: 'Select ID type',
+            dropdownItems: const ['NID', 'Birth Certificate'],
+            selectedDropdownValue: _selectedIdDocType,
+            onDropdownChanged: (val) {
+              if (val != null) setState(() => _selectedIdDocType = val);
+            },
+          ),
+          const SizedBox(height: 16),
+          AuthTextField(
+            label: 'NID / Birth Certificate No. (Optional)',
+            hintText: 'Enter NID or Birth Registration number',
+            controller: _nidOrBirthCertController,
+          ),
+          const SizedBox(height: 12),
+          TextButton.icon(
+            onPressed: () =>
+                setState(() => _showExtraCredentials = !_showExtraCredentials),
+            icon: Icon(
+              _showExtraCredentials
+                  ? Icons.expand_less
+                  : Icons.school_outlined,
+              size: 18,
+            ),
+            label: Text(
+              _showExtraCredentials
+                  ? 'Hide Board Exam & Admission Payment'
+                  : 'Board Exams & Admission Payment (Optional)',
+            ),
+          ),
+          if (_showExtraCredentials) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surface2,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: colors.line),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Previous Board Exam (SSC / HSC / Equivalent)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: colors.fg,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Exam Type',
+                    hintText: 'Select exam',
+                    dropdownItems: const ['SSC', 'HSC', 'Dakhil', 'Alim'],
+                    selectedDropdownValue: _selectedBoardExamType,
+                    onDropdownChanged: (val) {
+                      if (val != null) {
+                        setState(() => _selectedBoardExamType = val);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Education Board',
+                    hintText: 'e.g. Dhaka, Rajshahi, Technical',
+                    controller: _boardNameController,
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Passing Year',
+                    hintText: 'e.g. 2024',
+                    controller: _boardYearController,
+                    keyboardType: TextInputType.number,
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Board Roll No.',
+                    hintText: 'Enter board roll',
+                    controller: _boardRollController,
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Board GPA',
+                    hintText: 'e.g. 5.00',
+                    controller: _boardGpaController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Admission Fee Payment (Optional)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: colors.fg,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Admission Payment Method',
+                    hintText: 'Select payment method',
+                    dropdownItems: const [
+                      'bKash',
+                      'Nagad',
+                      'SSLCommerz',
+                      'Bank Transfer',
+                    ],
+                    selectedDropdownValue: _selectedAdmPayMethod,
+                    onDropdownChanged: (val) {
+                      if (val != null) {
+                        setState(() => _selectedAdmPayMethod = val);
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Admission Payment TrxID',
+                    hintText: 'Enter TrxID / Bank Slip No.',
+                    controller: _admPayTrxController,
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Admission Amount (BDT)',
+                    hintText: 'e.g. 5000',
+                    controller: _admPayAmountController,
+                    keyboardType: TextInputType.number,
+                  ),
+                ],
+              ),
+            ),
+          ],
         ] else ...[
+          if (programNames.isNotEmpty) ...[
+            AuthTextField(
+              label: 'Academic Program',
+              hintText: 'Select program',
+              dropdownItems: programNames,
+              selectedDropdownValue: programNames.contains(_selectedProgramName)
+                  ? _selectedProgramName
+                  : null,
+              onDropdownChanged: _onProgramChanged,
+            ),
+            const SizedBox(height: 16),
+          ],
           AuthTextField(
             label: 'Department',
             hintText: 'Select department',
@@ -644,41 +1416,89 @@ class _RegisterScreenState extends State<RegisterScreen> {
             hintText: 'e.g. Assistant Professor',
             controller: _designationController,
           ),
-        ],
-        const SizedBox(height: 28),
-        SizedBox(
-          width: double.infinity,
-          height: 52,
-          child: ElevatedButton(
-            onPressed: () {
-              if (_selectedDepartmentName == null ||
-                  _selectedDepartmentName!.isEmpty) {
-                _showMessage('Please select a department', isError: true);
-                return;
-              }
-              if (_role == UserRole.teacher &&
-                  _designationController.text.trim().isEmpty) {
-                _showMessage('Please enter your designation', isError: true);
-                return;
-              }
-              _nextStep();
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF605BFF),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
+          const SizedBox(height: 16),
+          AuthTextField(
+            label: 'NID / Birth Certificate No. (Optional)',
+            hintText: 'Enter NID number',
+            controller: _nidOrBirthCertController,
+          ),
+          const SizedBox(height: 12),
+          TextButton.icon(
+            onPressed: () =>
+                setState(() => _showExtraCredentials = !_showExtraCredentials),
+            icon: Icon(
+              _showExtraCredentials
+                  ? Icons.expand_less
+                  : Icons.workspace_premium_outlined,
+              size: 18,
             ),
-            child: const Text(
-              'Continue',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
+            label: Text(
+              _showExtraCredentials
+                  ? 'Hide Academic Qualifications'
+                  : 'Academic Qualifications (Optional)',
             ),
           ),
+          if (_showExtraCredentials) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.surface2,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: colors.line),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AuthTextField(
+                    label: 'Highest Degree',
+                    hintText: 'e.g. Ph.D. in CSE / M.Sc.',
+                    controller: _qualDegreeController,
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Awarding Institution',
+                    hintText: 'e.g. BUET / University of Dhaka',
+                    controller: _qualInstitutionController,
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Specialization',
+                    hintText: 'e.g. Distributed Systems',
+                    controller: _qualSpecController,
+                  ),
+                  const SizedBox(height: 10),
+                  AuthTextField(
+                    label: 'Teaching Experience (Years)',
+                    hintText: 'e.g. 5',
+                    controller: _qualExpController,
+                    keyboardType: TextInputType.number,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+        const SizedBox(height: 28),
+        UcButton(
+          label: 'Continue',
+          width: double.infinity,
+          height: 52,
+          borderRadius: 16,
+          onPressed: () {
+            if ((isLive || departmentNames.isNotEmpty) &&
+                (_selectedDepartmentName == null ||
+                    _selectedDepartmentName!.isEmpty)) {
+              _showMessage('Please select a department', isError: true);
+              return;
+            }
+            if (_role == UserRole.teacher &&
+                _designationController.text.trim().isEmpty) {
+              _showMessage('Please enter your designation', isError: true);
+              return;
+            }
+            _nextStep();
+          },
         ),
         const SizedBox(height: 28),
         _buildFooter(),
@@ -691,13 +1511,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
       key: const ValueKey('password_step'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Center(
+        Center(
           child: Text(
             'Set Password',
             style: TextStyle(
               fontSize: 22,
-              fontWeight: FontWeight.w900,
-              color: Color(0xFF0F172A),
+              fontWeight: FontWeight.w700,
+              color: context.appColors.fg,
             ),
           ),
         ),
@@ -716,36 +1536,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
           isPassword: true,
         ),
         const SizedBox(height: 28),
-        SizedBox(
+        UcButton(
+          label: 'Create Account',
+          onPressed: _isSubmitting ? null : _handleRegister,
+          isLoading: _isSubmitting,
           width: double.infinity,
           height: 52,
-          child: ElevatedButton(
-            onPressed: _isSubmitting ? null : _handleRegister,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF605BFF),
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            child: _isSubmitting
-                ? const SizedBox(
-                    width: 22,
-                    height: 22,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
-                  )
-                : const Text(
-                    'Create Account',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-          ),
+          borderRadius: 16,
         ),
         const SizedBox(height: 28),
         _buildFooter(),

@@ -27,12 +27,13 @@ import {
   BD_ERP_UPDATED_EVENT,
 } from "@/lib/services/bdEducationService";
 import {
-  calculateBdCombinedGpa,
   calculateGradeByScale,
   rankTabulationStudents,
   resolveReligionSubjectTitle,
   type BdSubjectScoreEntry,
 } from "@/lib/gradingEngine";
+import { resolveEffectiveGradingScale } from "@/lib/academicPrograms";
+import { evaluateTabulationStudent } from "@/lib/tabulationUtils";
 import {
   isUuid,
   supabaseSyncBridge,
@@ -43,6 +44,7 @@ import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { ExamTerm, ExamTermType } from "@/types/admin";
 
 interface TabulationSubjectEntry extends BdSubjectScoreEntry {
+  credits: number;
   isGraded: boolean;
 }
 
@@ -58,6 +60,7 @@ interface TabulationStudentRow {
   finalGpa: number;
   gpaWithoutOptional: number;
   optionalBonusPoints: number;
+  totalCredits: number;
   letterGrade: string;
   isPass: boolean;
   failedCompulsoryCount: number;
@@ -87,6 +90,7 @@ export default function AdminResultsPage() {
   const [printLang, setPrintLang] = useState<"en" | "bn">("en");
   const [newTermOpen, setNewTermOpen] = useState(false);
   const [newTermName, setNewTermName] = useState("");
+  const [newTermYear, setNewTermYear] = useState(() => String(new Date().getFullYear()));
   const [newTermType, setNewTermType] = useState<ExamTermType>("annual");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -143,7 +147,7 @@ export default function AdminResultsPage() {
   const activeTermName =
     selectedTermName && termLabels.includes(selectedTermName)
       ? selectedTermName
-      : termLabels[0] || "Class 10";
+      : termLabels[0] || "";
 
   const examTerms = useMemo<ExamTerm[]>(() => {
     void tick;
@@ -183,7 +187,7 @@ export default function AdminResultsPage() {
     };
   }, [activeExamId, isDemoMode, tick]);
 
-  const gradingScale = parentProgram?.grading_scale ?? "gpa_5";
+  const gradingScale = resolveEffectiveGradingScale(parentProgram);
 
   const termSubjects = useMemo(() => {
     void tick;
@@ -198,40 +202,88 @@ export default function AdminResultsPage() {
   const tabulationRows = useMemo<TabulationStudentRow[]>(() => {
     void tick;
     if (isDeptAdmin && !activeDeptId) return [];
-    const students = adminService
-      .getProfiles()
-      .filter(
-        (p) =>
-          p.role === "student" &&
-          p.is_approved &&
-          (!activeDeptId || p.department_id === activeDeptId)
-      );
-
-    const termFilteredGrades = activeExam
-      ? liveGrades.filter((g) => {
-          if (g.examTermId) return g.examTermId === activeExam.id;
-          if (g.examTermName) {
-            return g.examTermName.toLowerCase() === activeExam.name.toLowerCase();
-          }
-          return true;
-        })
-      : liveGrades;
+    const termFilteredGrades = liveGrades.filter((g) => {
+      if (activeDeptId && g.departmentId && g.departmentId !== activeDeptId) {
+        return false;
+      }
+      if (!activeExam) return true;
+      if (g.examTermId) return g.examTermId === activeExam.id;
+      if (g.examTermName) {
+        return (
+          g.examTermName.trim().toLowerCase() ===
+          activeExam.name.trim().toLowerCase()
+        );
+      }
+      return false;
+    });
 
     const gradesByStudent = new Map<string, SyncStudentGradeRow[]>();
+    const addGradeByKey = (rawKey: string | null | undefined, row: SyncStudentGradeRow) => {
+      const normalized = rawKey?.trim().toLowerCase();
+      if (!normalized) return;
+      const list = gradesByStudent.get(normalized) || [];
+      if (!list.includes(row)) list.push(row);
+      gradesByStudent.set(normalized, list);
+    };
     for (const g of termFilteredGrades) {
-      const list = gradesByStudent.get(g.studentId) || [];
-      list.push(g);
-      gradesByStudent.set(g.studentId, list);
+      addGradeByKey(g.studentId, g);
+      addGradeByKey(g.studentProfileId, g);
     }
+
+    const students = adminService
+      .getProfiles()
+      .filter((p) => {
+        if (
+          p.role !== "student" ||
+          !p.is_approved ||
+          (activeDeptId && p.department_id !== activeDeptId)
+        ) {
+          return false;
+        }
+        if (!activeTermName) return true;
+        if (
+          p.semester_name?.trim().toLowerCase() === activeTermName.trim().toLowerCase()
+        ) {
+          return true;
+        }
+        const sidKey = p.student_id?.trim().toLowerCase();
+        const pidKey = p.id.trim().toLowerCase();
+        const studentTermGrades = [
+          ...(sidKey ? gradesByStudent.get(sidKey) || [] : []),
+          ...(pidKey ? gradesByStudent.get(pidKey) || [] : []),
+        ];
+        return studentTermGrades.some(
+          (g) =>
+            !g.semesterName ||
+            g.semesterName.trim().toLowerCase() === activeTermName.trim().toLowerCase()
+        );
+      });
 
     const built = students.map((st, idx) => {
       const sid = st.student_id || `ROLL-${String(idx + 1).padStart(3, "0")}`;
-      const studentGrades = gradesByStudent.get(sid) || [];
+      const sidKey = sid.trim().toLowerCase();
+      const pidKey = st.id.trim().toLowerCase();
+      const studentGrades = [
+        ...(gradesByStudent.get(sidKey) || []),
+        ...(gradesByStudent.get(pidKey) || []),
+      ].filter((row, index, arr) => arr.indexOf(row) === index);
 
       const subjectScores: TabulationSubjectEntry[] = termSubjects.map((sub, sIdx) => {
         const matched = studentGrades.find(
           (g) => g.courseCode.toUpperCase() === sub.code.toUpperCase()
         );
+        const resolvedCredits =
+          matched &&
+          typeof matched.credits === "number" &&
+          Number.isFinite(matched.credits) &&
+          matched.credits >= 0
+            ? matched.credits
+            : typeof sub.credit === "number" &&
+                Number.isFinite(sub.credit) &&
+                sub.credit >= 0
+              ? sub.credit
+              : 3;
+
         if (isDemoMode) {
           const total = matched ? matched.total : 72 + ((idx * 7 + sIdx * 5) % 24);
           const calc = calculateGradeByScale(total, gradingScale);
@@ -241,6 +293,7 @@ export default function AdminResultsPage() {
             courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
             totalMarks: total,
             gpa,
+            credits: resolvedCredits,
             letterGrade: matched ? matched.letterGrade : calc.letterGrade,
             isOptionalSubject: Boolean(sub.is_optional_subject),
             passedComponents:
@@ -252,13 +305,17 @@ export default function AdminResultsPage() {
           };
         }
 
-        if (!matched) {
+        if (!matched || !matched.isSubmitted) {
           return {
             courseCode: sub.code,
             courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
             totalMarks: 0,
             gpa: 0,
-            letterGrade: "Not Graded",
+            credits: resolvedCredits,
+            letterGrade:
+              matched && !matched.isSubmitted && matched.total > 0
+                ? "Draft (Not Submitted)"
+                : "Not Graded",
             isOptionalSubject: Boolean(sub.is_optional_subject),
             passedComponents: false,
             isGraded: false,
@@ -270,6 +327,7 @@ export default function AdminResultsPage() {
           courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
           totalMarks: matched.total,
           gpa: matched.gpa,
+          credits: resolvedCredits,
           letterGrade: matched.letterGrade,
           isOptionalSubject: Boolean(matched.isOptionalSubject ?? sub.is_optional_subject),
           passedComponents:
@@ -295,6 +353,7 @@ export default function AdminResultsPage() {
           finalGpa: 0,
           gpaWithoutOptional: 0,
           optionalBonusPoints: 0,
+          totalCredits: 0,
           letterGrade: "Not Graded",
           isPass: false,
           failedCompulsoryCount: 0,
@@ -304,7 +363,7 @@ export default function AdminResultsPage() {
         };
       }
 
-      const summary = calculateBdCombinedGpa(gradedSubjects);
+      const summary = evaluateTabulationStudent(gradedSubjects, gradingScale);
       return {
         profileId: st.id,
         studentId: sid,
@@ -317,6 +376,7 @@ export default function AdminResultsPage() {
         finalGpa: summary.finalGpa,
         gpaWithoutOptional: summary.gpaWithoutOptional,
         optionalBonusPoints: summary.optionalBonusPoints,
+        totalCredits: summary.totalCredits,
         letterGrade: summary.letterGrade,
         isPass: summary.isPass,
         failedCompulsoryCount: summary.failedCompulsoryCount,
@@ -327,7 +387,7 @@ export default function AdminResultsPage() {
     });
 
     return rankTabulationStudents(built);
-  }, [activeDeptId, activeExam, gradingScale, isDemoMode, isDeptAdmin, liveGrades, termSubjects, tick]);
+  }, [activeDeptId, activeExam, activeTermName, gradingScale, isDemoMode, isDeptAdmin, liveGrades, termSubjects, tick]);
 
   const stats = useMemo(() => {
     const evaluated = isDemoMode
@@ -341,7 +401,7 @@ export default function AdminResultsPage() {
   }, [isDemoMode, tabulationRows]);
 
   const handleTogglePublish = () => {
-    if (!activeExam) return;
+    if (isDeptAdmin || !activeExam) return;
     const next = !activeExam.is_published;
     bdEducationService.toggleExamTermPublish(activeExam.id, next);
     setTick((t) => t + 1);
@@ -354,11 +414,11 @@ export default function AdminResultsPage() {
 
   const handleCreateExamTerm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTermName.trim()) return;
+    if (isDeptAdmin || !newTermName.trim()) return;
     const created = bdEducationService.createExamTerm({
       program_id: parentProgram?.id ?? null,
       program_slug: parentProgram?.slug ?? null,
-      academic_year: "2026",
+      academic_year: newTermYear.trim() || String(new Date().getFullYear()),
       name: newTermName.trim(),
       exam_type: newTermType,
     });
@@ -370,14 +430,15 @@ export default function AdminResultsPage() {
   };
 
   const handleExportCsv = () => {
+    const isGpa5 = gradingScale === "gpa_5";
     const headers = [
       "Merit Rank",
       "Roll / ID",
       "Student Name",
       ...termSubjects.map((s) => s.code),
       "Total Marks",
-      "4th Sub Bonus",
-      "Final GPA",
+      isGpa5 ? "4th Sub Bonus" : "Total Credits",
+      isGpa5 ? "Final GPA" : "Final CGPA",
       "Grade",
       "Status",
     ];
@@ -393,7 +454,11 @@ export default function AdminResultsPage() {
             : `${s.totalMarks} (${s.letterGrade})`
         ),
         ungraded ? "—" : r.totalMarks,
-        ungraded ? "—" : `+${r.optionalBonusPoints.toFixed(2)}`,
+        ungraded
+          ? "—"
+          : isGpa5
+            ? `+${r.optionalBonusPoints.toFixed(2)}`
+            : r.totalCredits.toFixed(1),
         ungraded ? "—" : r.finalGpa.toFixed(2),
         ungraded ? "Not Graded" : r.letterGrade,
         ungraded ? "NOT GRADED" : r.isPass ? "PASSED" : "FAILED",
@@ -404,7 +469,8 @@ export default function AdminResultsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `tabulation-${activeDept?.code || "unit"}-${activeTermName.replace(/\s+/g, "-")}.csv`;
+    const termSlug = activeTermName ? activeTermName.replace(/\s+/g, "-") : "all-terms";
+    a.download = `tabulation-${activeDept?.code || "unit"}-${termSlug}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     setToastMsg("Exported official Tabulation Sheet CSV.");
@@ -423,30 +489,32 @@ export default function AdminResultsPage() {
         title="Exam Terms, Tabulation & Report Cards"
         description="Official Bangladesh Board GPA 5.00 (4th-subject bonus & separate CQ/MCQ pass) and University CGPA 4.00 tabulation sheets with bilingual Progress Report Cards."
         actions={
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Button
-              type="button"
-              variant="secondary"
-              size="md"
-              onClick={() => setNewTermOpen(true)}
-            >
-              <Plus className="w-4 h-4" />
-              <span>New Exam Term</span>
-            </Button>
-            {activeExam && (
+          !isDeptAdmin ? (
+            <div className="flex flex-wrap items-center gap-2.5">
               <Button
                 type="button"
-                variant={activeExam.is_published ? "secondary" : "primary"}
+                variant="secondary"
                 size="md"
-                onClick={handleTogglePublish}
+                onClick={() => setNewTermOpen(true)}
               >
-                <ShieldCheck className="w-4 h-4" />
-                <span>
-                  {activeExam.is_published ? "Published (Click to Draft)" : "Publish Results"}
-                </span>
+                <Plus className="w-4 h-4" />
+                <span>New Exam Term</span>
               </Button>
-            )}
-          </div>
+              {activeExam && (
+                <Button
+                  type="button"
+                  variant={activeExam.is_published ? "secondary" : "primary"}
+                  size="md"
+                  onClick={handleTogglePublish}
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>
+                    {activeExam.is_published ? "Published (Click to Draft)" : "Publish Results"}
+                  </span>
+                </Button>
+              )}
+            </div>
+          ) : undefined
         }
       />
 
@@ -560,8 +628,12 @@ export default function AdminResultsPage() {
                   <th className="py-3 px-4">Roll / ID</th>
                   <th className="py-3 px-4">Student</th>
                   <th className="py-3 px-4 text-right">Total Marks</th>
-                  <th className="py-3 px-4 text-right">4th Sub Bonus</th>
-                  <th className="py-3 px-4 text-right">Final GPA</th>
+                  <th className="py-3 px-4 text-right">
+                    {gradingScale === "gpa_5" ? "4th Sub Bonus" : "Total Credits"}
+                  </th>
+                  <th className="py-3 px-4 text-right">
+                    {gradingScale === "gpa_5" ? "Final GPA" : "Final CGPA"}
+                  </th>
                   <th className="py-3 px-4">Result</th>
                   <th className="py-3 px-4 text-right">Report Card</th>
                 </tr>
@@ -600,9 +672,11 @@ export default function AdminResultsPage() {
                     <td className="py-3 px-4 text-right tabular-nums text-brand">
                       {isUngraded
                         ? "—"
-                        : row.optionalBonusPoints > 0
-                        ? `+${row.optionalBonusPoints.toFixed(2)}`
-                        : "0.00"}
+                        : gradingScale === "gpa_5"
+                          ? row.optionalBonusPoints > 0
+                            ? `+${row.optionalBonusPoints.toFixed(2)}`
+                            : "0.00"
+                          : row.totalCredits.toFixed(1)}
                     </td>
                     <td className="py-3 px-4 text-right font-semibold tabular-nums text-fg">
                       {isUngraded ? (
@@ -657,7 +731,9 @@ export default function AdminResultsPage() {
         }
         description={
           reportCardStudent
-            ? `${reportCardStudent.studentName} • ${activeTermName} • ${activeExam?.name || ""}`
+            ? [reportCardStudent.studentName, activeTermName, activeExam?.name]
+                .filter(Boolean)
+                .join(" • ")
             : undefined
         }
       >
@@ -719,7 +795,8 @@ export default function AdminResultsPage() {
                     {printLang === "bn" ? "শ্রেণি / গ্রুপ" : "Class / Unit"}
                   </span>
                   <strong className="text-fg">
-                    {activeTermName} · {activeDept?.code}
+                    {activeTermName ? `${activeTermName} · ` : ""}
+                    {activeDept?.code}
                   </strong>
                 </div>
                 <div>
@@ -763,7 +840,7 @@ export default function AdminResultsPage() {
                         </td>
                         <td className="py-2 px-3 text-fg">
                           {sub.courseTitle}
-                          {sub.isOptionalSubject && (
+                          {gradingScale === "gpa_5" && sub.isOptionalSubject && (
                             <span className="ml-1.5 text-[11px] text-brand font-medium">
                               ({printLang === "bn" ? "৪র্থ বিষয়" : "4th Subject"})
                             </span>
@@ -801,17 +878,31 @@ export default function AdminResultsPage() {
                 </div>
                 <div>
                   <span className="text-fg-muted block">
-                    {printLang === "bn" ? "৪র্থ বিষয় বোনাস" : "4th Subject Bonus"}
+                    {gradingScale === "gpa_5"
+                      ? printLang === "bn"
+                        ? "৪র্থ বিষয় বোনাস"
+                        : "4th Subject Bonus"
+                      : printLang === "bn"
+                        ? "মোট ক্রেডিট"
+                        : "Total Credits"}
                   </span>
                   <strong className="text-base font-semibold text-brand tabular-nums">
                     {!isDemoMode && reportCardStudent.gradedCount === 0
                       ? "—"
-                      : `+${reportCardStudent.optionalBonusPoints.toFixed(2)}`}
+                      : gradingScale === "gpa_5"
+                        ? `+${reportCardStudent.optionalBonusPoints.toFixed(2)}`
+                        : reportCardStudent.totalCredits.toFixed(1)}
                   </strong>
                 </div>
                 <div>
                   <span className="text-fg-muted block">
-                    {printLang === "bn" ? "চূড়ান্ত জিপিএ" : "Final GPA"}
+                    {gradingScale === "gpa_5"
+                      ? printLang === "bn"
+                        ? "চূড়ান্ত জিপিএ"
+                        : "Final GPA"
+                      : printLang === "bn"
+                        ? "চূড়ান্ত সিজিপিএ"
+                        : "Final CGPA"}
                   </span>
                   <strong
                     className={`text-base font-semibold tabular-nums ${
@@ -864,8 +955,21 @@ export default function AdminResultsPage() {
               type="text"
               value={newTermName}
               onChange={(e) => setNewTermName(e.target.value)}
-              placeholder="e.g. Annual Exam 2026"
+              placeholder={`e.g. Annual Exam ${new Date().getFullYear()}`}
               className="w-full h-11 px-3 rounded-xl bg-surface border border-line text-sm text-fg focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+              required
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-fg-muted mb-1">
+              Academic Year
+            </label>
+            <input
+              type="text"
+              value={newTermYear}
+              onChange={(e) => setNewTermYear(e.target.value)}
+              placeholder={String(new Date().getFullYear())}
+              className="w-full h-11 px-3 rounded-xl bg-surface border border-line text-sm text-fg tabular-nums focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
               required
             />
           </div>

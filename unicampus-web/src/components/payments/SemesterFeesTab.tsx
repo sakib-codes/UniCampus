@@ -11,10 +11,12 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Collapse } from "@/components/ui/Collapse";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { SemesterInvoice } from "@/types/admin";
 
 export interface SemesterFeesTabProps {
   invoices: SemesterInvoice[];
+  isMaintenanceLocked?: boolean;
   onOpenGateway: (
     invoice: SemesterInvoice,
     amount: number,
@@ -25,12 +27,12 @@ export interface SemesterFeesTabProps {
 
 export function SemesterFeesTab({
   invoices,
+  isMaintenanceLocked = false,
   onOpenGateway,
   onViewReceipt,
 }: SemesterFeesTabProps) {
-  // Default: 6th semester expanded
   const [expandedId, setExpandedId] = useState<string | null>(
-    invoices[0]?.id || "inv-sem-6"
+    invoices[0]?.id ?? null
   );
   // Custom installment amount per semester
   const [customAmounts, setCustomAmounts] = useState<Record<string, string>>({});
@@ -54,6 +56,18 @@ export function SemesterFeesTab({
     setPaymentModes((prev) => ({ ...prev, [id]: mode }));
   };
 
+  if (invoices.length === 0) {
+    return (
+      <div className="rounded-2xl bg-surface border border-line">
+        <EmptyState
+          icon={<Receipt className="w-6 h-6" />}
+          title="No fee invoices available"
+          description="Your semester or monthly tuition invoices will appear here once issued by your institution."
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {invoices.map((inv) => {
@@ -62,8 +76,11 @@ export function SemesterFeesTab({
         const currentMode = paymentModes[inv.id] || "full";
         const customVal = Number(getCustomAmount(inv)) || 0;
         const resolvedPayable = currentMode === "full" ? inv.due_amount : customVal;
+        const minPartial = Math.min(1000, inv.due_amount);
         const isAmountValid =
-          resolvedPayable >= 1000 && resolvedPayable <= inv.due_amount;
+          currentMode === "full"
+            ? resolvedPayable > 0 && resolvedPayable <= inv.due_amount
+            : resolvedPayable >= minPartial && resolvedPayable <= inv.due_amount;
 
         return (
           <div
@@ -209,7 +226,7 @@ export function SemesterFeesTab({
                           Make a Payment for {inv.semester_name}
                         </h4>
                         <p className="text-xs text-fg-muted">
-                          Choose full clearance or customized installment (Minimum ৳1,000)
+                          Choose full clearance or customized installment (Minimum ৳{minPartial.toLocaleString()})
                         </p>
                       </div>
                       <Badge variant="warning" appearance="soft">
@@ -253,7 +270,7 @@ export function SemesterFeesTab({
                             Pay Partial Installment
                           </span>
                           <span className="text-xs font-semibold text-fg-muted">
-                            Min ৳1,000
+                            Min ৳{minPartial.toLocaleString()}
                           </span>
                         </div>
                         <p className="text-[11px] text-fg-muted">
@@ -279,7 +296,7 @@ export function SemesterFeesTab({
                           <input
                             id={`custom-amount-${inv.id}`}
                             type="number"
-                            min={1000}
+                            min={minPartial}
                             max={inv.due_amount}
                             step={500}
                             value={getCustomAmount(inv)}
@@ -289,7 +306,7 @@ export function SemesterFeesTab({
                         </div>
                         {!isAmountValid && (
                           <p className="text-xs text-danger">
-                            Please enter an amount between ৳1,000 and ৳
+                            Please enter an amount between ৳{minPartial.toLocaleString()} and ৳
                             {inv.due_amount.toLocaleString()}.
                           </p>
                         )}
@@ -306,7 +323,7 @@ export function SemesterFeesTab({
                           type="button"
                           variant="primary"
                           size="md"
-                          disabled={!isAmountValid}
+                          disabled={!isAmountValid || isMaintenanceLocked}
                           leftIcon={<Smartphone className="w-4 h-4 text-white" />}
                           onClick={() => onOpenGateway(inv, resolvedPayable, "bkash")}
                           className="bg-[#E2136E] hover:bg-[#C90E5E] text-white min-h-[44px]"
@@ -318,7 +335,7 @@ export function SemesterFeesTab({
                           type="button"
                           variant="secondary"
                           size="md"
-                          disabled={!isAmountValid}
+                          disabled={!isAmountValid || isMaintenanceLocked}
                           leftIcon={<CreditCard className="w-4 h-4 text-brand" />}
                           onClick={() => onOpenGateway(inv, resolvedPayable, "sslcommerz")}
                           className="min-h-[44px] border-line hover:border-brand"
@@ -342,7 +359,7 @@ export function SemesterFeesTab({
                           Semester Dues Fully Cleared
                         </p>
                         <p className="text-[11px] text-fg-muted">
-                          Official receipt generated and stored in university ledger.
+                          Official receipt generated and stored in institutional ledger.
                         </p>
                       </div>
                     </div>

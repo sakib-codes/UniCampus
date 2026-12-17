@@ -54,8 +54,10 @@ class _UcAnimatedCounterState
 
   @override
   Widget build(BuildContext context) {
-    final double evaluated =
-        _valueTween?.evaluate(animation) ?? widget.value.toDouble();
+    final bool disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final double evaluated = disableAnimations
+        ? widget.value.toDouble()
+        : (_valueTween?.evaluate(animation) ?? widget.value.toDouble());
 
     final String formattedNumber = widget.decimalPlaces > 0
         ? evaluated.toStringAsFixed(widget.decimalPlaces)
@@ -71,6 +73,8 @@ class _UcAnimatedCounterState
 
     return Text(
       '${widget.prefix}$formattedNumber${widget.suffix}',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: appliedStyle,
     );
   }

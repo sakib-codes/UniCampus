@@ -6,9 +6,11 @@ import { memo } from "react";
 import { Switch } from "@/components/common/Switch";
 import { Badge } from "@/components/ui/Badge";
 import { type SettingsFormState } from "./settingsTypes";
+import type { GradingScale } from "@/types/admin";
 
 interface TeachingTabProps {
   form: SettingsFormState;
+  gradingScale?: GradingScale;
   onUpdateField: <K extends keyof SettingsFormState>(
     key: K,
     value: SettingsFormState[K]
@@ -17,6 +19,7 @@ interface TeachingTabProps {
 
 export const TeachingTab = memo(function TeachingTab({
   form,
+  gradingScale = "cgpa_4",
   onUpdateField,
 }: TeachingTabProps) {
   return (
@@ -155,7 +158,9 @@ export const TeachingTab = memo(function TeachingTab({
           <h2 className="text-base font-semibold text-fg">
             Gradebook &amp; Advising
           </h2>
-          <Badge variant="neutral">UGC 4.00 Scale</Badge>
+          <Badge variant="neutral">
+            {gradingScale === "gpa_5" ? "BD Board 5.00 Scale" : "UGC 4.00 Scale"}
+          </Badge>
         </div>
 
         <div className="space-y-3">

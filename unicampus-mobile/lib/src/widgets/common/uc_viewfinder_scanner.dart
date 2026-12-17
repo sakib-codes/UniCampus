@@ -39,7 +39,7 @@ class UcViewfinderScanner extends StatefulWidget {
     required this.onScanned,
     this.title = 'Scan Attendance QR',
     this.subtitle,
-    this.simulatedScanPayload = '2023-1-60-042',
+    this.simulatedScanPayload = '',
   });
 
   /// Extracts a normalized attendance token from JSON (`{"token": "..."}`)

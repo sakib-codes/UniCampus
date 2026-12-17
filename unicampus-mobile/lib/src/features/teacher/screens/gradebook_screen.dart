@@ -1,21 +1,25 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../../core/models/mock_data.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../auth/controllers/auth_controller.dart';
 
 class GradebookScreen extends StatefulWidget {
   final String initialScale;
   final bool embedded;
+  final String? initialExamTermId;
 
   const GradebookScreen({
     super.key,
     this.initialScale = 'cgpa_4',
     this.embedded = false,
+    this.initialExamTermId,
   });
 
   /// Filters directory students to the teacher's department when a valid UUID
@@ -36,6 +40,53 @@ class GradebookScreen extends StatefulWidget {
 
   static double _finiteOrZero(double val) => val.isFinite ? val : 0.0;
 
+  @visibleForTesting
+  static ({
+    double ctMax,
+    double mcqMax,
+    double cqMax,
+    double practicalMax,
+    bool enforceSeparatePass,
+  }) resolveBdComponentLimits({
+    String subjectType = 'Theory',
+    String subjectTitle = '',
+    String programSlug = '',
+    String tierCategory = '',
+  }) {
+    final slug = programSlug.trim().toLowerCase();
+    final tier = tierCategory.trim().toLowerCase();
+    if (tier == 'primary' || slug.contains('primary')) {
+      return (
+        ctMax: 20,
+        mcqMax: 0,
+        cqMax: 80,
+        practicalMax: 0,
+        enforceSeparatePass: false,
+      );
+    }
+    final isLab = subjectType.trim().toLowerCase() == 'lab' ||
+        RegExp(
+          r'\b(practical|lab|ict|physics|chemistry|biology|computer)\b',
+          caseSensitive: false,
+        ).hasMatch(subjectTitle);
+    if (isLab) {
+      return (
+        ctMax: 10,
+        mcqMax: 30,
+        cqMax: 50,
+        practicalMax: 10,
+        enforceSeparatePass: true,
+      );
+    }
+    return (
+      ctMax: 0,
+      mcqMax: 30,
+      cqMax: 70,
+      practicalMax: 0,
+      enforceSeparatePass: true,
+    );
+  }
+
   static ({double total, double gpa, String letter}) calculateGradeSummary({
     required String scale,
     double attendance = 0,
@@ -47,12 +98,33 @@ class GradebookScreen extends StatefulWidget {
     double mcqMarks = 0,
     double cqMarks = 0,
     double practicalMarks = 0,
+    double ctMax = 10,
+    double mcqMax = 30,
+    double cqMax = 50,
+    double practicalMax = 10,
+    bool enforceSeparatePass = false,
   }) {
     if (scale == 'gpa_5') {
-      final rawTotal = _finiteOrZero(ctMarks) +
-          _finiteOrZero(mcqMarks) +
-          _finiteOrZero(cqMarks) +
-          _finiteOrZero(practicalMarks);
+      final safeCt = ctMax > 0 ? _finiteOrZero(ctMarks) : 0.0;
+      final safeMcq = mcqMax > 0 ? _finiteOrZero(mcqMarks) : 0.0;
+      final safeCq = _finiteOrZero(cqMarks);
+      final safePrac = practicalMax > 0 ? _finiteOrZero(practicalMarks) : 0.0;
+      if (enforceSeparatePass) {
+        final passEval = GradingEngine.evaluateBdSubjectPass(
+          cq: safeCq,
+          mcq: safeMcq,
+          practical: safePrac,
+          classTest: safeCt,
+          cqMax: cqMax,
+          mcqMax: mcqMax,
+          practicalMax: practicalMax,
+          enforceSeparatePass: true,
+        );
+        if (!passEval.passedAllComponents) {
+          return (total: passEval.total, gpa: 0.00, letter: 'F');
+        }
+      }
+      final rawTotal = safeCt + safeMcq + safeCq + safePrac;
       final total = (rawTotal.isFinite ? rawTotal : 0.0).clamp(0.0, 100.0);
       if (total >= 80) return (total: total, gpa: 5.00, letter: 'A+');
       if (total >= 70) return (total: total, gpa: 4.00, letter: 'A');
@@ -115,99 +187,38 @@ class GradebookScreen extends StatefulWidget {
 }
 
 class _GradebookScreenState extends State<GradebookScreen> {
-  String _selectedCourse = 'CSE-3101';
-  String _courseTitle = 'Distributed Systems';
+  String _selectedCourse = '';
+  String _courseTitle = '';
   String _gradingScale = 'cgpa_4';
+  String? _selectedExamTermId;
+  String _selectedExamTermName = '';
+  double _selectedSubjectCredit = 3.0;
+  String _selectedSubjectType = 'Theory';
+  bool _selectedSubjectOptional = false;
+  String _activeProgramSlug = '';
+  String _activeTierCategory = '';
   bool _isLocked = false;
   bool _isLoading = false;
   bool _isPublishing = false;
-  List<String> _courseCodes = const ['CSE-3101'];
+  List<String> _courseCodes = const [];
+  List<Map<String, dynamic>> _examTerms = const [];
 
-  List<Map<String, dynamic>> _rows = [
-    {
-      'student_id': '2023-1-60-042',
-      'student_name': 'Tanvir Hossain',
-      'course_code': 'CSE-3101',
-      'course_title': 'Distributed Systems',
-      'semester_name': 'Semester 6',
-      'grading_scale': 'cgpa_4',
-      'attendance': 9.5,
-      'quiz': 9.0,
-      'midterm': 23.0,
-      'lab': 14.0,
-      'final_exam': 36.5,
-      'total': 92.0,
-      'gpa': 4.00,
-      'letter_grade': 'A+',
-      'is_submitted': false,
-    },
-    {
-      'student_id': '2023-1-60-015',
-      'student_name': 'Sadia Afrin',
-      'course_code': 'CSE-3101',
-      'course_title': 'Distributed Systems',
-      'semester_name': 'Semester 6',
-      'grading_scale': 'cgpa_4',
-      'attendance': 9.0,
-      'quiz': 8.5,
-      'midterm': 22.0,
-      'lab': 13.5,
-      'final_exam': 35.0,
-      'total': 88.0,
-      'gpa': 4.00,
-      'letter_grade': 'A+',
-      'is_submitted': false,
-    },
-    {
-      'student_id': '2023-1-60-022',
-      'student_name': 'Naimur Rahman',
-      'course_code': 'CSE-3101',
-      'course_title': 'Distributed Systems',
-      'semester_name': 'Semester 6',
-      'grading_scale': 'cgpa_4',
-      'attendance': 8.5,
-      'quiz': 8.0,
-      'midterm': 20.5,
-      'lab': 13.0,
-      'final_exam': 34.0,
-      'total': 84.0,
-      'gpa': 4.00,
-      'letter_grade': 'A+',
-      'is_submitted': false,
-    },
-    {
-      'student_id': '2023-1-60-038',
-      'student_name': 'Anika Tabassum',
-      'course_code': 'CSE-3101',
-      'course_title': 'Distributed Systems',
-      'semester_name': 'Semester 6',
-      'grading_scale': 'cgpa_4',
-      'attendance': 8.0,
-      'quiz': 7.5,
-      'midterm': 19.0,
-      'lab': 12.0,
-      'final_exam': 31.5,
-      'total': 78.0,
-      'gpa': 3.75,
-      'letter_grade': 'A',
-      'is_submitted': false,
-    },
-  ];
+  List<Map<String, dynamic>> _rows = [];
 
   @override
   void initState() {
     super.initState();
     _gradingScale = widget.initialScale;
+    _selectedExamTermId = widget.initialExamTermId;
     if (SupabaseService.instance.isLiveMode) {
-      _rows = [];
-      _courseCodes = const [];
-      _selectedCourse = '';
-      _courseTitle = '';
       _loadLiveGradebook();
     }
   }
 
-  Future<void> _loadLiveGradebook({String? overrideCourse}) async {
+  Future<void> _loadLiveGradebook({
+    String? overrideCourse,
+    String? overrideExamTermId,
+  }) async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
     final user = AuthController.instance.user;
@@ -215,27 +226,66 @@ class _GradebookScreenState extends State<GradebookScreen> {
     setState(() => _isLoading = true);
 
     try {
-      final routines = await supabase.fetchClassRoutines(
-        teacherId: SupabaseService.isValidUuid(uid) ? uid : null,
+      final metaResults = await Future.wait([
+        supabase.fetchClassRoutines(
+          teacherId: SupabaseService.isValidUuid(uid) ? uid : null,
+        ),
+        supabase.fetchSubjects(departmentId: user.departmentId),
+        supabase.fetchDepartments(),
+        supabase.fetchAcademicPrograms(activeOnly: false),
+        supabase.fetchExamTerms(),
+      ]);
+
+      final routines = metaResults[0];
+      final subjects = metaResults[1];
+      final departments = metaResults[2];
+      final programs = metaResults[3];
+      final allExamTerms = metaResults[4];
+
+      final dept = departments.cast<Map<String, dynamic>?>().firstWhere(
+            (d) =>
+                d?['id']?.toString() == user.departmentId ||
+                d?['code']?.toString() == user.departmentCode,
+            orElse: () => null,
+          );
+      final program = AdvisingEngine.resolveStudentProgram(
+        programs,
+        userProgramId: user.programId,
+        department: dept,
       );
-      final subjects = await supabase.fetchSubjects(
-        departmentId: user.departmentId,
-      );
+      final programSlug = (program?['slug'] ?? '').toString().trim();
+      final tierCategory = (program?['tier_category'] ?? '').toString().trim();
+
+      final filteredTerms = programSlug.isEmpty
+          ? allExamTerms
+          : allExamTerms.where((t) {
+              final tSlug = (t['program_slug'] ?? '').toString().trim();
+              return tSlug.isEmpty || tSlug == programSlug;
+            }).toList();
+      final usableTerms =
+          filteredTerms.isNotEmpty ? filteredTerms : allExamTerms;
 
       final courseMap = <String, String>{};
+      final subjectByNorm = <String, Map<String, dynamic>>{};
+      for (final s in subjects) {
+        final code = SchemaNormalizer.subjectCode(s, normalize: false);
+        final norm = AdvisingEngine.normalizeCourseCode(code);
+        if (norm.isNotEmpty) subjectByNorm[norm] = s;
+      }
       for (final r in routines) {
-        final code =
-            (r['subject_code'] ?? r['course_code'] ?? '').toString().trim();
+        final code = SchemaNormalizer.subjectCode(r, normalize: false);
         if (code.isNotEmpty) {
-          courseMap[code] =
-              (r['subject_title'] ?? r['course_title'] ?? code).toString();
+          courseMap[code] = SchemaNormalizer.subjectTitle(
+            r,
+            fallback: code,
+          );
         }
       }
       if (courseMap.isEmpty) {
         for (final s in subjects) {
-          final code = (s['code'] ?? '').toString().trim();
+          final code = SchemaNormalizer.subjectCode(s, normalize: false);
           if (code.isNotEmpty) {
-            courseMap[code] = (s['name'] ?? s['title'] ?? code).toString();
+            courseMap[code] = SchemaNormalizer.subjectTitle(s, fallback: code);
           }
         }
       }
@@ -248,6 +298,7 @@ class _GradebookScreenState extends State<GradebookScreen> {
         if (!mounted) return;
         setState(() {
           _courseCodes = const [];
+          _examTerms = usableTerms;
           _selectedCourse = '';
           _courseTitle = '';
           _rows = [];
@@ -255,8 +306,22 @@ class _GradebookScreenState extends State<GradebookScreen> {
         return;
       }
 
+      final activeTermId = overrideExamTermId ??
+          _selectedExamTermId ??
+          (usableTerms.isNotEmpty
+              ? usableTerms.first['id']?.toString()
+              : null);
+      final activeTerm = usableTerms.cast<Map<String, dynamic>?>().firstWhere(
+            (t) => t?['id']?.toString() == activeTermId,
+            orElse: () => null,
+          );
+      final activeTermName = (activeTerm?['name'] ?? '').toString().trim();
+
       final results = await Future.wait([
-        supabase.fetchStudentGrades(courseCode: activeCode),
+        supabase.fetchStudentGrades(
+          courseCode: activeCode,
+          examTermId: activeTermId,
+        ),
         supabase.fetchGradebookPolicies(courseCode: activeCode),
         supabase.getCampusDirectory(),
       ]);
@@ -264,6 +329,23 @@ class _GradebookScreenState extends State<GradebookScreen> {
       final existingGrades = results[0] as List<Map<String, dynamic>>;
       final policies = results[1] as List<Map<String, dynamic>>;
       final directory = results[2] as List<UserProfile>;
+
+      final activeSubject =
+          subjectByNorm[AdvisingEngine.normalizeCourseCode(activeCode)];
+      final detectedScale = resolveEffectiveGradingScaleFromMap(
+        program: program,
+        department: dept,
+        gradeRows: existingGrades,
+      );
+      final subjectCredit = SchemaNormalizer.credit(
+        activeSubject ?? const <String, dynamic>{},
+        fallback: detectedScale == 'gpa_5' ? 0.0 : 3.0,
+      );
+      final subjectType = (activeSubject?['type'] ?? 'Theory').toString();
+      final subjectOptional = activeSubject?['is_optional_subject'] == true;
+      final defaultTermLabel = detectedScale == 'gpa_5'
+          ? (activeTermName.isNotEmpty ? activeTermName : 'Current Term')
+          : 'Semester 1';
 
       final merged = <Map<String, dynamic>>[];
       final seenStudentIds = <String>{};
@@ -284,13 +366,19 @@ class _GradebookScreenState extends State<GradebookScreen> {
           'student_profile_id': p.id,
           'student_name': p.name,
           'department_id': user.departmentId ?? p.departmentId,
-          'semester_name': p.semesterName ?? 'Semester 1',
+          'semester_name':
+              (p.semesterName != null && p.semesterName!.trim().isNotEmpty)
+                  ? p.semesterName!.trim()
+                  : defaultTermLabel,
+          'exam_term_id': ?activeTermId,
+          if (activeTermName.isNotEmpty) 'exam_term_name': activeTermName,
           'course_code': activeCode,
           'course_title': activeTitle,
-          'credits': 3.0,
+          'credits': subjectCredit,
+          'is_optional_subject': subjectOptional,
           'section': p.sectionName ?? 'Section A',
           'instructor_name': user.name,
-          'grading_scale': _gradingScale,
+          'grading_scale': detectedScale,
           'attendance': 0.0,
           'quiz': 0.0,
           'midterm': 0.0,
@@ -300,6 +388,10 @@ class _GradebookScreenState extends State<GradebookScreen> {
           'mcq_marks': 0.0,
           'practical_marks': 0.0,
           'class_test_marks': 0.0,
+          'cq_passed': true,
+          'mcq_passed': true,
+          'practical_passed': true,
+          'passed_components': true,
           'total': 0.0,
           'gpa': 0.0,
           'letter_grade': 'F',
@@ -308,21 +400,32 @@ class _GradebookScreenState extends State<GradebookScreen> {
       }
 
       final isLocked =
-          policies.isNotEmpty && policies.first['is_locked'] == true;
-      final detectedScale = merged.isNotEmpty
-          ? (merged.first['grading_scale'] ?? 'cgpa_4').toString()
-          : 'cgpa_4';
+          (policies.isNotEmpty && policies.first['is_locked'] == true) ||
+              (activeTerm?['is_locked'] == true);
 
       if (!mounted) return;
       setState(() {
         _courseCodes = courseMap.keys.toList();
+        _examTerms = usableTerms;
+        _selectedExamTermId = activeTermId;
+        _selectedExamTermName = activeTermName;
         _selectedCourse = activeCode;
         _courseTitle = activeTitle;
+        _selectedSubjectCredit = subjectCredit;
+        _selectedSubjectType = subjectType;
+        _selectedSubjectOptional = subjectOptional;
+        _activeProgramSlug = programSlug;
+        _activeTierCategory = tierCategory;
         _gradingScale = detectedScale;
         _isLocked = isLocked;
         _rows = merged;
       });
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load gradebook: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -409,6 +512,13 @@ class _GradebookScreenState extends State<GradebookScreen> {
       return;
     }
 
+    final limits = GradebookScreen.resolveBdComponentLimits(
+      subjectType: _selectedSubjectType,
+      subjectTitle: _courseTitle,
+      programSlug: _activeProgramSlug,
+      tierCategory: _activeTierCategory,
+    );
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -422,6 +532,11 @@ class _GradebookScreenState extends State<GradebookScreen> {
           colors: colors,
           row: _rows[index],
           scale: _gradingScale,
+          ctMax: limits.ctMax,
+          mcqMax: limits.mcqMax,
+          cqMax: limits.cqMax,
+          practicalMax: limits.practicalMax,
+          enforceSeparatePass: limits.enforceSeparatePass,
           onSaved: (updated) {
             setState(() {
               _rows[index] = updated;
@@ -477,6 +592,17 @@ class _GradebookScreenState extends State<GradebookScreen> {
                 ...r,
                 'course_code': _selectedCourse,
                 'course_title': _courseTitle,
+                if (_selectedExamTermId != null)
+                  'exam_term_id': _selectedExamTermId,
+                if (_selectedExamTermName.isNotEmpty)
+                  'exam_term_name': _selectedExamTermName,
+                'grading_scale': _gradingScale,
+                'credits': SchemaNormalizer.credit(
+                  r,
+                  fallback: _selectedSubjectCredit,
+                ),
+                'is_optional_subject':
+                    r['is_optional_subject'] ?? _selectedSubjectOptional,
                 'instructor_name': user.name,
                 'is_submitted': true,
                 'updated_at': DateTime.now().toIso8601String(),
@@ -621,6 +747,37 @@ class _GradebookScreenState extends State<GradebookScreen> {
               ),
               const SizedBox(height: AppSpacing.md),
             ],
+            if (_examTerms.isNotEmpty) ...[
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _selectedExamTermId,
+                items: _examTerms
+                    .map(
+                      (t) => DropdownMenuItem<String>(
+                        value: t['id']?.toString(),
+                        child: Text((t['name'] ?? 'Exam Term').toString()),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (termId) {
+                  if (termId != null) {
+                    _loadLiveGradebook(
+                      overrideCourse: _selectedCourse,
+                      overrideExamTermId: termId,
+                    );
+                  }
+                },
+                decoration: InputDecoration(
+                  labelText: 'Exam Term',
+                  filled: true,
+                  fillColor: colors.surface,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+            ],
             // Distribution Summary
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.lg),
@@ -633,7 +790,7 @@ class _GradebookScreenState extends State<GradebookScreen> {
                         child: Text(
                           _selectedCourse.isEmpty
                               ? 'No Courses Configured'
-                              : '$_selectedCourse: Midterm & Lab Evaluation',
+                              : '$_selectedCourse: ${_selectedExamTermName.isNotEmpty ? _selectedExamTermName : (_gradingScale == 'gpa_5' ? 'Board / Term Evaluation' : 'Course Evaluation')}',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -652,9 +809,7 @@ class _GradebookScreenState extends State<GradebookScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    SupabaseService.instance.isLiveMode
-                        ? 'Class Average: ${avg.toStringAsFixed(1)}% • Median: ${median.toStringAsFixed(0)}% • Highest: ${highest.toStringAsFixed(0)}%'
-                        : 'Class Average: 82.4% • Median: 85% • Highest: 98%',
+                    'Class Average: ${avg.toStringAsFixed(1)}% • Median: ${median.toStringAsFixed(0)}% • Highest: ${highest.toStringAsFixed(0)}%',
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   const SizedBox(height: AppSpacing.lg),
@@ -681,7 +836,7 @@ class _GradebookScreenState extends State<GradebookScreen> {
             ),
             const SizedBox(height: AppSpacing.md),
             if (_isLoading)
-              const Center(child: CircularProgressIndicator())
+              const UcLoadingIndicator(minHeight: 220)
             else
               UcCard(
                 padding: EdgeInsets.zero,
@@ -787,12 +942,22 @@ class _GradeEditorSheet extends StatefulWidget {
   final AppColors colors;
   final Map<String, dynamic> row;
   final String scale;
+  final double ctMax;
+  final double mcqMax;
+  final double cqMax;
+  final double practicalMax;
+  final bool enforceSeparatePass;
   final ValueChanged<Map<String, dynamic>> onSaved;
 
   const _GradeEditorSheet({
     required this.colors,
     required this.row,
     required this.scale,
+    this.ctMax = 10,
+    this.mcqMax = 30,
+    this.cqMax = 50,
+    this.practicalMax = 10,
+    this.enforceSeparatePass = false,
     required this.onSaved,
   });
 
@@ -869,6 +1034,11 @@ class _GradeEditorSheetState extends State<_GradeEditorSheet> {
         mcqMarks: _safeFinite(_f2.text),
         cqMarks: _safeFinite(_f3.text),
         practicalMarks: _safeFinite(_f4.text),
+        ctMax: widget.ctMax,
+        mcqMax: widget.mcqMax,
+        cqMax: widget.cqMax,
+        practicalMax: widget.practicalMax,
+        enforceSeparatePass: widget.enforceSeparatePass,
       );
     }
     return GradebookScreen.calculateGradeSummary(
@@ -918,10 +1088,17 @@ class _GradeEditorSheetState extends State<_GradeEditorSheet> {
               ),
               const SizedBox(height: AppSpacing.md),
               if (widget.scale == 'gpa_5') ...[
-                _field('Class Test (Max 10)', _f1, colors),
-                _field('MCQ (Max 30)', _f2, colors),
-                _field('CQ (Max 50)', _f3, colors),
-                _field('Practical (Max 10)', _f4, colors),
+                if (widget.ctMax > 0)
+                  _field('Class Test (Max ${widget.ctMax.toInt()})', _f1, colors),
+                if (widget.mcqMax > 0)
+                  _field('MCQ (Max ${widget.mcqMax.toInt()})', _f2, colors),
+                _field('CQ (Max ${widget.cqMax.toInt()})', _f3, colors),
+                if (widget.practicalMax > 0)
+                  _field(
+                    'Practical (Max ${widget.practicalMax.toInt()})',
+                    _f4,
+                    colors,
+                  ),
               ] else ...[
                 _field('Attendance (Max 10)', _f1, colors),
                 _field('Quiz (Max 10)', _f2, colors),
@@ -945,10 +1122,17 @@ class _GradeEditorSheetState extends State<_GradeEditorSheet> {
                 label: 'Apply Score',
                 width: double.infinity,
                 onPressed: () {
-                  final v1 = _parseValidMark(_f1.text);
-                  final v2 = _parseValidMark(_f2.text);
+                  final v1 = (widget.scale == 'gpa_5' && widget.ctMax <= 0)
+                      ? 0.0
+                      : _parseValidMark(_f1.text);
+                  final v2 = (widget.scale == 'gpa_5' && widget.mcqMax <= 0)
+                      ? 0.0
+                      : _parseValidMark(_f2.text);
                   final v3 = _parseValidMark(_f3.text);
-                  final v4 = _parseValidMark(_f4.text);
+                  final v4 =
+                      (widget.scale == 'gpa_5' && widget.practicalMax <= 0)
+                          ? 0.0
+                          : _parseValidMark(_f4.text);
                   final v5 =
                       widget.scale == 'gpa_5' ? 0.0 : _parseValidMark(_f5.text);
                   if (v1 == null ||
@@ -962,12 +1146,38 @@ class _GradeEditorSheetState extends State<_GradeEditorSheet> {
                     });
                     return;
                   }
+                  if (widget.scale == 'gpa_5' &&
+                      ((widget.ctMax > 0 && v1 > widget.ctMax) ||
+                          (widget.mcqMax > 0 && v2 > widget.mcqMax) ||
+                          v3 > widget.cqMax ||
+                          (widget.practicalMax > 0 &&
+                              v4 > widget.practicalMax))) {
+                    setState(() {
+                      _validationError =
+                          'One or more marks exceed the component maximum.';
+                    });
+                    return;
+                  }
                   final next = Map<String, dynamic>.from(widget.row);
                   if (widget.scale == 'gpa_5') {
                     next['class_test_marks'] = v1;
                     next['mcq_marks'] = v2;
                     next['cq_marks'] = v3;
                     next['practical_marks'] = v4;
+                    final passEval = GradingEngine.evaluateBdSubjectPass(
+                      cq: v3,
+                      mcq: v2,
+                      practical: v4,
+                      classTest: v1,
+                      cqMax: widget.cqMax,
+                      mcqMax: widget.mcqMax,
+                      practicalMax: widget.practicalMax,
+                      enforceSeparatePass: widget.enforceSeparatePass,
+                    );
+                    next['cq_passed'] = passEval.cqPassed;
+                    next['mcq_passed'] = passEval.mcqPassed;
+                    next['practical_passed'] = passEval.practicalPassed;
+                    next['passed_components'] = passEval.passedAllComponents;
                   } else {
                     next['attendance'] = v1;
                     next['quiz'] = v2;

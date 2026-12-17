@@ -4,13 +4,19 @@ import {
   type SelectedRegistrationItem,
 } from "@/components/advising/advisingData";
 import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
+import {
+  BUILT_IN_ACADEMIC_PROGRAMS,
+  resolveEffectiveAdvisingState,
+} from "@/lib/academicPrograms";
 import { adminService } from "@/lib/services/adminService";
 import { generateClientUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import type { GradingScale, Subject } from "@/types/admin";
 
 export type AdvisingStatus = "draft" | "submitted" | "approved" | "revision_requested";
 
 export interface AdvisingSubmissionRecord {
   id: string;
+  studentProfileId?: string | null;
   studentId: string;
   studentName: string;
   departmentCode: string;
@@ -28,65 +34,7 @@ export interface AdvisingSubmissionRecord {
 const STORAGE_KEY = "unicampus:advising-submissions-v1";
 const LEGACY_STUDENT_KEY = "unicampus:course-advising";
 
-const INITIAL_SUBMISSIONS: AdvisingSubmissionRecord[] = [
-  {
-    id: "adv-211-15-4425",
-    studentId: "211-15-4425",
-    studentName: "Anika Tabassum",
-    departmentCode: "CSE",
-    semesterName: "7th Semester",
-    cgpa: 3.86,
-    maxCredits: 24.0,
-    items: [
-      { courseCode: "CSE-4101", sectionId: "cse-4101-sec-a", addedAt: "2026-11-20T09:15:00Z" },
-      { courseCode: "CSE-4102", sectionId: "cse-4102-sec-a", addedAt: "2026-11-20T09:16:00Z" },
-      { courseCode: "CSE-4109", sectionId: "cse-4109-sec-a", addedAt: "2026-11-20T09:17:00Z" },
-      { courseCode: "CSE-4111", sectionId: "cse-4111-sec-a", addedAt: "2026-11-20T09:18:00Z" },
-      { courseCode: "CSE-4215", sectionId: "cse-4215-sec-a", addedAt: "2026-11-20T09:20:00Z" },
-    ],
-    status: "submitted",
-    submittedAt: "2026-11-20T09:25:00Z",
-    advisorNote: null,
-  },
-  {
-    id: "adv-211-15-4426",
-    studentId: "211-15-4426",
-    studentName: "Tanvir Mahmud",
-    departmentCode: "CSE",
-    semesterName: "7th Semester",
-    cgpa: 3.52,
-    maxCredits: 21.0,
-    items: [
-      { courseCode: "CSE-4101", sectionId: "cse-4101-sec-b", addedAt: "2026-11-21T11:00:00Z" },
-      { courseCode: "CSE-4102", sectionId: "cse-4102-sec-a", addedAt: "2026-11-21T11:02:00Z" },
-      { courseCode: "CSE-4109", sectionId: "cse-4109-sec-a", addedAt: "2026-11-21T11:05:00Z" },
-      { courseCode: "ACT-2101", sectionId: "act-2101-sec-a", addedAt: "2026-11-21T11:10:00Z" },
-    ],
-    status: "submitted",
-    submittedAt: "2026-11-21T11:12:00Z",
-    advisorNote: null,
-  },
-  {
-    id: "adv-211-15-4427",
-    studentId: "211-15-4427",
-    studentName: "Zara Rahman",
-    departmentCode: "CSE",
-    semesterName: "7th Semester",
-    cgpa: 3.91,
-    maxCredits: 24.0,
-    items: [
-      { courseCode: "CSE-4101", sectionId: "cse-4101-sec-a", addedAt: "2026-11-19T14:00:00Z" },
-      { courseCode: "CSE-4102", sectionId: "cse-4102-sec-a", addedAt: "2026-11-19T14:01:00Z" },
-      { courseCode: "CSE-4109", sectionId: "cse-4109-sec-a", addedAt: "2026-11-19T14:02:00Z" },
-      { courseCode: "CSE-4111", sectionId: "cse-4111-sec-a", addedAt: "2026-11-19T14:03:00Z" },
-    ],
-    status: "approved",
-    submittedAt: "2026-11-19T14:10:00Z",
-    reviewedAt: "2026-11-19T16:30:00Z",
-    reviewedBy: CANONICAL_FACULTY.name,
-    advisorNote: "Balanced credit load and all prerequisites verified.",
-  },
-];
+const INITIAL_SUBMISSIONS: AdvisingSubmissionRecord[] = [];
 
 function getDefaultSubmissions(): AdvisingSubmissionRecord[] {
   return supabaseSyncBridge.isLive() ? [] : INITIAL_SUBMISSIONS;
@@ -117,9 +65,10 @@ function writeSubmissions(records: AdvisingSubmissionRecord[]): void {
 
 export function calculateSubmissionCredits(
   items: SelectedRegistrationItem[],
-  offerings: AdvisingCourse[] = ADVISING_OFFERINGS
+  offerings: AdvisingCourse[] = ADVISING_OFFERINGS,
+  subjectsOverride?: Subject[]
 ): number {
-  const subjects = adminService.getSubjects();
+  const subjects = subjectsOverride ?? adminService.getSubjects();
   return items.reduce((sum, item) => {
     const course =
       offerings.find((c) => c.code === item.courseCode) ||
@@ -128,7 +77,13 @@ export function calculateSubmissionCredits(
     const liveSub = subjects.find(
       (s) => s.code.toUpperCase() === item.courseCode.toUpperCase()
     );
-    return sum + (liveSub?.credit || 3);
+    const credit =
+      typeof liveSub?.credit === "number" &&
+      Number.isFinite(liveSub.credit) &&
+      liveSub.credit >= 0
+        ? liveSub.credit
+        : 3;
+    return sum + credit;
   }, 0);
 }
 
@@ -179,6 +134,10 @@ class AdvisingService {
       departmentCode?: string;
       semesterName?: string;
       cgpa?: number;
+      programId?: string | null;
+      gradingScale?: GradingScale;
+      maxCredits?: number;
+      honorMaxCredits?: number;
     }
   ): AdvisingSubmissionRecord {
     const isLive = supabaseSyncBridge.isLive();
@@ -189,9 +148,56 @@ class AdvisingService {
     const departmentCode =
       studentMeta?.departmentCode || (isLive ? "GEN" : CANONICAL_STUDENT.departmentCode);
     const semesterName = studentMeta?.semesterName || "1st Semester";
-    const cgpa = studentMeta?.cgpa ?? (isLive ? 0 : CANONICAL_STUDENT.cgpa);
+    const cgpa =
+      typeof studentMeta?.cgpa === "number" && Number.isFinite(studentMeta.cgpa)
+        ? studentMeta.cgpa
+        : 0;
     const all = readSubmissions();
     const existing = all.find((r) => r.studentId === studentId);
+
+    const departments = adminService.getDepartments();
+    const programs = adminService.getPrograms();
+    const subjects = adminService.getSubjects();
+    const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+    const dept =
+      departments.find(
+        (d) =>
+          (studentMeta?.departmentId && d.id === studentMeta.departmentId) ||
+          d.code.toLowerCase() === departmentCode.toLowerCase()
+      ) ?? null;
+    const program =
+      programPool.find(
+        (p) =>
+          (studentMeta?.programId && p.id === studentMeta.programId) ||
+          (dept?.program_id && p.id === dept.program_id)
+      ) ??
+      programPool.find((p) => p.slug === "undergraduate") ??
+      programPool[0] ??
+      null;
+    const deptSubjects = dept
+      ? subjects.filter((s) => s.department_id === dept.id)
+      : [];
+    const effectiveState = resolveEffectiveAdvisingState(program, dept, deptSubjects);
+    const resolvedScale: GradingScale =
+      studentMeta?.gradingScale ?? program?.grading_scale ?? "cgpa_4";
+    const honorThreshold = resolvedScale === "gpa_5" ? 4.5 : 3.75;
+    const baseMaxCredits =
+      typeof studentMeta?.maxCredits === "number" &&
+      Number.isFinite(studentMeta.maxCredits) &&
+      studentMeta.maxCredits >= 0
+        ? studentMeta.maxCredits
+        : effectiveState.maxCredits;
+    const honorMaxCredits =
+      typeof studentMeta?.honorMaxCredits === "number" &&
+      Number.isFinite(studentMeta.honorMaxCredits) &&
+      studentMeta.honorMaxCredits >= 0
+        ? studentMeta.honorMaxCredits
+        : effectiveState.honorMaxCredits;
+    const hasHonorExemption =
+      cgpa >= honorThreshold && honorMaxCredits > baseMaxCredits;
+    const resolvedMaxCredits = hasHonorExemption
+      ? honorMaxCredits
+      : baseMaxCredits;
 
     const record: AdvisingSubmissionRecord = {
       id: existing?.id || (isLive ? generateClientUuid() : `adv-${studentId}`),
@@ -200,7 +206,7 @@ class AdvisingService {
       departmentCode,
       semesterName,
       cgpa,
-      maxCredits: cgpa >= 3.75 ? 24.0 : 21.0,
+      maxCredits: resolvedMaxCredits,
       items,
       status,
       submittedAt:

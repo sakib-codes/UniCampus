@@ -1,6 +1,7 @@
 import { adminService } from "@/lib/services/adminService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { generateClientUuid, isUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { notifySystem } from "@/lib/systemNotifications";
 import type {
   AbsentAlertRecord,
   AcademicSection,
@@ -24,74 +25,7 @@ const KEYS = {
   ABSENT_ALERTS: "unicampus_bd_absent_alerts_v1",
 };
 
-const DEFAULT_EXAM_TERMS: ExamTerm[] = [
-  {
-    id: "term-half-yearly-2026",
-    program_id: null,
-    program_slug: "primary",
-    academic_year: "2026",
-    name: "Half-Yearly Exam 2026",
-    exam_type: "half_yearly",
-    weight_percent: 40,
-    is_published: true,
-    is_locked: false,
-  },
-  {
-    id: "term-annual-2026",
-    program_id: null,
-    program_slug: "primary",
-    academic_year: "2026",
-    name: "Annual Exam 2026",
-    exam_type: "annual",
-    weight_percent: 60,
-    is_published: false,
-    is_locked: false,
-  },
-  {
-    id: "term-ssc-pretest-2026",
-    program_id: null,
-    program_slug: "secondary_ssc",
-    academic_year: "2026",
-    name: "Pre-Test Exam 2026",
-    exam_type: "pre_test",
-    weight_percent: 40,
-    is_published: true,
-    is_locked: false,
-  },
-  {
-    id: "term-ssc-test-2026",
-    program_id: null,
-    program_slug: "secondary_ssc",
-    academic_year: "2026",
-    name: "SSC Test Exam 2026",
-    exam_type: "test",
-    weight_percent: 60,
-    is_published: false,
-    is_locked: false,
-  },
-  {
-    id: "term-hsc-test-2026",
-    program_id: null,
-    program_slug: "hsc",
-    academic_year: "2026",
-    name: "HSC Test Exam 2026",
-    exam_type: "test",
-    weight_percent: 100,
-    is_published: false,
-    is_locked: false,
-  },
-  {
-    id: "term-univ-final-2026",
-    program_id: null,
-    program_slug: "undergraduate",
-    academic_year: "2026",
-    name: "Semester Final 2026",
-    exam_type: "semester_final",
-    weight_percent: 100,
-    is_published: false,
-    is_locked: false,
-  },
-];
+const DEFAULT_EXAM_TERMS: ExamTerm[] = [];
 
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
@@ -147,7 +81,7 @@ class BdEducationService {
       if (!secRes.error && Array.isArray(secRes.data)) {
         writeJson(KEYS.SECTIONS, secRes.data as AcademicSection[]);
       }
-      if (!termRes.error && Array.isArray(termRes.data) && termRes.data.length > 0) {
+      if (!termRes.error && Array.isArray(termRes.data)) {
         writeJson(KEYS.EXAM_TERMS, termRes.data as ExamTerm[]);
       }
       if (!promRes.error && Array.isArray(promRes.data)) {
@@ -163,6 +97,50 @@ class BdEducationService {
     } catch {
       // keep local cache if tables not migrated yet
     }
+  }
+
+  private resolveDepartmentUuidSync(deptIdOrCode: string): string | null {
+    const clean = deptIdOrCode.trim();
+    if (!clean) return null;
+    if (isUuid(clean)) return clean;
+
+    const depts = adminService.getDepartments();
+    const targetLower = clean.toLowerCase();
+    const strippedLower = clean.replace(/^dept-/i, "").toLowerCase();
+    const match = depts.find(
+      (d) =>
+        d.id.toLowerCase() === targetLower ||
+        d.code.toLowerCase() === targetLower ||
+        d.code.toLowerCase() === strippedLower ||
+        d.name.toLowerCase() === targetLower
+    );
+    return match && isUuid(match.id) ? match.id : null;
+  }
+
+  private async resolveDepartmentUuidLive(
+    client: NonNullable<ReturnType<typeof getSupabaseClient>>,
+    deptIdOrCode: string
+  ): Promise<string | null> {
+    const syncMatch = this.resolveDepartmentUuidSync(deptIdOrCode);
+    if (syncMatch) return syncMatch;
+
+    const clean = deptIdOrCode.trim();
+    if (!clean) return null;
+    const strippedCode = clean.replace(/^dept-/i, "");
+
+    const { data: byCode } = await client
+      .from("departments")
+      .select("id")
+      .ilike("code", strippedCode)
+      .maybeSingle();
+    if (byCode?.id && isUuid(byCode.id)) return byCode.id;
+
+    const { data: byName } = await client
+      .from("departments")
+      .select("id")
+      .ilike("name", clean)
+      .maybeSingle();
+    return byName?.id && isUuid(byName.id) ? byName.id : null;
   }
 
   // --------------------------------------------------------------------------
@@ -186,16 +164,19 @@ class BdEducationService {
     capacity: number;
   }): AcademicSection {
     const all = this.getSections();
+    const syncDeptId = this.resolveDepartmentUuidSync(input.department_id);
+    const effectiveDeptId = syncDeptId || input.department_id;
+    const requestedId = input.id && isUuid(input.id) ? input.id : generateClientUuid();
     const record: AcademicSection = {
-      id: input.id || generateClientUuid(),
-      department_id: input.department_id,
+      id: requestedId,
+      department_id: effectiveDeptId,
       term_name: input.term_name.trim(),
       shift_name: input.shift_name,
       section_name: input.section_name.trim() || "Section A",
       version_medium: input.version_medium,
       class_teacher_id: input.class_teacher_id,
       class_teacher_name: input.class_teacher_name || null,
-      room_number: input.room_number.trim() || "Room 101",
+      room_number: input.room_number.trim() || "TBA",
       capacity: Math.max(5, Math.min(300, Math.round(input.capacity || 45))),
     };
 
@@ -207,34 +188,68 @@ class BdEducationService {
           s.shift_name === record.shift_name &&
           s.section_name.toLowerCase() === record.section_name.toLowerCase())
     );
+    const persistedId =
+      existingIdx >= 0 && isUuid(all[existingIdx].id)
+        ? all[existingIdx].id
+        : record.id;
+    const finalRecord: AcademicSection = { ...record, id: persistedId };
+
     const updated =
       existingIdx >= 0
-        ? all.map((s, idx) => (idx === existingIdx ? { ...record, id: s.id } : s))
-        : [...all, record];
+        ? all.map((s, idx) => (idx === existingIdx ? finalRecord : s))
+        : [...all, finalRecord];
 
     writeJson(KEYS.SECTIONS, updated);
 
     const client = getSupabaseClient();
-    if (client && supabaseSyncBridge.isLive() && isUuid(record.department_id)) {
-      void client.from("academic_sections").upsert(
-        {
-          id: existingIdx >= 0 ? all[existingIdx].id : record.id,
-          department_id: record.department_id,
-          term_name: record.term_name,
-          shift_name: record.shift_name,
-          section_name: record.section_name,
-          version_medium: record.version_medium,
-          class_teacher_id: isUuid(record.class_teacher_id) ? record.class_teacher_id : null,
-          class_teacher_name: record.class_teacher_name,
-          room_number: record.room_number,
-          capacity: record.capacity,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "department_id,term_name,shift_name,section_name" }
-      );
+    if (client && supabaseSyncBridge.isLive()) {
+      void (async () => {
+        const resolvedDeptUuid =
+          syncDeptId || (await this.resolveDepartmentUuidLive(client, input.department_id));
+        if (!resolvedDeptUuid || !isUuid(resolvedDeptUuid)) {
+          const msg = `Could not resolve department UUID for "${input.department_id}". Section was not synced to Supabase.`;
+          console.error("[bdEducationService] academic_sections upsert aborted:", msg);
+          notifySystem({
+            title: "Section Sync Failed",
+            message: msg,
+            tone: "danger",
+          });
+          return;
+        }
+
+        const { error } = await client
+          .from("academic_sections")
+          .upsert(
+            {
+              ...(isUuid(persistedId) ? { id: persistedId } : {}),
+              department_id: resolvedDeptUuid,
+              term_name: finalRecord.term_name,
+              shift_name: finalRecord.shift_name,
+              section_name: finalRecord.section_name,
+              version_medium: finalRecord.version_medium,
+              class_teacher_id: isUuid(finalRecord.class_teacher_id)
+                ? finalRecord.class_teacher_id
+                : null,
+              class_teacher_name: finalRecord.class_teacher_name,
+              room_number: finalRecord.room_number,
+              capacity: finalRecord.capacity,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "department_id,term_name,shift_name,section_name" }
+          );
+
+        if (error) {
+          console.warn("[bdEducationService] academic_sections upsert failed:", error.message);
+          notifySystem({
+            title: "Section Sync Failed",
+            message: error.message,
+            tone: "danger",
+          });
+        }
+      })();
     }
 
-    return existingIdx >= 0 ? { ...record, id: all[existingIdx].id } : record;
+    return finalRecord;
   }
 
   deleteSection(sectionId: string): void {
@@ -243,7 +258,13 @@ class BdEducationService {
 
     const client = getSupabaseClient();
     if (client && supabaseSyncBridge.isLive() && isUuid(sectionId)) {
-      void client.from("academic_sections").delete().eq("id", sectionId);
+      void client
+        .from("academic_sections")
+        .delete()
+        .eq("id", sectionId)
+        .then(({ error }) => {
+          if (error) console.warn("[bdEducationService] academic_sections delete failed:", error.message);
+        });
     }
   }
 
@@ -254,8 +275,7 @@ class BdEducationService {
     const all = readJson<ExamTerm[]>(KEYS.EXAM_TERMS, DEFAULT_EXAM_TERMS);
     const pool = all.length > 0 ? all : DEFAULT_EXAM_TERMS;
     if (!programSlug) return pool;
-    const matched = pool.filter((t) => t.program_slug === programSlug || !t.program_slug);
-    return matched.length > 0 ? matched : pool;
+    return pool.filter((t) => t.program_slug === programSlug || !t.program_slug);
   }
 
   createExamTerm(input: {
@@ -271,7 +291,7 @@ class BdEducationService {
       id: generateClientUuid(),
       program_id: input.program_id ?? null,
       program_slug: input.program_slug ?? null,
-      academic_year: input.academic_year || "2026",
+      academic_year: input.academic_year || String(new Date().getFullYear()),
       name: input.name.trim(),
       exam_type: input.exam_type,
       weight_percent: input.weight_percent ?? 100,
@@ -282,15 +302,20 @@ class BdEducationService {
 
     const client = getSupabaseClient();
     if (client && supabaseSyncBridge.isLive()) {
-      void client.from("exam_terms").insert({
-        id: created.id,
-        program_id: isUuid(created.program_id) ? created.program_id : null,
-        program_slug: created.program_slug,
-        academic_year: created.academic_year,
-        name: created.name,
-        exam_type: created.exam_type,
-        weight_percent: created.weight_percent,
-      });
+      void client
+        .from("exam_terms")
+        .insert({
+          id: created.id,
+          program_id: isUuid(created.program_id) ? created.program_id : null,
+          program_slug: created.program_slug,
+          academic_year: created.academic_year,
+          name: created.name,
+          exam_type: created.exam_type,
+          weight_percent: created.weight_percent,
+        })
+        .then(({ error }) => {
+          if (error) console.warn("[bdEducationService] exam_terms insert failed:", error.message);
+        });
     }
     return created;
   }
@@ -306,7 +331,10 @@ class BdEducationService {
       void client
         .from("exam_terms")
         .update({ is_published: isPublished, updated_at: new Date().toISOString() })
-        .eq("id", termId);
+        .eq("id", termId)
+        .then(({ error }) => {
+          if (error) console.warn("[bdEducationService] exam_terms publish update failed:", error.message);
+        });
     }
     return updated;
   }
@@ -337,18 +365,39 @@ class BdEducationService {
     actorName: string;
   }): Promise<PromotionRecord[]> {
     const now = new Date().toISOString();
-    const newRecords: PromotionRecord[] = [];
+    const succeededRecords: PromotionRecord[] = [];
     const client = getSupabaseClient();
     const isLive = Boolean(client && supabaseSyncBridge.isLive());
     const historyPayloads: Record<string, unknown>[] = [];
+    const deptUuidCache = new Map<string, string | null>();
+    const failedMessages: string[] = [];
+
+    const getResolvedDeptUuid = async (rawDeptId: string): Promise<string | null> => {
+      if (deptUuidCache.has(rawDeptId)) {
+        return deptUuidCache.get(rawDeptId) ?? null;
+      }
+      const syncUuid = this.resolveDepartmentUuidSync(rawDeptId);
+      if (syncUuid) {
+        deptUuidCache.set(rawDeptId, syncUuid);
+        return syncUuid;
+      }
+      if (isLive && client) {
+        const liveUuid = await this.resolveDepartmentUuidLive(client, rawDeptId);
+        deptUuidCache.set(rawDeptId, liveUuid);
+        return liveUuid;
+      }
+      deptUuidCache.set(rawDeptId, null);
+      return null;
+    };
 
     for (const entry of input.entries) {
+      const resolvedDeptUuid = await getResolvedDeptUuid(entry.departmentId);
       const record: PromotionRecord = {
         id: generateClientUuid(),
         student_profile_id: entry.studentProfileId,
         student_id: entry.studentId,
         student_name: entry.studentName,
-        department_id: entry.departmentId,
+        department_id: resolvedDeptUuid || entry.departmentId,
         academic_year: input.academicYear,
         from_term: entry.fromTerm,
         to_term: entry.toTerm,
@@ -361,7 +410,8 @@ class BdEducationService {
         promoted_by: input.actorName,
         created_at: now,
       };
-      newRecords.push(record);
+
+      let entrySucceeded = true;
 
       // Update student profile term & new merit roll if promoted
       if (entry.status === "promoted") {
@@ -370,26 +420,26 @@ class BdEducationService {
         let resolvedSemId: string | null =
           targetSem?.id && isUuid(targetSem.id) ? targetSem.id : null;
 
-        if (isLive && client && !resolvedSemId && isUuid(entry.departmentId)) {
+        if (isLive && client && !resolvedSemId && resolvedDeptUuid) {
           resolvedSemId = await supabaseSyncBridge.resolveOrEnsureSemesterUuid(
-            entry.departmentId,
+            resolvedDeptUuid,
             entry.toTerm,
             adminService.getDepartmentTermLabels(entry.departmentId)
           );
         }
 
-        adminService.updateProfile(
-          entry.studentProfileId,
-          {
-            semester_name: entry.toTerm,
-            semester_id: resolvedSemId ?? targetSem?.id ?? null,
-            class_roll: entry.toRoll,
-            academic_year: input.academicYear,
-          },
-          input.actorName
-        );
-
-        if (isLive && client && isUuid(entry.studentProfileId)) {
+        if (!isLive) {
+          adminService.updateProfile(
+            entry.studentProfileId,
+            {
+              semester_name: entry.toTerm,
+              semester_id: resolvedSemId ?? targetSem?.id ?? null,
+              class_roll: entry.toRoll,
+              academic_year: input.academicYear,
+            },
+            input.actorName
+          );
+        } else if (client && isUuid(entry.studentProfileId)) {
           const profileUpdates: Record<string, unknown> = {
             class_roll: entry.toRoll,
             academic_year: input.academicYear,
@@ -402,6 +452,8 @@ class BdEducationService {
             .update(profileUpdates)
             .eq("id", entry.studentProfileId);
           if (profErr) {
+            entrySucceeded = false;
+            failedMessages.push(`${entry.studentName}: ${profErr.message}`);
             console.warn(
               "[bdEducationService] profile promotion update failed:",
               profErr.message
@@ -431,6 +483,8 @@ class BdEducationService {
             })
             .eq("id", entry.studentProfileId);
           if (gradErr) {
+            entrySucceeded = false;
+            failedMessages.push(`${entry.studentName}: ${gradErr.message}`);
             console.warn(
               "[bdEducationService] profile graduation update failed:",
               gradErr.message
@@ -439,6 +493,11 @@ class BdEducationService {
         }
       }
 
+      if (!entrySucceeded) {
+        continue;
+      }
+
+      succeededRecords.push(record);
       if (isLive) {
         historyPayloads.push({
           id: record.id,
@@ -472,25 +531,34 @@ class BdEducationService {
             "[bdEducationService] promotion_history insert failed:",
             histErr.message
           );
+          throw new Error(`Promotion history sync failed: ${histErr.message}`);
         }
       }
       supabaseSyncBridge.invalidate("profiles:");
       await adminService.hydrateFromSupabase(true);
     }
 
-    const existing = this.getPromotionHistory();
-    writeJson(KEYS.PROMOTIONS, [...newRecords, ...existing].slice(0, 500));
+    if (succeededRecords.length > 0) {
+      const existing = this.getPromotionHistory();
+      writeJson(KEYS.PROMOTIONS, [...succeededRecords, ...existing].slice(0, 500));
 
-    const promotedCount = newRecords.filter((r) => r.status === "promoted").length;
-    const graduatedCount = newRecords.filter((r) => r.status === "graduated").length;
-    adminService.logAction({
-      category: "Snapshot",
-      title: "Batch Class Promotion Executed",
-      description: `Processed ${newRecords.length} students (${promotedCount} promoted, ${graduatedCount} graduated) for ${input.academicYear}.`,
-      actor_name: input.actorName,
-    });
+      const promotedCount = succeededRecords.filter((r) => r.status === "promoted").length;
+      const graduatedCount = succeededRecords.filter((r) => r.status === "graduated").length;
+      adminService.logAction({
+        category: "Snapshot",
+        title: "Batch Class Promotion Executed",
+        description: `Processed ${succeededRecords.length} students (${promotedCount} promoted, ${graduatedCount} graduated) for ${input.academicYear}.`,
+        actor_name: input.actorName,
+      });
+    }
 
-    return newRecords;
+    if (failedMessages.length > 0) {
+      throw new Error(
+        `Failed to update ${failedMessages.length} student profile(s): ${failedMessages[0]}`
+      );
+    }
+
+    return succeededRecords;
   }
 
   // --------------------------------------------------------------------------
@@ -517,11 +585,30 @@ class BdEducationService {
       bonafide: "BNF",
       character: "CHR",
     };
+    const prefix = prefixMap[input.type];
     const year = new Date().getFullYear();
-    const seq = String(existing.length + 1).padStart(4, "0");
+    const serialPattern = new RegExp(`^${prefix}-${year}-(\\d+)`);
+    const usedNumbers = new Set(existing.map((c) => c.certificate_no));
+    let maxSeq = 0;
+    for (const item of existing) {
+      const match = item.certificate_no.match(serialPattern);
+      if (match) {
+        const parsed = parseInt(match[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+    let nextSeq = maxSeq + 1;
+    let candidateNo = `${prefix}-${year}-${String(nextSeq).padStart(4, "0")}`;
+    while (usedNumbers.has(candidateNo)) {
+      nextSeq += 1;
+      candidateNo = `${prefix}-${year}-${String(nextSeq).padStart(4, "0")}`;
+    }
+
     const cert: IssuedCertificate = {
       id: generateClientUuid(),
-      certificate_no: `${prefixMap[input.type]}-${year}-${seq}`,
+      certificate_no: candidateNo,
       student_profile_id: input.studentProfileId,
       student_id: input.studentId,
       student_name: input.studentName,
@@ -543,7 +630,7 @@ class BdEducationService {
 
     const client = getSupabaseClient();
     if (client && supabaseSyncBridge.isLive()) {
-      void client.from("issued_certificates").insert({
+      const insertPayload = {
         id: cert.id,
         certificate_no: cert.certificate_no,
         student_profile_id: isUuid(cert.student_profile_id)
@@ -556,7 +643,36 @@ class BdEducationService {
         remarks: cert.remarks,
         issued_by: cert.issued_by,
         metadata: cert.metadata,
-      });
+      };
+      void client
+        .from("issued_certificates")
+        .insert(insertPayload)
+        .then(async ({ error }) => {
+          if (!error) return;
+          if (error.code === "23505") {
+            const retrySuffix = Math.random().toString(36).slice(2, 5).toUpperCase();
+            const retryNo = `${prefix}-${year}-${String(nextSeq).padStart(4, "0")}-${retrySuffix}`;
+            const updatedLocal = this.getCertificates().map((c) =>
+              c.id === cert.id ? { ...c, certificate_no: retryNo } : c
+            );
+            writeJson(KEYS.CERTIFICATES, updatedLocal);
+            const { error: retryError } = await client
+              .from("issued_certificates")
+              .insert({ ...insertPayload, certificate_no: retryNo });
+            if (!retryError) return;
+            notifySystem({
+              title: "Certificate Sync Failed",
+              message: retryError.message || "Could not persist certificate record.",
+              tone: "danger",
+            });
+            return;
+          }
+          notifySystem({
+            title: "Certificate Sync Failed",
+            message: error.message || "Could not persist certificate record.",
+            tone: "danger",
+          });
+        });
     }
 
     adminService.logAction({
@@ -617,22 +733,27 @@ class BdEducationService {
 
     const client = getSupabaseClient();
     if (client && supabaseSyncBridge.isLive()) {
-      void client.from("absent_alerts").insert(
-        created.map((c) => ({
-          id: c.id,
-          student_profile_id: isUuid(c.student_profile_id)
-            ? c.student_profile_id
-            : null,
-          student_id: c.student_id,
-          student_name: c.student_name,
-          guardian_phone: c.guardian_phone,
-          department_id: isUuid(c.department_id) ? c.department_id : null,
-          course_code: c.course_code,
-          course_title: c.course_title,
-          date_str: c.date_str,
-          teacher_name: c.teacher_name,
-        }))
-      );
+      void client
+        .from("absent_alerts")
+        .insert(
+          created.map((c) => ({
+            id: c.id,
+            student_profile_id: isUuid(c.student_profile_id)
+              ? c.student_profile_id
+              : null,
+            student_id: c.student_id,
+            student_name: c.student_name,
+            guardian_phone: c.guardian_phone,
+            department_id: isUuid(c.department_id) ? c.department_id : null,
+            course_code: c.course_code,
+            course_title: c.course_title,
+            date_str: c.date_str,
+            teacher_name: c.teacher_name,
+          }))
+        )
+        .then(({ error }) => {
+          if (error) console.warn("[bdEducationService] absent_alerts insert failed:", error.message);
+        });
     }
 
     return created;
@@ -649,7 +770,10 @@ class BdEducationService {
       void client
         .from("absent_alerts")
         .update({ is_acknowledged: true })
-        .eq("id", alertId);
+        .eq("id", alertId)
+        .then(({ error }) => {
+          if (error) console.warn("[bdEducationService] absent_alerts ack failed:", error.message);
+        });
     }
   }
 
@@ -672,7 +796,10 @@ class BdEducationService {
       void client
         .from("profiles")
         .update({ waiver_type: waiverType, waiver_percent: clamped })
-        .eq("id", profileId);
+        .eq("id", profileId)
+        .then(({ error }) => {
+          if (error) console.warn("[bdEducationService] waiver update failed:", error.message);
+        });
     }
   }
 
@@ -689,7 +816,13 @@ class BdEducationService {
 
     const client = getSupabaseClient();
     if (client && supabaseSyncBridge.isLive() && isUuid(profileId)) {
-      void client.from("profiles").update(updates).eq("id", profileId);
+      void client
+        .from("profiles")
+        .update(updates)
+        .eq("id", profileId)
+        .then(({ error }) => {
+          if (error) console.warn("[bdEducationService] board exam update failed:", error.message);
+        });
     }
   }
 }

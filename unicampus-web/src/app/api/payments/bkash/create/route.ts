@@ -28,11 +28,11 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => ({}));
     const {
-      invoiceId = "INV-2026-0622",
+      invoiceId = "",
       invoiceUuid = "",
       existingPaymentId = "",
       amount = 23500,
-      payerReference = "01770771960",
+      payerReference = "",
       studentProfileId = "",
       studentId = "",
       semesterName = "",
@@ -100,7 +100,7 @@ export async function POST(req: NextRequest) {
         },
         body: JSON.stringify({
           mode: "0011",
-          payerReference: payerReference || "01770771960",
+          payerReference: payerReference || "student",
           callbackURL: callbackUrl.toString(),
           amount: String(numericAmount),
           currency: "BDT",

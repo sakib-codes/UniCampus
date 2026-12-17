@@ -65,7 +65,13 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
       _programs = [];
       _departments = widget.initialDepartmentsOverride ?? [];
       _profiles = [];
-      _initLive();
+      final user = AuthController.instance.user;
+      final adminRole = user.adminRole?.trim().toLowerCase();
+      final isSuperAdmin = user.role == UserRole.admin &&
+          (adminRole == null || adminRole.isEmpty || adminRole == 'super_admin');
+      if (isSuperAdmin) {
+        _initLive();
+      }
     }
   }
 
@@ -110,7 +116,12 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
           _activePresetKey = preset;
         }
       });
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load academic programs: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -669,6 +680,18 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
     pushFormScreen<void>(
       context,
       title: isCreate ? 'New Academic Program' : 'Edit Program',
+      onDispose: () {
+        nameCtrl.dispose();
+        shortCtrl.dispose();
+        termsCtrl.dispose();
+        boardCtrl.dispose();
+        tuitionCtrl.dispose();
+        baseFeeCtrl.dispose();
+        perCreditCtrl.dispose();
+        minCreditCtrl.dispose();
+        maxCreditCtrl.dispose();
+        honorCreditCtrl.dispose();
+      },
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {

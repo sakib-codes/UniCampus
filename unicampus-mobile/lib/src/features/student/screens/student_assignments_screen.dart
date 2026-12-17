@@ -1,7 +1,7 @@
 import 'dart:async';
+import '../../../widgets/common/uc_loading_indicator.dart';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/mock_data.dart';
@@ -16,6 +16,7 @@ import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../utils/external_link_helper.dart';
 
 class StudentAssignmentsScreen extends StatefulWidget {
   final UserProfile? userOverride;
@@ -82,6 +83,13 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
 
     try {
       final uid = supabase.currentUser?.id ?? _user.id;
+      if (!SupabaseService.isValidUuid(_user.departmentId)) {
+        setState(() {
+          _assignments = const [];
+          _submissionsByAsg = const {};
+        });
+        return;
+      }
       final results = await Future.wait([
         supabase.fetchAssignments(departmentId: _user.departmentId),
         supabase.fetchAssignmentSubmissions(studentProfileId: uid),
@@ -172,16 +180,10 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
       );
       return;
     }
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          resolveError != null
-              ? 'Storage link unavailable; copied fallback: $text'
-              : 'Copied reference: $text',
-        ),
-      ),
+    await openExternalUrlOrCopy(
+      context,
+      rawUrl: text,
+      label: 'Submission link',
     );
   }
 
@@ -203,11 +205,13 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
       return true;
     }).toList();
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Assignments & Labs'),
-        actions: [
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(AppLocale.pick('Assignments & Labs', 'অ্যাসাইনমেন্ট ও ল্যাব')),
+          actions: [
           IconButton(
             tooltip: 'Refresh assignments',
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
@@ -218,7 +222,7 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
       ),
       body: SafeArea(
         child: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? const UcLoadingIndicator()
             : RefreshIndicator(
                 onRefresh: _loadData,
                 child: CustomScrollView(
@@ -304,6 +308,7 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
                 ),
               ),
       ),
+    ),
     );
   }
 

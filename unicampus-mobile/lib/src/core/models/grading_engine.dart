@@ -37,6 +37,20 @@ class GradeCalcResult {
   });
 }
 
+class AssessmentComponent {
+  final String key;
+  final String label;
+  final String shortLabel;
+  final double maxMarks;
+
+  const AssessmentComponent({
+    required this.key,
+    required this.label,
+    required this.shortLabel,
+    required this.maxMarks,
+  });
+}
+
 class BdSubjectPassEval {
   final double total;
   final bool cqPassed;
@@ -128,6 +142,21 @@ const List<GradeBand> ugcCgpa4Legend = [
   GradeBand(minMarks: 0, maxMarks: 39, letterGrade: 'F', gpa: 0.0, remarks: 'Fail'),
 ];
 
+const List<AssessmentComponent> bdSchoolAssessmentSchema = [
+  AssessmentComponent(key: 'classTest', label: 'Class Test', shortLabel: 'CT', maxMarks: 10),
+  AssessmentComponent(key: 'mcq', label: 'MCQ', shortLabel: 'MCQ', maxMarks: 30),
+  AssessmentComponent(key: 'cq', label: 'CQ / Written', shortLabel: 'CQ', maxMarks: 50),
+  AssessmentComponent(key: 'practical', label: 'Practical', shortLabel: 'Prac', maxMarks: 10),
+];
+
+const List<AssessmentComponent> ugcUniversityAssessmentSchema = [
+  AssessmentComponent(key: 'attendance', label: 'Attendance', shortLabel: 'Att', maxMarks: 10),
+  AssessmentComponent(key: 'quiz', label: 'Quiz', shortLabel: 'Quiz', maxMarks: 10),
+  AssessmentComponent(key: 'midterm', label: 'Midterm', shortLabel: 'Mid', maxMarks: 25),
+  AssessmentComponent(key: 'lab', label: 'Lab / Assignment', shortLabel: 'Lab', maxMarks: 15),
+  AssessmentComponent(key: 'finalExam', label: 'Final Exam', shortLabel: 'Final', maxMarks: 40),
+];
+
 class GradingEngine {
   const GradingEngine._();
 
@@ -139,8 +168,18 @@ class GradingEngine {
     return scale == 'gpa_5' ? 5.0 : 4.0;
   }
 
+  static double getHonorThresholdForScale(String scale) {
+    return scale == 'gpa_5' ? 4.50 : 3.75;
+  }
+
   static List<GradeBand> getLegendForScale(String scale) {
     return scale == 'gpa_5' ? bdBoardGpa5Legend : ugcCgpa4Legend;
+  }
+
+  static List<AssessmentComponent> getAssessmentSchema(String scale) {
+    return scale == 'gpa_5'
+        ? bdSchoolAssessmentSchema
+        : ugcUniversityAssessmentSchema;
   }
 
   static GradeCalcResult calculateGradeByScale(
@@ -208,13 +247,13 @@ class GradingEngine {
 
     final cqPassed = !enforceSeparatePass ||
         safeCqMax <= 0 ||
-        safeCq >= (safeCqMax * 0.33).floor();
+        safeCq >= (safeCqMax * 0.33).ceil();
     final mcqPassed = !enforceSeparatePass ||
         safeMcqMax <= 0 ||
-        safeMcq >= (safeMcqMax * 0.33).floor();
+        safeMcq >= (safeMcqMax * 0.33).ceil();
     final practicalPassed = !enforceSeparatePass ||
         safePracMax <= 0 ||
-        safePractical >= (safePracMax * 0.33).floor();
+        safePractical >= (safePracMax * 0.33).ceil();
     final passedAllComponents = cqPassed && mcqPassed && practicalPassed;
 
     if (!passedAllComponents) {
@@ -325,7 +364,8 @@ class GradingEngine {
         : 0.0;
     final optionalBonusPoints = (optional != null &&
             optGpa > 2.0 &&
-            optional.passedComponents)
+            optional.passedComponents &&
+            optional.letterGrade != 'F')
         ? double.parse((optGpa - 2.0).toStringAsFixed(2))
         : 0.0;
 
@@ -372,21 +412,23 @@ class GradingEngine {
 
     var weightedSum = 0.0;
     var creditSum = 0.0;
+    var gpSum = 0.0;
     var failedCount = 0;
 
     for (final s in subjects) {
       final gp = sanitizeFinite(s.gpa).clamp(0.0, 4.0);
-      final cr = sanitizeFinite(s.credits, fallback: 3.0) > 0
-          ? sanitizeFinite(s.credits, fallback: 3.0)
-          : 3.0;
+      final safeCr = sanitizeFinite(s.credits, fallback: 0.0);
+      final cr = safeCr >= 0 ? safeCr : 0.0;
       weightedSum += gp * cr;
       creditSum += cr;
-      if (gp <= 0 || s.letterGrade == 'F') {
+      gpSum += gp;
+      if (gp <= 0 || s.letterGrade == 'F' || !s.passedComponents) {
         failedCount++;
       }
     }
 
-    final rawCgpa = creditSum > 0 ? weightedSum / creditSum : 0.0;
+    final rawCgpa =
+        creditSum > 0 ? weightedSum / creditSum : gpSum / subjects.length;
     final finalCgpa = double.parse(
       sanitizeFinite(rawCgpa).clamp(0.0, 4.0).toStringAsFixed(2),
     );
@@ -402,6 +444,24 @@ class GradingEngine {
       totalMarks: totalMarks,
       compulsoryCount: subjects.length,
     );
+  }
+
+  static BdCombinedGpaSummary calculateSummaryByScale(
+    List<BdSubjectScoreEntry> subjects, {
+    String scale = 'cgpa_4',
+    bool excludeUngraded = false,
+  }) {
+    final target = excludeUngraded
+        ? subjects.where((s) => s.isGraded).toList()
+        : subjects;
+    if (scale == 'gpa_5') {
+      return calculateBdCombinedGpa(target);
+    }
+    return calculateUgcCgpa(target);
+  }
+
+  static bool hasIncompleteCoverage(List<BdSubjectScoreEntry> subjects) {
+    return subjects.any((s) => !s.isGraded);
   }
 
   static List<T> rankTabulationStudents<T>(

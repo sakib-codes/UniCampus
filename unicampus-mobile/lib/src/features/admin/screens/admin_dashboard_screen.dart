@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
+import '../../../widgets/common/uc_animated_counter.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
@@ -18,44 +19,20 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
-  int _pendingTotal = 7;
-  int _pendingStudents = 5;
-  int _pendingFaculty = 2;
-  String _totalStudentsLabel = '3,420';
-  String _studentsSubLabel = '+4.2% YoY Growth';
-  String _activeFacultyLabel = '148';
-  String _departmentsLabel = '6 Departments';
-  String _feeRateLabel = '89.4%';
-  double _feeRateProgress = 0.894;
-  String _activeNoticesLabel = '18 Active';
-  String _pinnedNoticesLabel = '3 Pinned Globally';
+  int _pendingTotal = 0;
+  int _pendingStudents = 0;
+  int _pendingFaculty = 0;
+  String _totalStudentsLabel = '0';
+  String _studentsSubLabel = 'Live campus roster';
+  String _activeFacultyLabel = '0';
+  String _departmentsLabel = '0 Departments';
+  String _feeRateLabel = '0.0%';
+  String _feeSubLabel = '৳0 / ৳0 Pending';
+  double _feeRateProgress = 0.0;
+  String _activeNoticesLabel = '0 Active';
+  String _pinnedNoticesLabel = '0 Pinned Globally';
 
-  List<Map<String, String>> _depts = const [
-    {
-      'code': 'CSE',
-      'name': 'Computer Science & Engineering',
-      'students': '1,240',
-      'attendance': '92%',
-    },
-    {
-      'code': 'BBA',
-      'name': 'Bachelor of Business Administration',
-      'students': '980',
-      'attendance': '88%',
-    },
-    {
-      'code': 'ENG',
-      'name': 'Department of English',
-      'students': '520',
-      'attendance': '86%',
-    },
-    {
-      'code': 'ACC',
-      'name': 'Accounting & Finance',
-      'students': '680',
-      'attendance': '89%',
-    },
-  ];
+  List<Map<String, String>> _depts = const [];
   List<Map<String, dynamic>> _recentLogs = const [];
   bool _isLoading = false;
   bool _isFetchingDashboard = false;
@@ -66,18 +43,6 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   void initState() {
     super.initState();
     if (SupabaseService.instance.isLiveMode) {
-      _pendingTotal = 0;
-      _pendingStudents = 0;
-      _pendingFaculty = 0;
-      _totalStudentsLabel = '0';
-      _studentsSubLabel = 'Live campus roster';
-      _activeFacultyLabel = '0';
-      _departmentsLabel = '0 Departments';
-      _feeRateLabel = '0.0%';
-      _feeRateProgress = 0.0;
-      _activeNoticesLabel = '0 Active';
-      _pinnedNoticesLabel = '0 Pinned Globally';
-      _depts = const [];
       _initLiveSubscriptions();
     }
   }
@@ -129,13 +94,97 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       ]);
       if (!mounted) return;
 
-      final profiles = results[0];
-      final departments = results[1];
-      final payments = results[2];
-      final invoices = results[3];
-      final notices = results[4];
-      final attendance = results[5];
-      final logs = results[6];
+      final currentUser = AuthController.instance.user;
+      final isDeptAdmin =
+          currentUser.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+              (currentUser.departmentId ?? '').isNotEmpty;
+      final scopedDeptId = currentUser.departmentId ?? '';
+      final scopedDeptCode = (currentUser.departmentCode ?? '').trim().toLowerCase();
+      final scopedDeptName = currentUser.department.trim().toLowerCase();
+
+      bool matchesScopedDept(
+        Map<String, dynamic> row, {
+        bool allowCampusWide = false,
+      }) {
+        if (!isDeptAdmin) return true;
+        final rowDeptId = (row['department_id'] ?? '').toString();
+        if (rowDeptId.isNotEmpty) return rowDeptId == scopedDeptId;
+        final rowDeptName = (row['department_name'] ?? '').toString().trim().toLowerCase();
+        if (rowDeptName.isNotEmpty) {
+          if (allowCampusWide &&
+              (rowDeptName == 'campus wide' ||
+                  rowDeptName == 'all departments' ||
+                  rowDeptName == 'general')) {
+            return true;
+          }
+          return (scopedDeptName.isNotEmpty && rowDeptName == scopedDeptName) ||
+              (scopedDeptCode.isNotEmpty && rowDeptName == scopedDeptCode);
+        }
+        return false;
+      }
+
+      final allProfiles = results[0];
+      final departments = isDeptAdmin
+          ? results[1].where((d) => (d['id'] ?? '').toString() == scopedDeptId).toList()
+          : results[1];
+      final studentDeptLookup = <String, String>{};
+      for (final p in allProfiles) {
+        final uid = (p['id'] ?? '').toString();
+        final did = (p['department_id'] ?? '').toString();
+        if (uid.isNotEmpty && did.isNotEmpty) {
+          studentDeptLookup[uid] = did;
+        }
+      }
+
+      final profiles = isDeptAdmin
+          ? allProfiles.where((p) {
+              final r = (p['role'] ?? 'student').toString().toLowerCase();
+              return r != 'admin' && (p['department_id'] ?? '').toString() == scopedDeptId;
+            }).toList()
+          : allProfiles;
+
+      final payments = isDeptAdmin
+          ? results[2].where((p) {
+              final uid = (p['user_id'] ?? p['profile_id'] ?? p['student_profile_id'] ?? '').toString();
+              if (uid.isNotEmpty && studentDeptLookup.containsKey(uid)) {
+                return studentDeptLookup[uid] == scopedDeptId;
+              }
+              return matchesScopedDept(p);
+            }).toList()
+          : results[2];
+
+      final invoices = isDeptAdmin
+          ? results[3].where((inv) {
+              final sid = (inv['student_profile_id'] ?? '').toString();
+              if (sid.isNotEmpty && studentDeptLookup.containsKey(sid)) {
+                return studentDeptLookup[sid] == scopedDeptId;
+              }
+              return matchesScopedDept(inv);
+            }).toList()
+          : results[3];
+
+      final notices = isDeptAdmin
+          ? results[4]
+              .where((n) => matchesScopedDept(n, allowCampusWide: true))
+              .toList()
+          : results[4];
+
+      final attendance = isDeptAdmin
+          ? results[5].where((a) {
+              final sid = (a['student_profile_id'] ?? '').toString();
+              return sid.isNotEmpty && studentDeptLookup[sid] == scopedDeptId;
+            }).toList()
+          : results[5];
+
+      final logs = isDeptAdmin
+          ? results[6].where((l) {
+              final actorId = (l['actor_id'] ?? '').toString();
+              if (actorId.isNotEmpty && studentDeptLookup.containsKey(actorId)) {
+                return studentDeptLookup[actorId] == scopedDeptId;
+              }
+              return (l['actor_name'] ?? '').toString() == currentUser.name;
+            }).toList()
+          : results[6];
 
       var pendingTotal = 0;
       var pendingStudents = 0;
@@ -143,18 +192,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       var activeStudents = 0;
       var activeFaculty = 0;
       final deptStudentCounts = <String, int>{};
-      final studentDeptLookup = <String, String>{};
 
       for (final p in profiles) {
         final role = (p['role'] ?? 'student').toString().toLowerCase();
         final status = (p['account_status'] ?? 'pending').toString().toLowerCase();
         final approved = p['is_approved'] == true;
         final deptId = (p['department_id'] ?? '').toString();
-        final uid = (p['id'] ?? '').toString();
-
-        if (uid.isNotEmpty && deptId.isNotEmpty) {
-          studentDeptLookup[uid] = deptId;
-        }
 
         final isPending = status == 'pending' || (!approved && status != 'rejected' && status != 'suspended');
         if (isPending) {
@@ -176,21 +219,24 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         }
       }
 
-      // Compute fee collection rate
+      // Compute fee collection rate & invoice totals
       double ratePct = 0.0;
+      double totalBilled = 0;
+      double totalPaid = 0;
+      double totalDue = 0;
       if (invoices.isNotEmpty) {
-        double totalBilled = 0;
-        double totalPaid = 0;
         for (final inv in invoices) {
           final totalAmt = _toDouble(inv['total_amount'] ?? inv['amount']);
           final paidAmt = _toDouble(inv['paid_amount']);
+          final dueAmt = _toDouble(inv['due_amount']);
           totalBilled += totalAmt;
           final st = (inv['status'] ?? '').toString().toLowerCase();
-          if (paidAmt > 0) {
-            totalPaid += paidAmt.clamp(0.0, totalAmt);
-          } else if (st == 'paid') {
-            totalPaid += totalAmt;
-          }
+          final effectivePaid = paidAmt > 0
+              ? paidAmt.clamp(0.0, totalAmt)
+              : (st == 'paid' ? totalAmt : 0.0);
+          totalPaid += effectivePaid;
+          totalDue +=
+              dueAmt > 0 ? dueAmt : (totalAmt - effectivePaid).clamp(0.0, totalAmt);
         }
         if (totalBilled > 0) {
           ratePct = ((totalPaid / totalBilled) * 100).clamp(0.0, 100.0);
@@ -200,12 +246,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             .where((p) => (p['type'] ?? 'student_fee').toString() != 'teacher_wage')
             .toList();
         if (studentPayments.isNotEmpty) {
-          final paidCount = studentPayments
-              .where((p) => (p['status'] ?? '').toString().toLowerCase() == 'paid')
-              .length;
+          var paidCount = 0;
+          for (final p in studentPayments) {
+            final amt = _toDouble(p['amount']);
+            totalBilled += amt;
+            if ((p['status'] ?? '').toString().toLowerCase() == 'paid') {
+              paidCount++;
+              totalPaid += amt;
+            } else {
+              totalDue += amt;
+            }
+          }
           ratePct = (paidCount / studentPayments.length) * 100;
         }
       }
+      final feeSubLabel = totalDue > 0
+          ? '৳${_formatCompact(totalPaid)} / ৳${_formatCompact(totalDue)} Due'
+          : (totalBilled > 0
+              ? '৳${_formatCompact(totalPaid)} Collected'
+              : 'No invoices yet');
 
       // Compute department attendance rate
       final deptTotalAtt = <String, int>{};
@@ -243,11 +302,15 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         _totalStudentsLabel = _formatInt(activeStudents);
         _studentsSubLabel = '${profiles.length} Total Profiles';
         _activeFacultyLabel = _formatInt(activeFaculty);
-        _departmentsLabel = '${departments.length} Departments';
+        _departmentsLabel = isDeptAdmin
+            ? '${currentUser.departmentCode ?? 'Dept'} Scope'
+            : '${departments.length} Departments';
         _feeRateLabel = '${ratePct.toStringAsFixed(1)}%';
+        _feeSubLabel = feeSubLabel;
         _feeRateProgress = (ratePct / 100.0).clamp(0.0, 1.0);
         _activeNoticesLabel = '${notices.length} Active';
-        _pinnedNoticesLabel = '$pinnedCount Pinned Globally';
+        _pinnedNoticesLabel =
+            isDeptAdmin ? '$pinnedCount Pinned' : '$pinnedCount Pinned Globally';
         _depts = deptSummaries;
         _recentLogs = logs;
       });
@@ -261,6 +324,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   static double _toDouble(dynamic raw) {
     if (raw is num) return raw.toDouble();
     return double.tryParse(raw?.toString() ?? '') ?? 0.0;
+  }
+
+  static String _formatCompact(double amount) {
+    if (amount >= 1000000) {
+      return '${(amount / 1000000).toStringAsFixed(1)}M';
+    }
+    if (amount >= 1000) {
+      return '${(amount / 1000).toStringAsFixed(1)}K';
+    }
+    return amount.toStringAsFixed(0);
   }
 
   static String _formatInt(int value) {
@@ -325,7 +398,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                'Dhaka City College Governance Console',
+                                AuthController.instance.user.adminRole
+                                            ?.trim()
+                                            .toLowerCase() ==
+                                        'dept_admin'
+                                    ? '${AuthController.instance.user.department} Governance Console'
+                                    : '${SupabaseService.instance.institutionName} Governance Console',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -441,8 +519,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           const SizedBox(width: AppSpacing.sm),
           UcButton(
             label: 'Review',
-            variant:
-                hasPending ? UcButtonVariant.danger : UcButtonVariant.outline,
+            variant: UcButtonVariant.primary,
             height: 44,
             onPressed: () {
               widget.onNavigate?.call('/admin/users');
@@ -454,15 +531,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildQuickActionStrip(BuildContext context, AppColors colors) {
+    final isDeptAdmin = AuthController.instance.user.adminRole
+            ?.trim()
+            .toLowerCase() ==
+        'dept_admin';
     final actions = [
       {'icon': Icons.campaign, 'label': 'Broadcast Notice', 'route': '/admin/notices'},
       {'icon': Icons.domain, 'label': 'Departments', 'route': '/admin/departments'},
-      {'icon': Icons.layers_outlined, 'label': 'Programs', 'route': '/admin/programs'},
+      if (!isDeptAdmin)
+        {'icon': Icons.layers_outlined, 'label': 'Programs', 'route': '/admin/programs'},
       {'icon': Icons.grading_outlined, 'label': 'BD Results', 'route': '/admin/results'},
       {'icon': Icons.trending_up_outlined, 'label': 'Promotion', 'route': '/admin/promotion'},
       {'icon': Icons.workspace_premium_outlined, 'label': 'Certificates', 'route': '/admin/certificates'},
       {'icon': Icons.badge_outlined, 'label': 'ID Cards', 'route': '/admin/id-cards'},
-      {'icon': Icons.security_outlined, 'label': 'Settings', 'route': '/admin/settings'},
+      if (!isDeptAdmin)
+        {'icon': Icons.security_outlined, 'label': 'Settings', 'route': '/admin/settings'},
       {'icon': Icons.calendar_today, 'label': 'Master Routine', 'route': '/admin/routine'},
       {'icon': Icons.account_balance, 'label': 'Treasury', 'route': '/admin/finance'},
       {'icon': Icons.analytics, 'label': 'Analytics', 'route': '/admin/analytics'},
@@ -545,14 +628,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: colors.fgMuted)),
-              Text(_totalStudentsLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: colors.fg)),
+              UcAnimatedCounter(
+                value: int.tryParse(_totalStudentsLabel.replaceAll(',', '')) ?? 0,
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  color: colors.fg,
+                ),
+              ),
               Text(_studentsSubLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -571,14 +654,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: colors.fgMuted)),
-              Text(_activeFacultyLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: colors.fg)),
+              UcAnimatedCounter(
+                value: int.tryParse(_activeFacultyLabel.replaceAll(',', '')) ?? 0,
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  color: colors.fg,
+                ),
+              ),
               Text(_departmentsLabel,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -605,14 +688,36 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       fontSize: 22,
                       fontWeight: FontWeight.w700,
                       color: colors.fg)),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(2),
-                child: LinearProgressIndicator(
-                  value: _feeRateProgress,
-                  minHeight: 4,
-                  backgroundColor: colors.surface2,
-                  valueColor: AlwaysStoppedAnimation<Color>(colors.success),
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _feeSubLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: _feeSubLabel.contains('Due')
+                          ? colors.warning
+                          : colors.success,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  ExcludeSemantics(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(
+                        value: _feeRateProgress,
+                        minHeight: 4,
+                        backgroundColor: colors.surface2,
+                        valueColor:
+                            AlwaysStoppedAnimation<Color>(colors.success),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

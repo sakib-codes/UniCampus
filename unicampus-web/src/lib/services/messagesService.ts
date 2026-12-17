@@ -128,7 +128,12 @@ function profileToRoleLabel(p: Profile): string {
 
 class MessagesService {
   private realtimeUserId: string | null = null;
+  private onlineUserIds = new Set<string>();
   private messageReactionMaps = new Map<string, Record<string, string[]>>();
+  private pendingPinByPeer = new Map<
+    string,
+    { pinnedMessageId: string | undefined; expiresAt: number }
+  >();
 
   private readLocal(userKey: string): Conversation[] | null {
     if (typeof window === "undefined") return null;
@@ -162,10 +167,24 @@ class MessagesService {
       return isTeacher ? INITIAL_TEACHER_CONVERSATIONS : INITIAL_STUDENT_CONVERSATIONS;
     }
 
-    // Live Mode: merge real Supabase profiles with cached message history
+    // Live Mode: merge real Supabase profiles with cached message history,
+    // excluding automated E2E test accounts and deduplicating by ID.
+    const seenProfileIds = new Set<string>();
     const profiles = adminService
       .getProfiles()
-      .filter((p) => p.id !== currentUser.id && p.account_status !== "rejected");
+      .filter((p) => {
+        if (!p.id || p.id === currentUser.id || p.account_status === "rejected") {
+          return false;
+        }
+        if (seenProfileIds.has(p.id)) return false;
+        const nameLower = (p.full_name || "").trim().toLowerCase();
+        const emailLower = (p.email || "").trim().toLowerCase();
+        if (nameLower.startsWith("e2e ") || emailLower.includes("e2e")) {
+          return false;
+        }
+        seenProfileIds.add(p.id);
+        return true;
+      });
 
     const cachedById = new Map((cached || []).map((c) => [c.id, c]));
     const liveConvs: Conversation[] = profiles.map((p) => {
@@ -176,6 +195,7 @@ class MessagesService {
           name: p.full_name || existing.name,
           role: profileToRoleLabel(p),
           category: profileToCategory(p),
+          isOnline: this.onlineUserIds.has(p.id),
           email: p.email || existing.email,
         };
       }
@@ -185,7 +205,7 @@ class MessagesService {
         role: profileToRoleLabel(p),
         category: profileToCategory(p),
         avatar: "",
-        isOnline: p.account_status === "active" || Boolean(p.is_approved),
+        isOnline: this.onlineUserIds.has(p.id),
         lastActive: p.role === "teacher" ? "Faculty Portal" : "Campus Member",
         unreadCount: 0,
         lastMessage: "Start a direct conversation...",
@@ -206,6 +226,11 @@ class MessagesService {
       if (!existing?.id || existing.id === currentUser.id || seenIds.has(existing.id)) {
         continue;
       }
+      const existingName = (existing.name || "").trim().toLowerCase();
+      const existingEmail = (existing.email || "").trim().toLowerCase();
+      if (existingName.startsWith("e2e ") || existingEmail.includes("e2e")) {
+        continue;
+      }
       seenIds.add(existing.id);
       liveConvs.push({
         ...existing,
@@ -213,7 +238,7 @@ class MessagesService {
         role: existing.role || "UniCampus Member",
         category: existing.category || "peers",
         avatar: existing.avatar ?? "",
-        isOnline: Boolean(existing.isOnline),
+        isOnline: this.onlineUserIds.has(existing.id),
         lastActive: existing.lastActive || "Campus Member",
         unreadCount: existing.unreadCount ?? 0,
         lastMessage: existing.lastMessage || "",
@@ -332,6 +357,18 @@ class MessagesService {
       }
     }
 
+    const now = Date.now();
+    for (const [peerId, pending] of this.pendingPinByPeer.entries()) {
+      if (now < pending.expiresAt) {
+        const conv = byId.get(peerId);
+        if (conv) {
+          conv.pinnedMessageId = pending.pinnedMessageId;
+        }
+      } else {
+        this.pendingPinByPeer.delete(peerId);
+      }
+    }
+
     const merged = Array.from(byId.values()).sort((a, b) => {
       if (a.messages.length > 0 && b.messages.length === 0) return -1;
       if (b.messages.length > 0 && a.messages.length === 0) return 1;
@@ -363,6 +400,34 @@ class MessagesService {
         }
       )
       .subscribe();
+
+    // Real-time presence channel shared with Mobile (`unicampus-presence`)
+    const presenceChannel = client.channel("unicampus-presence", {
+      config: { presence: { key: currentUser.id } },
+    });
+    presenceChannel
+      .on("presence", { event: "sync" }, () => {
+        const state = presenceChannel.presenceState<{ user_id?: string }>();
+        const ids = new Set<string>();
+        for (const [key, entries] of Object.entries(state)) {
+          if (isUuid(key)) ids.add(key);
+          for (const entry of entries) {
+            if (entry?.user_id) ids.add(entry.user_id);
+          }
+        }
+        this.onlineUserIds = ids;
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event(MESSAGES_UPDATED_EVENT));
+        }
+      })
+      .subscribe(async (status) => {
+        if (status === "SUBSCRIBED") {
+          await presenceChannel.track({
+            user_id: currentUser.id,
+            online_at: new Date().toISOString(),
+          });
+        }
+      });
   }
 
   saveConversations(currentUser: Profile | null, isDemoMode: boolean, convs: Conversation[]): void {
@@ -635,9 +700,15 @@ class MessagesService {
     const target = convs.find((c) => c.id === peerId);
     const isNowPinned = target?.pinnedMessageId !== messageId;
 
+    const nextPinnedId = isNowPinned ? messageId : undefined;
+    this.pendingPinByPeer.set(peerId, {
+      pinnedMessageId: nextPinnedId,
+      expiresAt: Date.now() + 2500,
+    });
+
     const updated = convs.map((c) =>
       c.id === peerId
-        ? { ...c, pinnedMessageId: isNowPinned ? messageId : undefined }
+        ? { ...c, pinnedMessageId: nextPinnedId }
         : c
     );
     this.saveConversations(currentUser, isDemoMode, updated);
@@ -649,11 +720,20 @@ class MessagesService {
       isUuid(peerId) &&
       isUuid(messageId)
     ) {
-      void supabaseSyncBridge.toggleDirectMessagePin(
-        buildCanonicalThreadId(currentUser.id, peerId),
-        messageId,
-        isNowPinned
-      );
+      void supabaseSyncBridge
+        .toggleDirectMessagePin(
+          buildCanonicalThreadId(currentUser.id, peerId),
+          messageId,
+          isNowPinned
+        )
+        .finally(() => {
+          setTimeout(() => {
+            const current = this.pendingPinByPeer.get(peerId);
+            if (current && current.pinnedMessageId === nextPinnedId) {
+              this.pendingPinByPeer.delete(peerId);
+            }
+          }, 400);
+        });
     }
 
     return { conversations: updated, isNowPinned };

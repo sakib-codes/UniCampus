@@ -6,7 +6,11 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_empty_state.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
+import '../../auth/controllers/auth_controller.dart';
+import '../utils/external_link_helper.dart';
 
 class MaterialsScreen extends StatefulWidget {
   final String? initialCourseCode;
@@ -24,12 +28,7 @@ class MaterialsScreen extends StatefulWidget {
 
 class _MaterialsScreenState extends State<MaterialsScreen> {
   int _selectedCourseFilter = 0;
-  List<String> _courseFilters = [
-    'All Courses',
-    'CSE-3101',
-    'CSE-3103',
-    'CSE-3105',
-  ];
+  List<String> _courseFilters = ['All Courses'];
 
   int _selectedTypeFilter = 0;
   List<String> _typeFilters = [
@@ -44,31 +43,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
   String _searchQuery = '';
   List<CourseMaterial> _materials = [];
   bool _isLoading = false;
-
-  static const List<CourseMaterial> _demoMaterials = [
-    ...MockData.materials,
-    CourseMaterial(
-      id: 'mat_04',
-      title: 'B-Tree Indexing Implementation in C++ with Buffer Pool',
-      courseCode: 'CSE-3101',
-      courseTitle: 'Distributed Systems',
-      fileType: 'CODE',
-      fileSize: '320 KB',
-      uploadedBy: 'Dr. Rafiqul Islam',
-      uploadDate: 'Nov 12, 2026',
-    ),
-    CourseMaterial(
-      id: 'mat_05',
-      title: 'Network Socket Programming Lab Manual & Wireshark Pcap',
-      courseCode: 'CSE-3105',
-      courseTitle: 'Computer Networks',
-      fileType: 'ZIP',
-      fileSize: '8.4 MB',
-      uploadedBy: 'Asst. Prof. Kamrul Hasan',
-      uploadDate: 'Nov 10, 2026',
-      type: 'Lab Manual',
-    ),
-  ];
+  String? _loadError;
 
   @override
   void initState() {
@@ -76,7 +51,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     if (SupabaseService.instance.isLiveMode) {
       _loadLiveMaterials();
     } else {
-      _materials = List.from(_demoMaterials);
+      _materials = [];
       _applyInitialFilters();
     }
   }
@@ -108,9 +83,22 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
   Future<void> _loadLiveMaterials() async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
-      final rows = await supabase.fetchCourseMaterials();
+      final user = AuthController.instance.user;
+      if (!SupabaseService.isValidUuid(user.departmentId)) {
+        setState(() {
+          _materials = const [];
+          _loadError = null;
+        });
+        return;
+      }
+      final rows = await supabase.fetchCourseMaterials(
+        departmentId: user.departmentId,
+      );
       if (!mounted) return;
       final loaded = rows.map(CourseMaterial.fromSupabase).toList();
       final codes = loaded.map((m) => m.courseCode).toSet().toList()..sort();
@@ -122,10 +110,24 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
       setState(() {
         _materials = loaded;
         _courseFilters = ['All Courses', ...codes];
-        _typeFilters = ['All Types', ...(types.isEmpty ? ['PDF', 'Slides', 'Lab Manual'] : types)];
+        _typeFilters = [
+          'All Types',
+          ...(types.isEmpty ? ['PDF', 'Slides', 'Lab Manual'] : types),
+        ];
         _applyInitialFilters();
+        if (_selectedCourseFilter < 0 ||
+            _selectedCourseFilter >= _courseFilters.length) {
+          _selectedCourseFilter = 0;
+        }
+        if (_selectedTypeFilter < 0 ||
+            _selectedTypeFilter >= _typeFilters.length) {
+          _selectedTypeFilter = 0;
+        }
+        _loadError = null;
       });
-    } catch (_) {
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = 'Could not load course materials: $e');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -135,20 +137,44 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     AppHaptics.success();
     if (SupabaseService.instance.isLiveMode &&
         SupabaseService.isValidUuid(mat.id)) {
-      final nextCount =
-          await SupabaseService.instance.incrementMaterialDownload(mat.id);
-      if (mounted) {
-        setState(() {
-          final idx = _materials.indexWhere((m) => m.id == mat.id);
-          if (idx != -1) {
-            _materials[idx] = _materials[idx].copyWith(
-              downloadCount: nextCount > 0 ? nextCount : mat.downloadCount + 1,
-            );
-          }
-        });
+      try {
+        final nextCount =
+            await SupabaseService.instance.incrementMaterialDownload(mat.id);
+        if (mounted) {
+          setState(() {
+            final idx = _materials.indexWhere((m) => m.id == mat.id);
+            if (idx != -1) {
+              _materials[idx] = _materials[idx].copyWith(
+                downloadCount:
+                    nextCount > 0 ? nextCount : mat.downloadCount + 1,
+              );
+            }
+          });
+        }
+      } catch (e) {
+        if (mat.fileUrl != null && mat.fileUrl!.isNotEmpty) {
+          await Clipboard.setData(ClipboardData(text: mat.fileUrl!));
+        }
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              mat.fileUrl != null && mat.fileUrl!.isNotEmpty
+                  ? 'Could not record download count, but copied material link: $e'
+                  : 'Download failed: $e',
+            ),
+          ),
+        );
+        return;
       }
-      if (mat.fileUrl != null && mat.fileUrl!.isNotEmpty) {
-        await Clipboard.setData(ClipboardData(text: mat.fileUrl!));
+      if (mat.fileUrl != null && mat.fileUrl!.trim().isNotEmpty) {
+        if (!mounted) return;
+        await openExternalUrlOrCopy(
+          context,
+          rawUrl: mat.fileUrl!,
+          label: mat.title,
+        );
+        return;
       }
     } else {
       setState(() {
@@ -182,11 +208,19 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     final colors = context.appColors;
 
     final query = _searchQuery.toLowerCase().trim();
+    final courseIdx = (_selectedCourseFilter >= 0 &&
+            _selectedCourseFilter < _courseFilters.length)
+        ? _selectedCourseFilter
+        : 0;
+    final typeIdx = (_selectedTypeFilter >= 0 &&
+            _selectedTypeFilter < _typeFilters.length)
+        ? _selectedTypeFilter
+        : 0;
+    final selectedType = _typeFilters[typeIdx].toUpperCase();
     final filtered = _materials.where((mat) {
-      final matchesCourse = _selectedCourseFilter == 0 ||
-          mat.courseCode == _courseFilters[_selectedCourseFilter];
-      final selectedType = _typeFilters[_selectedTypeFilter].toUpperCase();
-      final matchesType = _selectedTypeFilter == 0 ||
+      final matchesCourse =
+          courseIdx == 0 || mat.courseCode == _courseFilters[courseIdx];
+      final matchesType = typeIdx == 0 ||
           mat.fileType.toUpperCase() == selectedType ||
           mat.type.toUpperCase() == selectedType;
       final matchesQuery = query.isEmpty ||
@@ -197,18 +231,31 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
       return matchesCourse && matchesType && matchesQuery;
     }).toList();
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Course Materials & Vault'),
-        actions: [
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(
+            AppLocale.pick(
+              'Course Materials & Vault',
+              'পাঠ্যসামগ্রী ও রিসোর্স',
+            ),
+          ),
+          actions: [
           IconButton(
             icon: const Icon(Icons.download_done_outlined),
             tooltip: 'Downloaded Files',
             onPressed: () {
               AppHaptics.light();
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Offline vault has 3 cached files (27.4 MB)')),
+                SnackBar(
+                  content: Text(
+                    _materials.isEmpty
+                        ? 'No offline materials cached yet.'
+                        : '${_materials.length} course material(s) available in vault.',
+                  ),
+                ),
               );
             },
           ),
@@ -257,7 +304,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                 // Course Filter Rail
                 UcChipBar(
                   chips: _courseFilters,
-                  selectedIndex: _selectedCourseFilter,
+                  selectedIndex: courseIdx,
                   onSelected: (idx) {
                     AppHaptics.selection();
                     setState(() => _selectedCourseFilter = idx);
@@ -268,7 +315,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                 // File Type Filter Rail
                 UcChipBar(
                   chips: _typeFilters,
-                  selectedIndex: _selectedTypeFilter,
+                  selectedIndex: typeIdx,
                   onSelected: (idx) {
                     AppHaptics.selection();
                     setState(() => _selectedTypeFilter = idx);
@@ -297,10 +344,12 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                       const SizedBox(width: AppSpacing.sm),
                       Flexible(
                         child: Text(
-                          'Drive Vault Sync: Up to date',
+                          SupabaseService.instance.isLiveMode
+                              ? 'Cloud Vault Synced'
+                              : 'Offline Mode',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                          style: TextStyle(fontSize: 12, color: colors.fgMuted),
                         ),
                       ),
                     ],
@@ -315,13 +364,19 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
             sliver: _isLoading && _materials.isEmpty
-                ? const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                  )
-                : filtered.isEmpty
+                ? const UcSliverLoadingIndicator()
+                : (_loadError != null && _materials.isEmpty)
+                    ? SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: UcEmptyState(
+                          icon: Icons.error_outline,
+                          title: 'Unable to Load Materials',
+                          subtitle: _loadError!,
+                          actionLabel: 'Retry',
+                          onAction: _loadLiveMaterials,
+                        ),
+                      )
+                    : filtered.isEmpty
                     ? SliverToBoxAdapter(
                         child: Padding(
                           padding:
@@ -364,6 +419,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -406,7 +462,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                       mat.courseCode,
                       style: TextStyle(
                         fontFamily: 'monospace',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: FontWeight.w700,
                         color: colors.brand,
                       ),
@@ -556,7 +612,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                             '${mat.courseCode} • ${mat.fileSize} • Uploaded ${mat.uploadDate}',
                             style: TextStyle(
                                 fontFamily: 'monospace',
-                                fontSize: 11,
+                                fontSize: 12,
                                 color: colors.fgMuted),
                           ),
                         ],
@@ -588,7 +644,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: 'monospace',
-                                fontSize: 10,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w700,
                                 color: colors.fgMuted,
                               ),
@@ -611,7 +667,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                       Text(
                         'Course: ${mat.courseTitle} (${mat.courseCode})\nFaculty Instructor: ${mat.uploadedBy}\nVerified institutional course material available for offline studying.',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: colors.fgMuted,
                           height: 1.5,
                         ),
@@ -623,11 +679,11 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                           const SizedBox(width: 4),
                           Expanded(
                             child: Text(
-                              'Encrypted DCC Campus Cloud Storage',
+                              'Encrypted ${SupabaseService.instance.institutionShortName} Campus Cloud Storage',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 10,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
                                 color: colors.success,
                               ),

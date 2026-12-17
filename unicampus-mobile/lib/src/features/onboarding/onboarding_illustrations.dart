@@ -6,16 +6,25 @@ class NoticesIllustration extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final animate = !MediaQuery.disableAnimationsOf(context);
+    final lottie = Lottie.asset(
+      'assets/lottie/rocket.lottie',
+      fit: BoxFit.contain,
+      animate: animate,
+    );
     return SizedBox(
       width: 280,
       height: 240,
-      child: ColorFiltered(
-        colorFilter: const ColorFilter.mode(
-          Color(0xFFF7F8FD),
-          BlendMode.multiply,
-        ),
-        child: Lottie.asset('assets/lottie/rocket.lottie', fit: BoxFit.contain),
-      ),
+      child: isDark
+          ? lottie
+          : ColorFiltered(
+              colorFilter: const ColorFilter.mode(
+                Color(0xFFF5F5FA),
+                BlendMode.multiply,
+              ),
+              child: lottie,
+            ),
     );
   }
 }
@@ -26,19 +35,25 @@ class RoutineIllustration extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final animate = !MediaQuery.disableAnimationsOf(context);
+    final lottie = Lottie.asset(
+      'assets/lottie/routine.lottie',
+      fit: BoxFit.contain,
+      animate: animate,
+    );
     return SizedBox(
       width: 280,
       height: 240,
-      child: ColorFiltered(
-        colorFilter: const ColorFilter.mode(
-          Color(0xFFF7F8FD),
-          BlendMode.multiply,
-        ),
-        child: Lottie.asset(
-          'assets/lottie/routine.lottie',
-          fit: BoxFit.contain,
-        ),
-      ),
+      child: isDark
+          ? lottie
+          : ColorFiltered(
+              colorFilter: const ColorFilter.mode(
+                Color(0xFFF5F5FA),
+                BlendMode.multiply,
+              ),
+              child: lottie,
+            ),
     );
   }
 }
@@ -49,12 +64,14 @@ class DirectoryIllustration extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final animate = !MediaQuery.disableAnimationsOf(context);
     return SizedBox(
       width: 280,
       height: 240,
       child: Lottie.asset(
         'assets/lottie/teacher.json',
         fit: BoxFit.contain,
+        animate: animate,
         imageProviderFactory: (lottieImage) {
           return AssetImage('assets/lottie/images/${lottieImage.fileName}');
         },

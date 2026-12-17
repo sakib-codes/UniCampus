@@ -140,6 +140,7 @@ export interface SyncAdvisingItem {
 
 export interface SyncAdvisingSubmission {
   id: string;
+  studentProfileId?: string | null;
   studentId: string;
   studentName: string;
   departmentCode: string;
@@ -156,6 +157,8 @@ export interface SyncAdvisingSubmission {
 
 export interface SyncCourseAssignment {
   id: string;
+  departmentId?: string | null;
+  instructorId?: string | null;
   courseCode: string;
   courseTitle: string;
   title: string;
@@ -492,7 +495,7 @@ export function buildAttendanceSessionKey(
   section: string,
   dateKey: string = getTodayAttendanceDateKey()
 ): string {
-  const cleanCourse = (courseCode || "CSE-3101").trim().toUpperCase();
+  const cleanCourse = (courseCode || "").trim().toUpperCase();
   const cleanSection = normalizeAttendanceSection(section);
   const cleanDate = (dateKey || getTodayAttendanceDateKey()).trim();
   return `${cleanCourse}::${cleanSection}::${cleanDate}`;
@@ -511,10 +514,10 @@ function mapAttendanceSessionRow(row: Record<string, unknown>): {
       sessionId: String(row.session_id || "ATT-LIVE"),
       departmentId: row.department_id ? String(row.department_id) : null,
       instructorId: row.instructor_id ? String(row.instructor_id) : null,
-      courseCode: String(row.course_code || "CSE-3101"),
+      courseCode: String(row.course_code || ""),
       courseName: String(row.course_title || "Course"),
       section: String(row.section || "Section A"),
-      room: String(row.room || "Room 402"),
+      room: String(row.room || "Classroom"),
       instructor: String(row.instructor_name || "Faculty"),
       topic: String(row.topic || "Live Lecture Session"),
       dateStr: String(row.date_str || "Today"),
@@ -898,7 +901,7 @@ export const supabaseSyncBridge = {
         const atomicId = await this.generateAtomicAcademicId(
           uploadedPayload.role,
           deptCode,
-          2026
+          new Date().getFullYear()
         );
         if (atomicId) {
           if (uploadedPayload.role === "student") studentId = atomicId;
@@ -1104,7 +1107,7 @@ export const supabaseSyncBridge = {
         const atomicId = await this.generateAtomicAcademicId(
           uploadedPayload.role,
           deptCode,
-          2026
+          new Date().getFullYear()
         );
         if (atomicId) {
           if (uploadedPayload.role === "student") studentId = atomicId;
@@ -1210,7 +1213,7 @@ export const supabaseSyncBridge = {
   async generateAtomicAcademicId(
     role: "student" | "teacher",
     deptCode: string,
-    admissionYear: number = 2026
+    admissionYear: number = new Date().getFullYear()
   ): Promise<string | null> {
     const client = getSupabaseClient();
     if (!client) return null;
@@ -2584,7 +2587,7 @@ export const supabaseSyncBridge = {
         const atomicId = await this.generateAtomicAcademicId(
           payload.role === "teacher" ? "teacher" : "student",
           deptCode || "GEN",
-          2026
+          new Date().getFullYear()
         );
         if (atomicId) {
           if (payload.role === "student") studentId = atomicId;
@@ -2700,6 +2703,11 @@ export const supabaseSyncBridge = {
     return supabaseCircuitBreaker.execute(
       async () =>
         withExponentialBackoff(async () => {
+          let resolvedAuthorId = isUuid(notice.author_id) ? notice.author_id : null;
+          if (!resolvedAuthorId) {
+            const { data: userData } = await client.auth.getUser();
+            resolvedAuthorId = userData.user?.id ?? null;
+          }
           const { data, error } = await client
             .from("notices")
             .insert({
@@ -2712,7 +2720,8 @@ export const supabaseSyncBridge = {
               department_name: notice.department_name || "Campus Wide",
               attachments: notice.attachments || [],
               pinned: Boolean(notice.pinned),
-              author_name: notice.author_name || "University Registrar",
+              ...(resolvedAuthorId ? { author_id: resolvedAuthorId } : {}),
+              author_name: notice.author_name || "Institutional Administration",
               views: notice.views ?? 0,
             })
             .select("*")
@@ -2965,16 +2974,101 @@ export const supabaseSyncBridge = {
         supabaseCircuitBreaker.execute(
           async () =>
             withExponentialBackoff(async () => {
-              const { data, error } = await client
-                .from("payments")
-                .select("*")
-                .order("created_at", { ascending: false })
-                .limit(200);
-              if (error) throw error;
-              return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
-                ...row,
-                amount: Number(row.amount || 0),
-              })) as T[];
+              const [paymentsRes, invoicesRes] = await Promise.all([
+                client
+                  .from("payments")
+                  .select("*")
+                  .order("created_at", { ascending: false })
+                  .limit(200),
+                client
+                  .from("student_invoices")
+                  .select("*")
+                  .order("created_at", { ascending: false })
+                  .limit(200),
+              ]);
+              if (paymentsRes.error) throw paymentsRes.error;
+
+              const paymentRows = ((paymentsRes.data ?? []) as Record<string, unknown>[]).map(
+                (row) => ({
+                  ...row,
+                  amount: Number(row.amount || 0),
+                })
+              );
+
+              if (invoicesRes.error || !Array.isArray(invoicesRes.data)) {
+                return paymentRows as T[];
+              }
+
+              const linkedInvoiceIds = new Set<string>();
+              const linkedPaymentIds = new Set<string>();
+              const linkedReceipts = new Set<string>();
+              for (const p of paymentRows) {
+                const rec = p as Record<string, unknown>;
+                if (typeof rec.invoice_id === "string" && rec.invoice_id) {
+                  linkedInvoiceIds.add(rec.invoice_id);
+                }
+                if (typeof rec.id === "string" && rec.id) {
+                  linkedPaymentIds.add(rec.id);
+                }
+                if (typeof rec.receipt_number === "string" && rec.receipt_number) {
+                  linkedReceipts.add(rec.receipt_number);
+                }
+                if (typeof rec.transaction_id === "string" && rec.transaction_id) {
+                  linkedReceipts.add(rec.transaction_id);
+                }
+              }
+
+              const reconciledInvoices: Record<string, unknown>[] = [];
+              for (const inv of invoicesRes.data as Record<string, unknown>[]) {
+                const invId = String(inv.id || "");
+                const invNo = String(inv.invoice_no || "");
+                const invReceipt = inv.receipt_number ? String(inv.receipt_number) : "";
+                const invPaymentId = inv.payment_id ? String(inv.payment_id) : "";
+                const dueAmount = Number(inv.due_amount ?? 0);
+                const status = String(inv.status || "Pending");
+                const isUnpaid =
+                  dueAmount > 0 && (status === "Pending" || status === "Overdue");
+
+                if (!isUnpaid) continue;
+
+                const alreadyRepresented =
+                  (invId && linkedInvoiceIds.has(invId)) ||
+                  (invPaymentId && linkedPaymentIds.has(invPaymentId)) ||
+                  (invNo && linkedReceipts.has(invNo)) ||
+                  (invReceipt && linkedReceipts.has(invReceipt));
+
+                if (alreadyRepresented) continue;
+
+                reconciledInvoices.push({
+                  id: invId,
+                  transaction_id: String(inv.transaction_id || invNo),
+                  user_name: String(inv.student_name || "Student"),
+                  student_id: inv.student_id ? String(inv.student_id) : null,
+                  user_id: inv.student_profile_id ? String(inv.student_profile_id) : undefined,
+                  department_name: String(inv.department_name || "Academic Department"),
+                  semester_name: String(inv.semester_name || "1st Semester"),
+                  type: inv.invoice_type === "late_fine" ? "late_fine" : "student_fee",
+                  amount: dueAmount,
+                  payment_method: "Bank Transfer",
+                  status: status === "Overdue" ? "Overdue" : "Pending",
+                  receipt_number: invReceipt || invNo,
+                  created_at: String(inv.created_at || new Date().toISOString()),
+                  invoice_id: invId,
+                  billing_period: inv.billing_period ? String(inv.billing_period) : null,
+                  enrolled_credits:
+                    inv.enrolled_credits != null ? Number(inv.enrolled_credits) : null,
+                  per_credit_rate:
+                    inv.per_credit_rate != null ? Number(inv.per_credit_rate) : null,
+                });
+              }
+
+              const merged = [...paymentRows, ...reconciledInvoices].sort((a, b) => {
+                const ta = new Date(String((a as Record<string, unknown>).created_at || 0)).getTime();
+                const tb = new Date(String((b as Record<string, unknown>).created_at || 0)).getTime();
+                return tb - ta;
+              });
+
+              return merged as T[];
             }),
           fallback
         ),
@@ -3203,12 +3297,15 @@ export const supabaseSyncBridge = {
               if (error) throw error;
               return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
                 id: String(row.id),
+                studentProfileId: row.student_profile_id
+                  ? String(row.student_profile_id)
+                  : null,
                 studentId: String(row.student_id || ""),
                 studentName: String(row.student_name || ""),
                 departmentCode: String(row.department_code || "CSE"),
                 semesterName: String(row.semester_name || "1st Semester"),
-                cgpa: Number(row.cgpa || 0),
-                maxCredits: Number(row.max_credits || 21),
+                cgpa: Number(row.cgpa ?? 0),
+                maxCredits: Number(row.max_credits ?? 21),
                 items: Array.isArray(row.selected_courses)
                   ? (row.selected_courses as SyncAdvisingItem[])
                   : [],
@@ -3322,6 +3419,8 @@ export const supabaseSyncBridge = {
               if (error) throw error;
               return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
                 id: String(row.id),
+                departmentId: row.department_id ? String(row.department_id) : null,
+                instructorId: row.instructor_id ? String(row.instructor_id) : null,
                 courseCode: String(row.course_code || ""),
                 courseTitle: String(row.course_title || ""),
                 title: String(row.title || ""),
@@ -3763,7 +3862,7 @@ export const supabaseSyncBridge = {
             return (data as Record<string, unknown>[]).map((row) => ({
               id: String(row.id),
               departmentId: row.department_id ? String(row.department_id) : null,
-              courseCode: String(row.course_code || "CSE-3101"),
+              courseCode: String(row.course_code || ""),
               courseTitle: String(row.course_title || row.course_code || "Course"),
               title: String(row.title || "Untitled Document"),
               type: (row.type as SyncCourseMaterial["type"]) || "Slides",
@@ -4307,7 +4406,10 @@ export const supabaseSyncBridge = {
             semester_name: r.semesterName || "1st Semester",
             course_code: r.courseCode,
             course_title: r.courseTitle,
-            credits: r.credits || 3.0,
+            credits:
+              typeof r.credits === "number" && Number.isFinite(r.credits) && r.credits >= 0
+                ? r.credits
+                : 3.0,
             section: r.section || "Section A",
             instructor_name: r.instructorName || "Department Faculty",
             grading_scale: r.gradingScale || "cgpa_4",
@@ -4325,7 +4427,7 @@ export const supabaseSyncBridge = {
             letter_grade: r.letterGrade,
             is_submitted: r.isSubmitted,
             exam_term_id: normalizedExamTermId,
-            exam_term_name: r.examTermName || "Annual Exam 2026",
+            exam_term_name: r.examTermName || `Annual Exam ${new Date().getFullYear()}`,
             is_optional_subject: Boolean(r.isOptionalSubject ?? false),
             cq_passed: r.cqPassed ?? true,
             mcq_passed: r.mcqPassed ?? true,
@@ -5029,9 +5131,7 @@ export const supabaseSyncBridge = {
           query = query.eq("student_profile_id", filters.studentProfileId);
         }
         if (filters?.teacherProfileId && isUuid(filters.teacherProfileId)) {
-          query = query.or(
-            `teacher_profile_id.eq.${filters.teacherProfileId},teacher_profile_id.is.null`
-          );
+          query = query.eq("teacher_profile_id", filters.teacherProfileId);
         }
         const { data, error } = await query;
         if (error || !data) return [];

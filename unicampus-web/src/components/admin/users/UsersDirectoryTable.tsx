@@ -23,6 +23,7 @@ import type { UserRecord } from "./usersData";
 
 interface UserRowProps {
   user: UserRecord;
+  canManage: boolean;
   isPopoverOpen: boolean;
   openUpward?: boolean;
   popoverRef: React.RefObject<HTMLDivElement | null>;
@@ -41,6 +42,7 @@ interface UserRowProps {
 
 const UserTableRow = React.memo(function UserTableRow({
   user,
+  canManage,
   isPopoverOpen,
   openUpward = false,
   popoverRef,
@@ -175,16 +177,18 @@ const UserTableRow = React.memo(function UserTableRow({
                 <FileSearch className="w-3 h-3" />
                 <span>Review</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onApprove?.(user)}
-                title="Approve User"
-                className="px-2 py-1 rounded-lg bg-success hover:bg-success/90 text-on-brand text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <Check className="w-3 h-3" />
-                <span>Approve</span>
-              </button>
-              {user.status === "pending" && (
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => onApprove?.(user)}
+                  title="Approve User"
+                  className="px-2 py-1 rounded-lg bg-success hover:bg-success/90 text-on-brand text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>Approve</span>
+                </button>
+              )}
+              {canManage && user.status === "pending" && (
                 <button
                   type="button"
                   onClick={() => onReject?.(user)}
@@ -198,24 +202,26 @@ const UserTableRow = React.memo(function UserTableRow({
             </div>
           )}
 
-          <button
-            type="button"
-            data-action-trigger="true"
-            onClick={() => onTogglePopover(user.id)}
-            aria-label={`Manage ${user.name}`}
-            className={`min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              isPopoverOpen
-                ? "bg-surface-2 text-brand border border-brand/40"
-                : "text-fg-muted hover:text-fg hover:bg-surface-2"
-            }`}
-            title="Manage User Account"
-          >
-            <MoreVertical className="w-4 h-4" />
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              data-action-trigger="true"
+              onClick={() => onTogglePopover(user.profileId)}
+              aria-label={`Manage ${user.name}`}
+              className={`min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                isPopoverOpen
+                  ? "bg-surface-2 text-brand border border-brand/40"
+                  : "text-fg-muted hover:text-fg hover:bg-surface-2"
+              }`}
+              title="Manage User Account"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         <AnimatePresence>
-          {isPopoverOpen && (
+          {canManage && isPopoverOpen && (
             <motion.div
               ref={popoverRef}
               data-action-menu="true"
@@ -375,6 +381,7 @@ const UserTableRow = React.memo(function UserTableRow({
 
 const UserMobileCard = React.memo(function UserMobileCard({
   user,
+  canManage,
   isPopoverOpen,
   popoverRef,
   onTogglePopover,
@@ -406,15 +413,17 @@ const UserMobileCard = React.memo(function UserMobileCard({
           </div>
         </div>
 
-        <button
-          type="button"
-          data-action-trigger="true"
-          onClick={() => onTogglePopover(user.id)}
-          aria-label={`Manage ${user.name}`}
-          className="min-w-[44px] min-h-[44px] -mr-2 -mt-1 inline-flex items-center justify-center rounded-xl text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-        >
-          <MoreVertical className="w-4 h-4" />
-        </button>
+        {canManage && (
+          <button
+            type="button"
+            data-action-trigger="true"
+            onClick={() => onTogglePopover(user.profileId)}
+            aria-label={`Manage ${user.name}`}
+            className="min-w-[44px] min-h-[44px] -mr-2 -mt-1 inline-flex items-center justify-center rounded-xl text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <MoreVertical className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -452,15 +461,17 @@ const UserMobileCard = React.memo(function UserMobileCard({
             <FileSearch className="w-3.5 h-3.5" />
             <span>Review</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onApprove?.(user)}
-            className="flex-1 min-h-[36px] rounded-lg bg-success hover:bg-success/90 text-on-brand text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>Approve</span>
-          </button>
-          {user.status === "pending" && (
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => onApprove?.(user)}
+              className="flex-1 min-h-[36px] rounded-lg bg-success hover:bg-success/90 text-on-brand text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Approve</span>
+            </button>
+          )}
+          {canManage && user.status === "pending" && (
             <button
               type="button"
               onClick={() => onReject?.(user)}
@@ -478,7 +489,7 @@ const UserMobileCard = React.memo(function UserMobileCard({
         <span className="font-sans shrink-0">{user.lastLogin}</span>
       </div>
 
-      <Collapse open={isPopoverOpen} suppressStackMargin spacingClassName="pt-2">
+      <Collapse open={canManage && isPopoverOpen} suppressStackMargin spacingClassName="pt-2">
         <div
           ref={popoverRef}
           data-action-menu="true"
@@ -597,6 +608,7 @@ interface UsersDirectoryTableProps {
   onReject?: (user: UserRecord) => void;
   onReview?: (user: UserRecord) => void;
   onDelete?: (user: UserRecord) => void;
+  canManageUser?: (profile: UserRecord["profile"]) => boolean;
   currentUserEmail?: string;
   statusSummary?: string;
 }
@@ -622,6 +634,7 @@ export function UsersDirectoryTable({
   onReject,
   onReview,
   onDelete,
+  canManageUser,
   currentUserEmail,
   statusSummary,
 }: UsersDirectoryTableProps) {
@@ -669,9 +682,10 @@ export function UsersDirectoryTable({
             ) : (
               paginatedUsers.map((user, index) => (
                 <UserTableRow
-                  key={user.id}
+                  key={user.profileId}
                   user={user}
-                  isPopoverOpen={openPopoverId === user.id}
+                  canManage={canManageUser ? canManageUser(user.profile) : true}
+                  isPopoverOpen={openPopoverId === user.profileId}
                   openUpward={
                     index >= paginatedUsers.length - 2 &&
                     paginatedUsers.length > 2
@@ -713,9 +727,10 @@ export function UsersDirectoryTable({
         ) : (
           paginatedUsers.map((user) => (
             <UserMobileCard
-              key={user.id}
+              key={user.profileId}
               user={user}
-              isPopoverOpen={openPopoverId === user.id}
+              canManage={canManageUser ? canManageUser(user.profile) : true}
+              isPopoverOpen={openPopoverId === user.profileId}
               popoverRef={popoverRef}
               onTogglePopover={onTogglePopover}
               onEditRole={onEditRole}

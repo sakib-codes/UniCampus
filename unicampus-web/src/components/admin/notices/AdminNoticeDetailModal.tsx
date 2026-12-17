@@ -4,6 +4,25 @@ import { Pin, Paperclip, FileText, Edit3, Trash2 } from "lucide-react";
 import { Button, Modal } from "@/components/ui";
 import type { Notice } from "@/types/admin";
 
+function sanitizeAttachmentUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === "http:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "blob:"
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 interface AdminNoticeDetailModalProps {
   notice: Notice | null;
   canModify?: boolean;
@@ -89,7 +108,8 @@ export function AdminNoticeDetailModal({
                 const name = att.includes("::")
                   ? att.split("::")[0]
                   : att.split("/").pop() || `Attachment ${idx + 1}`;
-                const url = att.includes("::") ? att.split("::")[1] : att;
+                const rawUrl = att.includes("::") ? att.split("::")[1] : att;
+                const safeUrl = sanitizeAttachmentUrl(rawUrl);
                 return (
                   <div
                     key={idx}
@@ -101,14 +121,18 @@ export function AdminNoticeDetailModal({
                         {name}
                       </span>
                     </div>
-                    <a
-                      href={url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-brand hover:underline font-semibold shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded"
-                    >
-                      View / Download
-                    </a>
+                    {safeUrl ? (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-brand hover:underline font-semibold shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded"
+                      >
+                        View / Download
+                      </a>
+                    ) : (
+                      <span className="text-fg-muted shrink-0">Unavailable</span>
+                    )}
                   </div>
                 );
               })}

@@ -1,7 +1,11 @@
 "use client";
 
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { LayoutGrid, Coffee } from "lucide-react";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  getActiveWorkingDayFullNames,
+} from "@/lib/adminSettings";
 import type { ClassRoutine } from "@/types/admin";
 import {
   DAYS_LIST,
@@ -9,14 +13,18 @@ import {
   WeeklyMatrixRow,
 } from "./routineData";
 
+export type WeeklyDayKey = "sun" | "mon" | "tue" | "wed" | "thu" | "fri" | "sat";
+
 export interface WeeklyMatrixViewProps {
   selectedDay?: string;
   routines?: ClassRoutine[];
   departmentLabel?: string;
   semesterLabel?: string;
+  activeDays?: string[];
 }
 
-const DAY_INDEX_TO_KEY: Record<number, "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | undefined> = {
+export const DAY_INDEX_TO_KEY: Record<number, WeeklyDayKey | undefined> = {
+  0: "sun",
   1: "mon",
   2: "tue",
   3: "wed",
@@ -24,6 +32,17 @@ const DAY_INDEX_TO_KEY: Record<number, "mon" | "tue" | "wed" | "thu" | "fri" | "
   5: "fri",
   6: "sat",
 };
+
+function dayNameToKey(dayName: string): WeeklyDayKey {
+  const short = dayName.trim().toLowerCase().slice(0, 3);
+  if (short === "sun") return "sun";
+  if (short === "mon") return "mon";
+  if (short === "tue") return "tue";
+  if (short === "wed") return "wed";
+  if (short === "thu") return "thu";
+  if (short === "fri") return "fri";
+  return "sat";
+}
 
 const MatrixSlotCell = memo(function MatrixSlotCell({ val }: { val: string }) {
   const isLab = val.includes("(Lab)");
@@ -66,17 +85,23 @@ const MatrixSlotCell = memo(function MatrixSlotCell({ val }: { val: string }) {
 
 const MatrixTableRow = memo(function MatrixTableRow({
   row,
+  displayedDays,
 }: {
   row: WeeklyMatrixRow;
+  displayedDays: readonly string[];
 }) {
-  const isBreakRow = row.mon === "Break";
+  const activeDayKeys = displayedDays.map(dayNameToKey);
+  const isBreakRow =
+    activeDayKeys.some((key) => row[key] === "Break") ||
+    row.sun === "Break" ||
+    row.mon === "Break";
   if (isBreakRow) {
     return (
       <tr className="bg-warning-light/40 border-y border-warning/25">
         <td className="py-2.5 px-3 font-sans tabular-nums text-xs font-semibold text-warning whitespace-nowrap bg-warning-light/60">
           {row.time}
         </td>
-        <td colSpan={DAYS_LIST.length} className="py-2.5 px-4 text-center">
+        <td colSpan={displayedDays.length} className="py-2.5 px-4 text-center">
           <span className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-warning">
             <Coffee className="w-3.5 h-3.5" aria-hidden="true" />
             Midday Recess &amp; Campus Prayer Break (All Departments)
@@ -91,14 +116,8 @@ const MatrixTableRow = memo(function MatrixTableRow({
       <td className="py-3 px-3 font-sans tabular-nums text-xs font-semibold text-fg-muted whitespace-nowrap bg-surface-2/40">
         {row.time}
       </td>
-      {DAYS_LIST.map((day) => {
-        const slotKey = day.toLowerCase().slice(0, 3) as
-          | "mon"
-          | "tue"
-          | "wed"
-          | "thu"
-          | "fri"
-          | "sat";
+      {displayedDays.map((day) => {
+        const slotKey = dayNameToKey(day);
         return <MatrixSlotCell key={day} val={row[slotKey] || "-"} />;
       })}
     </tr>
@@ -108,9 +127,33 @@ const MatrixTableRow = memo(function MatrixTableRow({
 export const WeeklyMatrixView = memo(function WeeklyMatrixView({
   selectedDay,
   routines,
-  departmentLabel = "CSE",
-  semesterLabel = "6th Semester",
+  departmentLabel = "Academic Unit",
+  semesterLabel = "Current Term",
+  activeDays,
 }: WeeklyMatrixViewProps) {
+  const [settingsDays, setSettingsDays] = useState<string[]>(() =>
+    getActiveWorkingDayFullNames()
+  );
+
+  useEffect(() => {
+    const syncDays = () => {
+      setSettingsDays(getActiveWorkingDayFullNames());
+    };
+    queueMicrotask(syncDays);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncDays);
+    window.addEventListener("storage", syncDays);
+    return () => {
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncDays);
+      window.removeEventListener("storage", syncDays);
+    };
+  }, []);
+
+  const displayedDays = useMemo<readonly string[]>(() => {
+    if (activeDays && activeDays.length > 0) return activeDays;
+    if (settingsDays.length > 0) return settingsDays;
+    return DAYS_LIST;
+  }, [activeDays, settingsDays]);
+
   const rows = useMemo<WeeklyMatrixRow[]>(() => {
     if (routines === undefined) {
       return WEEKLY_TIME_GRID_SLOTS;
@@ -124,6 +167,7 @@ export const WeeklyMatrixView = memo(function WeeklyMatrixView({
       const timeKey = `${r.start_time} – ${r.end_time}`;
       const existing = byTime.get(timeKey) || {
         time: timeKey,
+        sun: "-",
         mon: "-",
         tue: "-",
         wed: "-",
@@ -134,9 +178,9 @@ export const WeeklyMatrixView = memo(function WeeklyMatrixView({
       const dayKey = DAY_INDEX_TO_KEY[r.day_of_week];
       if (dayKey) {
         const isLab =
-          r.room.toLowerCase().includes("lab") ||
-          r.subject_code.toLowerCase().includes("lab");
-        existing[dayKey] = `${r.subject_code}${isLab ? " (Lab)" : ""}`;
+          (r.room ?? "").toLowerCase().includes("lab") ||
+          (r.subject_code ?? "").toLowerCase().includes("lab");
+        existing[dayKey] = `${r.subject_code ?? ""}${isLab ? " (Lab)" : ""}`;
       }
       byTime.set(timeKey, existing);
     }
@@ -186,7 +230,7 @@ export const WeeklyMatrixView = memo(function WeeklyMatrixView({
                   <th className="py-3 px-3 font-sans text-xs font-semibold text-fg w-36 whitespace-nowrap">
                     Time Slot
                   </th>
-                  {DAYS_LIST.map((day) => (
+                  {displayedDays.map((day) => (
                     <th
                       key={day}
                       className={`py-3 px-3 font-sans text-xs font-semibold whitespace-nowrap ${
@@ -200,7 +244,11 @@ export const WeeklyMatrixView = memo(function WeeklyMatrixView({
               </thead>
               <tbody className="divide-y divide-line text-xs">
                 {rows.map((row) => (
-                  <MatrixTableRow key={row.time} row={row} />
+                  <MatrixTableRow
+                    key={row.time}
+                    row={row}
+                    displayedDays={displayedDays}
+                  />
                 ))}
               </tbody>
             </table>

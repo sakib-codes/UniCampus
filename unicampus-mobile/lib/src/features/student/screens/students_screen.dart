@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import 'package:flutter/services.dart';
 import '../../../core/models/mock_data.dart';
 import '../../../core/models/user_role.dart';
@@ -9,11 +10,59 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
+import '../../../widgets/common/uc_empty_state.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../messages/screens/chat_thread_screen.dart';
 
 class StudentsScreen extends StatefulWidget {
   const StudentsScreen({super.key});
+
+  @visibleForTesting
+  static List<UserProfile> filterClassmates(
+    List<UserProfile> directory,
+    UserProfile currentUser,
+  ) {
+    final uid = currentUser.id.trim();
+    final userDeptId = (currentUser.departmentId ?? '').trim();
+    final userDeptCode = (currentUser.departmentCode ?? '').trim().toLowerCase();
+    final userDeptName = currentUser.department.trim().toLowerCase();
+    final userProgId = (currentUser.programId ?? '').trim();
+
+    return directory.where((p) {
+      if (p.role != UserRole.student) return false;
+      if (uid.isNotEmpty && p.id.trim() == uid) return false;
+
+      final pDeptId = (p.departmentId ?? '').trim();
+      final pDeptCode = (p.departmentCode ?? '').trim().toLowerCase();
+      final pDeptName = p.department.trim().toLowerCase();
+
+      if (userDeptId.isNotEmpty) {
+        if (pDeptId.isNotEmpty) {
+          if (pDeptId != userDeptId) return false;
+        } else if (userDeptCode.isNotEmpty && pDeptCode.isNotEmpty) {
+          if (pDeptCode != userDeptCode) return false;
+        } else if (userDeptName.isNotEmpty &&
+            userDeptName != 'general' &&
+            pDeptName.isNotEmpty) {
+          if (pDeptName != userDeptName) return false;
+        } else {
+          return false;
+        }
+      } else if (userDeptCode.isNotEmpty && pDeptCode.isNotEmpty) {
+        if (pDeptCode != userDeptCode) return false;
+      } else if (userDeptName.isNotEmpty &&
+          userDeptName != 'general' &&
+          pDeptName.isNotEmpty) {
+        if (pDeptName != userDeptName) return false;
+      }
+
+      final pProgId = (p.programId ?? '').trim();
+      if (userProgId.isNotEmpty && pProgId.isNotEmpty && pProgId != userProgId) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
 
   @override
   State<StudentsScreen> createState() => _StudentsScreenState();
@@ -24,13 +73,13 @@ class _StudentsScreenState extends State<StudentsScreen> {
   List<String> _filters = [
     'All Peers',
     'Online Now',
-    'Batch 2023',
   ];
 
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   List<PeerStudent> _peers = List.from(MockData.peers);
   bool _isLoading = false;
+  String? _loadError;
 
   @override
   void initState() {
@@ -44,21 +93,28 @@ class _StudentsScreenState extends State<StudentsScreen> {
   Future<void> _loadDirectory() async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
-    final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
-    setState(() => _isLoading = true);
+    final currentUser = AuthController.instance.user.copyWith(
+      id: supabase.currentUser?.id ?? AuthController.instance.user.id,
+    );
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final dir = await supabase.getCampusDirectory();
       if (!mounted) return;
-      final students = dir
-          .where((p) => p.role == UserRole.student && p.id != uid)
+      final students = StudentsScreen.filterClassmates(dir, currentUser)
           .map(PeerStudent.fromSupabase)
           .toList();
       final batches = students.map((s) => s.batch).toSet().toList()..sort();
       setState(() {
         _peers = students;
         _filters = ['All Peers', 'Online Now', ...batches.take(4)];
+        _loadError = null;
       });
-    } catch (_) {
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = 'Could not load classmates directory: $e');
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -89,11 +145,18 @@ class _StudentsScreenState extends State<StudentsScreen> {
       return matchesFilter && matchesQuery;
     }).toList();
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('CSE Classmates Directory'),
-      ),
+    final deptCode = AuthController.instance.user.departmentCode?.trim();
+    final appBarTitle = (deptCode != null && deptCode.isNotEmpty)
+        ? '$deptCode Classmates Directory'
+        : 'Classmates Directory';
+
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(appBarTitle),
+        ),
       body: Column(
         children: [
           // Search Input
@@ -146,8 +209,16 @@ class _StudentsScreenState extends State<StudentsScreen> {
           // Peers List
           Expanded(
             child: _isLoading && _peers.isEmpty
-                ? const Center(child: CircularProgressIndicator())
-                : filteredPeers.isEmpty
+                ? const UcLoadingIndicator()
+                : (_loadError != null && _peers.isEmpty)
+                    ? UcEmptyState(
+                        icon: Icons.error_outline,
+                        title: 'Unable to Load Directory',
+                        subtitle: _loadError!,
+                        actionLabel: 'Retry',
+                        onAction: _loadDirectory,
+                      )
+                    : filteredPeers.isEmpty
                     ? Center(
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.all(AppSpacing.lg),
@@ -184,6 +255,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -260,7 +332,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       fontStyle: FontStyle.italic,
                       color: colors.brand,
                     ),
@@ -325,7 +397,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
       BuildContext context, PeerStudent student, AppColors colors) {
     final email = (student.email != null && student.email!.isNotEmpty)
         ? student.email!
-        : '${student.name.toLowerCase().replaceAll(" ", ".")}@student.dcc.edu.bd';
+        : 'Not provided';
 
     showModalBottomSheet(
       context: context,
@@ -514,7 +586,7 @@ class _StudentsScreenState extends State<StudentsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(label, style: TextStyle(fontSize: 11, color: colors.fgMuted)),
+              Text(label, style: TextStyle(fontSize: 12, color: colors.fgMuted)),
               const SizedBox(height: 2),
               Text(
                 value,

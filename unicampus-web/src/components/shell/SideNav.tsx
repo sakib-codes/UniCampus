@@ -17,6 +17,7 @@ import {
   hasAnyOpenOrHybridAdvising,
   isNavItemActive,
   resolveNavBadge,
+  type LiveNavBadgeCounts,
   type NavItem,
   type PortalRole,
 } from "@/lib/navigation";
@@ -55,7 +56,7 @@ export const NAV_GROUPS: Record<
     {
       key: "operations",
       label: "Operations",
-      ids: ["certificates", "notices", "finance", "analytics", "settings"],
+      ids: ["certificates", "notices", "finance", "analytics", "messages", "settings"],
     },
   ],
   student: [
@@ -89,6 +90,7 @@ interface SideNavProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   pendingCount: number;
+  liveCounts?: LiveNavBadgeCounts;
 }
 
 export function SideNav({
@@ -96,6 +98,7 @@ export function SideNav({
   collapsed,
   onToggleCollapse,
   pendingCount,
+  liveCounts,
 }: SideNavProps) {
   const pathname = usePathname();
   const router = useRouter();
@@ -228,10 +231,10 @@ export function SideNav({
 
   const defaultName =
     role === "admin"
-      ? "Syed Tariqul Islam"
+      ? "Administrator"
       : role === "teacher"
-      ? "Dr. Asif Rahman"
-      : "Sakib Ahmed";
+      ? "Faculty"
+      : "Student";
 
   const rawDisplayName = currentUser?.full_name || defaultName;
   const displayName =
@@ -324,7 +327,7 @@ export function SideNav({
           {(() => {
             const renderNavItem = (item: NavItem) => {
               const isActive = isNavItemActive(pathname, item.href, item.exact);
-              const badgeText = resolveNavBadge(item.badgeKey, role, pendingCount);
+              const badgeText = resolveNavBadge(item.badgeKey, role, pendingCount, liveCounts);
               const isRestrictedForDept = Boolean(isDeptAdmin && item.superAdminOnly);
               const Icon = item.icon;
 

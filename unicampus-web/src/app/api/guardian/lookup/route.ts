@@ -205,8 +205,7 @@ export async function POST(req: NextRequest) {
         .limit(100),
       supabaseAdmin
         .from("exam_terms")
-        .select("id, name, exam_type, academic_year, is_published")
-        .eq("is_published", true),
+        .select("id, name, exam_type, academic_year, is_published"),
       supabaseAdmin
         .from("student_grades")
         .select(
@@ -244,12 +243,12 @@ export async function POST(req: NextRequest) {
       supabaseAdmin
         .from("notices")
         .select(
-          "id, title, body, category, target_role, department_name, pinned, created_at, author_name"
+          "id, title, body, category, target_role, department_id, department_name, pinned, created_at, author_name"
         )
         .in("target_role", ["all", "student"])
         .order("pinned", { ascending: false })
         .order("created_at", { ascending: false })
-        .limit(6),
+        .limit(25),
     ]);
 
     // Also pick up any alerts keyed only by student_id or guardian_phone if student_profile_id was null
@@ -281,11 +280,16 @@ export async function POST(req: NextRequest) {
     const absentAlerts = Array.from(alertMap.values());
 
     const publishedTermIds = new Set<string>();
+    const unpublishedTermNames = new Set<string>();
     const termNameMap = new Map<string, string>();
     for (const t of (termsRes.data as Record<string, unknown>[]) || []) {
       const tid = String(t.id);
-      publishedTermIds.add(tid);
-      if (t.name) termNameMap.set(tid, String(t.name));
+      if (t.is_published) {
+        publishedTermIds.add(tid);
+        if (t.name) termNameMap.set(tid, String(t.name));
+      } else if (t.name) {
+        unpublishedTermNames.add(String(t.name).trim().toLowerCase());
+      }
     }
 
     const gradesByChild: Record<string, GuardianPublishedGrade[]> = {};
@@ -297,6 +301,12 @@ export async function POST(req: NextRequest) {
       if (termId && !publishedTermIds.has(termId)) {
         continue;
       }
+      if (!termId && g.exam_term_name) {
+        const nameLower = String(g.exam_term_name).trim().toLowerCase();
+        if (unpublishedTermNames.has(nameLower)) {
+          continue;
+        }
+      }
       const pid = g.student_profile_id ? String(g.student_profile_id) : "";
       if (!pid || !gradesByChild[pid]) continue;
       gradesByChild[pid].push({
@@ -304,7 +314,15 @@ export async function POST(req: NextRequest) {
         student_profile_id: pid,
         course_code: String(g.course_code || ""),
         course_title: String(g.course_title || ""),
-        credits: Number(g.credits ?? 3),
+        credits:
+          g.credits !== null &&
+          g.credits !== undefined &&
+          Number.isFinite(Number(g.credits)) &&
+          Number(g.credits) >= 0
+            ? Number(g.credits)
+            : g.grading_scale === "gpa_5"
+            ? 0
+            : 3,
         total: Number(g.total ?? 0),
         gpa: Number(g.gpa ?? 0),
         letter_grade: String(g.letter_grade || "F"),
@@ -421,13 +439,45 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const childDeptIds = new Set(
+      children
+        .map((c) => c.department_id)
+        .filter((id): id is string => Boolean(id))
+    );
+    const childDeptNames = new Set(
+      children
+        .map((c) => (c.department_name || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+
+    const scopedNotices = ((noticesRes.data as Record<string, unknown>[]) || [])
+      .filter((n) => {
+        const rawStatus = (n as { status?: string }).status;
+        if (rawStatus === "Draft" || rawStatus === "Archived") return false;
+        const deptId = n.department_id ? String(n.department_id) : null;
+        if (deptId) return childDeptIds.has(deptId);
+        const deptName = n.department_name
+          ? String(n.department_name).trim().toLowerCase()
+          : "";
+        if (
+          !deptName ||
+          deptName === "campus wide" ||
+          deptName === "all departments" ||
+          deptName === "general"
+        ) {
+          return true;
+        }
+        return childDeptNames.has(deptName);
+      })
+      .slice(0, 6);
+
     return NextResponse.json({
       children,
       absentAlerts,
       gradesByChild,
       attendanceByChild,
       feesByChild,
-      notices: noticesRes.data ?? [],
+      notices: scopedNotices,
     });
   } catch (err) {
     return NextResponse.json(

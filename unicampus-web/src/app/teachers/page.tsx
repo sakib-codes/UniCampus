@@ -157,7 +157,6 @@ export default function TeachersPage() {
       if (activeCategory === "all") return true;
       if (activeCategory === "leadership") return member.category === "leadership" || Boolean(member.isLeadership);
       if (activeCategory === "available") return member.status === "In Office" || member.status === "Online Consultation";
-      if (activeCategory === "CSE") return member.departmentCode === "CSE" || member.departmentCode === "AI";
       return member.departmentCode.toUpperCase() === activeCategory.toUpperCase();
     });
   }, [allFaculty, searchQuery, activeCategory]);
@@ -168,10 +167,13 @@ export default function TeachersPage() {
   }, [filteredFaculty]);
 
   const academicFaculty = useMemo(() => {
-    return isDemoMode
+    const showLeadershipSection =
+      (activeCategory === "all" || activeCategory === "leadership") &&
+      executiveLeaders.length > 0;
+    return showLeadershipSection
       ? filteredFaculty.filter((f) => !f.isLeadership)
       : filteredFaculty;
-  }, [filteredFaculty, isDemoMode]);
+  }, [activeCategory, executiveLeaders.length, filteredFaculty]);
 
   // Quick statistics
   const stats = useMemo(() => {

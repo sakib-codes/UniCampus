@@ -1,11 +1,11 @@
 # UniCampus Web — Route, Component & Architecture Context
 
 > **Framework:** Next.js 16.4.6 (App Router) • React 19.2.8 • Tailwind CSS v4 • TypeScript 5  
-> **Directives:** [`AGENTS.md`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-web/AGENTS.md) • **Master Router:** [`../AGENTS.md`](file:///home/sakib360/Documents/GitHub/UniCampus/AGENTS.md)
+> **Directives:** [`AGENTS.md`](./AGENTS.md) • **Master Router:** [`../AGENTS.md`](../AGENTS.md)
 
 ---
 
-## 1. Route Inventory & Access Matrix (47 Pages + 16 APIs)
+## 1. Route Inventory & Access Matrix (47 Pages + 18 APIs)
 
 ### Student, Public & Auth Routes (23 `page.tsx`)
 | Route | Component File | Description & Key Features | Gate / Layout |
@@ -21,7 +21,7 @@
 | `/dashboard/progress` | `src/app/dashboard/progress/page.tsx` | Live CGPA/BD GPA 5.00 radial gauge, credit audit, SGPA spline, GPA simulator | `AppShell` (Student) |
 | `/profile` | `src/app/profile/page.tsx` | Student dossier, `AcademicIdCard`, `ExamAdmitCardModal`, `student_affiliations`, edit modal | `AppShell` (Student) |
 | `/routine` | `src/app/routine/page.tsx` | Dual-view timetable, `meeting_url` links (materials fallback), `.ics` export, `SectionSwapRequestsPanel` | `AppShell` (Student) |
-| `/notices` & `/notices/[id]` | `src/app/notices/page.tsx`, `src/app/notices/[id]/page.tsx` | Full-bleed 2-pane circular studio & detail reader with live attachments and bookmarks | `AppShell` (Student / All) |
+| `/notices` & `/notices/[id]` | `src/app/notices/page.tsx`, `src/app/notices/[id]/page.tsx` | Full-bleed 2-pane circular studio & detail reader with live attachments and bookmarks | `AppShell` (Student) |
 | `/students` | `src/app/students/page.tsx` | Live student directory with batch/department filters, peer dossier modal & invite | `AppShell` (Student / Faculty) |
 | `/teachers` & `/teachers/[id]` | `src/app/teachers/page.tsx`, `src/app/teachers/[id]/page.tsx` | Live faculty directory, office availability pills, consultation hours & courses taught | `AppShell` (Student / Faculty) |
 | `/materials` | `src/app/materials/page.tsx` | Course materials vault with live download counter, preview modal & `.TXT` index export | `AppShell` (Student) |
@@ -63,14 +63,15 @@
 | `/teacher/assignments` | `src/app/teacher/assignments/page.tsx` | Assignment builder, submission file review & grading studio | `TeacherRoleGate` |
 | `/teacher/payroll` | `src/app/teacher/payroll/page.tsx` | Live `teacher_wages` & `base_salary` ledger, `SalarySlipModal` & `PayoutPreferencesForm` | `TeacherRoleGate` |
 
-### API Endpoints (`src/app/api/*` — 16 `route.ts`)
+### API Endpoints (`src/app/api/*` — 18 `route.ts`)
 | Endpoint | Purpose & Auth / Gate |
 |---|---|
 | `/api/health` | Runtime readiness probe (`supabase-live` vs `local-sandbox` mode & Redis/DB checks) |
 | `/api/admin/finance/gateway-status` | Admin-only (`401`/`403`) masked bKash & SSLCommerz env readiness status |
-| `/api/admin/users/reset-password` | Verified-admin password reset endpoint (`service_role`) |
+| `/api/admin/users/reset-password` | Verified-admin password reset endpoint (`service_role`, `evaluateAdminApiAccess` + `canAdminResetTargetPassword`) |
 | `/api/auth/otp/send`, `/api/auth/otp/verify` | Rate-limited 6-digit email/phone OTP dispatch (Resend / SMS; `503` unconfigured in prod) & verification |
 | `/api/guardian/lookup`, `/api/guardian/ack-alert` | Public rate-limited guardian phone lookup & absent-alert acknowledgement (`service_role`) |
+| `/api/push/send`, `/api/push/subscribe` | Web Push subscription & role/department notification dispatch |
 | `/api/register/complete`, `/api/register/status`, `/api/register/resubmit` | Server-side registration completion, status lookup & dossier resubmission (`service_role`) |
 | `/api/payments/bkash/create`, `/api/payments/bkash/execute`, `/api/payments/bkash/callback` | bKash Tokenized Checkout create/execute/callback verification (`503` unconfigured in prod) |
 | `/api/payments/sslcommerz/init`, `/api/payments/sslcommerz/callback` | SSLCommerz init & `validatorserverAPI.php` callback settlement (`503` unconfigured in prod) |
@@ -80,20 +81,21 @@
 
 ## 2. Component Hierarchy & Modular Directory
 
-- **`src/components/shell/`**: `PortalShell.tsx` enforces 3 container tiers: **Tier 1** (`w-full p-0` edge-to-edge when `isMessages` on `/messages` or `isFullBleed` on `/notices`), **Tier 2** (`max-w-[1600px]` for `pathname.startsWith("/admin")` + 19 `WIDE_WORKSPACE_ROUTES`), and **Tier 3** (`max-w-[1240px]` for standard routes). Also `SideNav.tsx`, `TopBar.tsx`, `BottomTabs.tsx`, `NotificationsMenu.tsx`, `AccountMenu.tsx`, `MoreSheet.tsx`.
+- **`src/components/shell/`**: `PortalShell.tsx` wraps `<LanguageProvider>`, enforces 3 container tiers (**Tier 1** `w-full p-0` edge-to-edge when `isMessages` on `/messages` or `isFullBleed` on `/notices`, **Tier 2** `max-w-[1600px]` for `pathname.startsWith("/admin")` + `19` `WIDE_WORKSPACE_ROUTES`, **Tier 3** `max-w-[1240px]` for standard routes), and wires `liveCounts` (`pendingApprovals`, `unreadMessages`, `unreadNotices`, `hasLiveAttendance`) to `SideNav`/`BottomTabs`. Also `SideNav.tsx`, `TopBar.tsx` (with `<BilingualToggle>`), `BottomTabs.tsx`, `NotificationsMenu.tsx`, `AccountMenu.tsx`, `MoreSheet.tsx`.
 - **`src/components/ui/`**: `Avatar`, `Badge`, `BilingualToggle`, `Button` (`buttonVariants`), `Card`, `Chip`, `cn`, `Collapse`, `DataTable`, `EmptyState`, `ListRow`, `Modal`, `MotionSection`, `PageHeader`, `Select`, `Sheet`, `Skeleton`, `Stat`, `Tabs`, `Toast`.
-- **`src/components/layout/` & `src/components/common/`**: `AppShell.tsx`, `StudentRoleGate.tsx`, `AcademicIdCard.tsx`, `CampusLottie.tsx`, `ExamAdmitCardModal.tsx`, `IdCardStatusWidget.tsx`, `CommandPalette.tsx`, `KeyboardShortcutsModal.tsx`, `MessagingDrawer.tsx`, `ThemeToggle.tsx`, `SystemNotificationViewport.tsx`.
-- **Feature Modules (`src/components/`)**: `admin/{departments,finance,notices,programs,routine,settings,users}/`, `advising/`, `attendance/`, `inquiries/` (`StudentInquiryModal.tsx`), `landing/`, `materials/`, `messages/` (`ActiveCallModal.tsx`, `ChatHeader.tsx`, `MessageStream.tsx`, `ThreadInfoDrawer.tsx`, etc.), `notices/` (`NoticeboardContent.tsx`, `NoticeInboxRow.tsx`, `NoticeCircularCanvas.tsx`), `payments/`, `profile/` (`StudentEditProfileModal.tsx`), `progress/`, `register/`, `routine/` (incl. `SectionSwapRequestsPanel.tsx`), `settings/`, `students/`, `teacher/{attendance,dashboard,grades,payroll}/`.
+- **`src/components/layout/` & `src/components/common/`**: `AppShell.tsx`, `StudentRoleGate.tsx`, `TeacherRoleGate.tsx`, `AdminRoleGate.tsx` (`rejected` + `rejection_reason` + `suspended` + `pending` states), `AcademicIdCard.tsx`, `CampusLottie.tsx`, `ExamAdmitCardModal.tsx`, `IdCardStatusWidget.tsx`, `CommandPalette.tsx`, `KeyboardShortcutsModal.tsx`, `MessagingDrawer.tsx`, `ThemeToggle.tsx`, `SystemNotificationViewport.tsx`.
+- **Feature Modules (`src/components/`)**: `admin/{departments,finance,notices,programs,routine,settings,users}/`, `advising/`, `attendance/`, `bits/`, `icons/`, `inquiries/` (`StudentInquiryModal.tsx`), `landing/`, `materials/`, `messages/` (`ActiveCallModal.tsx`, `ChatHeader.tsx`, `MessageStream.tsx`, `ThreadInfoDrawer.tsx`, etc.), `notices/` (`NoticeboardContent.tsx`, `NoticeInboxRow.tsx`, `NoticeCircularCanvas.tsx`), `payments/`, `profile/` (`StudentEditProfileModal.tsx`), `progress/` (incl. `progressHelpers.ts` scale-aware published grade evaluator), `register/`, `routine/` (incl. `SectionSwapRequestsPanel.tsx`, `WeeklyMatrixView.tsx` Sun–Thu), `settings/`, `splash/`, `students/`, `teacher/{attendance,dashboard,grades,payroll}/`.
 
 ---
 
 ## 3. State, Services, Proxy & 3P Live Mode Gating
 
 - **`src/proxy.ts`**: Next.js 16 Proxy enforcing Token Bucket / Upstash Redis API rate limits and `@supabase/ssr` `getUser()` + `public.profiles` role/approval checks in Live Mode.
+- **`src/lib/i18n/` & `src/context/LanguageContext.tsx`**: Portal-wide EN / বাংলা (`bn`) localization dictionaries (`dictionaries.ts`, `index.ts`) and `<LanguageProvider>`.
 - **`src/lib/supabase/`**: `client.ts`, `server.ts`, `syncBridge.ts`, `invoiceSync.ts`, `paymentSettlement.ts`, `registrationServerHelpers.ts`.
 - **`src/lib/scalability/`**: `rateLimiter.ts`, `queryCache.ts` (SWR + singleflight), `resilience.ts` (jitter backoff, circuit breaker, idempotency).
 - **`src/lib/services/`**: `adminService.ts`, `advisingService.ts`, `assignmentService.ts`, `bdEducationService.ts`, `idCardService.ts`, `materialsService.ts`, `messagesService.ts`, `studentPaymentService.ts`, `teacherService.ts`.
-- **Core Engines (`src/lib/`)**: `academicPrograms.ts`, `academicIdGenerator.ts`, `activeIdentity.ts`, `adminSettings.ts`, `attendanceService.ts`, `canonicalCampus.ts`, `gradingEngine.ts`, `navigation.ts`, `noticeData.ts`, `programTerminology.ts`, `systemNotifications.ts`, `themeTransition.ts`.
+- **Core Engines (`src/lib/`)**: `academicPrograms.ts`, `academicIdGenerator.ts`, `activeIdentity.ts`, `adminSettings.ts`, `attendanceService.ts`, `canonicalCampus.ts`, `financeUtils.ts`, `gradingEngine.ts`, `navigation.ts`, `noticeData.ts`, `programTerminology.ts`, `pushNotifications.ts`, `routeAccess.ts`, `systemNotifications.ts`, `tabulationUtils.ts`, `themeTransition.ts`.
 - **3P Live Mode Gating**: `ActiveCallModal` WebRTC triggers hidden via `callsEnabled={isDemoMode}` on `/messages`; unconfigured Microsoft 365 SSO hidden/blocked in Live Mode on `/login`; `GatewayConfigPanel` fetches `/api/admin/finance/gateway-status` and disables `stu-sandbox-*` mock IPN writes in Live Mode; unconfigured payment/OTP routes return HTTP `503`.
 
 ---
@@ -103,9 +105,9 @@
 cd unicampus-web
 npx tsc --noEmit                               # Typecheck (0 errors)
 npm run lint                                   # ESLint (0 errors)
-npm run test                                   # Vitest: 5 files / 51 tests in src/__tests__/
+npm run test                                   # Vitest: 19 files / 162 tests in src/__tests__/
 npm run build                                  # Next.js 16 production build
 npx playwright install --with-deps chromium
-npm run test:e2e                               # Playwright smoke suite: e2e/smoke.spec.ts (3 tests)
+npm run test:e2e                               # Playwright E2E suite: e2e/ (22 files incl. f1–f8, tier3, tier4, smoke.spec.ts)
 ```
-CI workflow `.github/workflows/ci.yml` (`web` job on Node `24`) runs `npm ci`, `npx tsc --noEmit`, `npm run lint`, `npm run test`, `npm run build`, and `npm run test:e2e`.
+CI workflow `.github/workflows/ci.yml` (`web` job on Node `24`) runs `npm ci`, `npx tsc --noEmit`, `npm run lint`, `npm run test`, `npm run build`, and `npm run test:e2e`. Default `supabase-live` smoke gate: `6 passed, 91 skipped, 0 failed`; `local-sandbox` baseline (`68 passed, 2 skipped, 27 failed`) targets 6/7 Demo-Mode `src/` files in M6 Phase 1.

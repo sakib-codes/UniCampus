@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ArrowRight, CheckCheck } from "lucide-react";
@@ -15,6 +15,8 @@ interface NotificationsMenuProps {
   role: PortalRole;
   isSuperAdmin?: boolean;
   activeScopeLabel?: string;
+  scopedDeptId?: string | null;
+  scopedDeptName?: string | null;
 }
 
 interface NotificationItem {
@@ -37,14 +39,24 @@ function formatRelativeTime(iso?: string): string {
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
+const emptySubscribe = () => () => {};
+
 export function NotificationsMenu({
   role,
   isSuperAdmin = false,
   activeScopeLabel = "All Departments",
+  scopedDeptId = null,
+  scopedDeptName = null,
 }: NotificationsMenuProps) {
   const isLive = supabaseSyncBridge.isLive();
+  const isMounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
   const [open, setOpen] = useState(false);
   const [liveItems, setLiveItems] = useState<NotificationItem[]>([]);
+  const [demoTick, setDemoTick] = useState(0);
   const [hasUnread, setHasUnread] = useState(!isLive);
   const containerRef = useRef<HTMLDivElement>(null);
   const bellRef = useRef<BellIconHandle>(null);
@@ -54,6 +66,16 @@ export function NotificationsMenu({
     if (!isLive) return;
     const next: NotificationItem[] = [];
 
+    const matchesScopedDept = (deptId?: string | null, deptName?: string | null) => {
+      if (!scopedDeptId || scopedDeptId === "all") return true;
+      if (deptId) return deptId === scopedDeptId;
+      const cleanName = (deptName || "").trim().toLowerCase();
+      if (!cleanName || cleanName === "campus wide" || cleanName === "all departments" || cleanName === "general") {
+        return true;
+      }
+      return Boolean(scopedDeptName && cleanName === scopedDeptName.trim().toLowerCase());
+    };
+
     if (role === "admin") {
       const pending = adminService
         .getProfiles()
@@ -61,7 +83,8 @@ export function NotificationsMenu({
           (p) =>
             !p.is_approved &&
             p.account_status !== "rejected" &&
-            p.account_status !== "suspended"
+            p.account_status !== "suspended" &&
+            (!scopedDeptId || scopedDeptId === "all" || p.department_id === scopedDeptId)
         ).length;
       if (pending > 0) {
         next.push({
@@ -73,7 +96,10 @@ export function NotificationsMenu({
           href: "/admin/users",
         });
       }
-      const notices = adminService.getNotices().slice(0, 3);
+      const notices = adminService
+        .getNotices()
+        .filter((n) => matchesScopedDept(n.department_id, n.department_name))
+        .slice(0, 3);
       notices.forEach((n) => {
         next.push({
           id: `adm-notice-${n.id}`,
@@ -152,18 +178,28 @@ export function NotificationsMenu({
 
     setLiveItems(next);
     setHasUnread(next.length > 0);
-  }, [isLive, role]);
+  }, [isLive, role, scopedDeptId, scopedDeptName]);
 
   useEffect(() => {
-    if (!isLive) return;
-    queueMicrotask(buildLiveNotifications);
-    window.addEventListener("unicampus:profiles-updated", buildLiveNotifications);
-    window.addEventListener("unicampus:notices-updated", buildLiveNotifications);
-    window.addEventListener("unicampus:assignments-updated", buildLiveNotifications);
+    const handleSync = () => {
+      if (isLive) {
+        buildLiveNotifications();
+      } else {
+        setDemoTick((t) => t + 1);
+      }
+    };
+    if (isLive) {
+      queueMicrotask(buildLiveNotifications);
+    }
+    window.addEventListener("unicampus:profiles-updated", handleSync);
+    window.addEventListener("unicampus:notices-updated", handleSync);
+    window.addEventListener("unicampus:assignments-updated", handleSync);
+    window.addEventListener("unicampus:departments-updated", handleSync);
     return () => {
-      window.removeEventListener("unicampus:profiles-updated", buildLiveNotifications);
-      window.removeEventListener("unicampus:notices-updated", buildLiveNotifications);
-      window.removeEventListener("unicampus:assignments-updated", buildLiveNotifications);
+      window.removeEventListener("unicampus:profiles-updated", handleSync);
+      window.removeEventListener("unicampus:notices-updated", handleSync);
+      window.removeEventListener("unicampus:assignments-updated", handleSync);
+      window.removeEventListener("unicampus:departments-updated", handleSync);
     };
   }, [isLive, buildLiveNotifications]);
 
@@ -196,64 +232,50 @@ export function NotificationsMenu({
       ? "Faculty Alerts"
       : "Notifications";
 
+  const demoAdminItems: NotificationItem[] = (() => {
+    if (isLive || role !== "admin" || !isMounted) return [];
+    void demoTick;
+    const deptCount = adminService.getDepartments().length;
+    const pendingCount = adminService
+      .getProfiles()
+      .filter(
+        (p) =>
+          !p.is_approved &&
+          p.account_status !== "rejected" &&
+          p.account_status !== "suspended" &&
+          (!scopedDeptId || scopedDeptId === "all" || p.department_id === scopedDeptId)
+      ).length;
+
+    const list: NotificationItem[] = [];
+    if (pendingCount > 0) {
+      list.push({
+        id: "adm-1",
+        category: "Registration",
+        tone: "danger",
+        time: "Live",
+        title: `${pendingCount} pending ${pendingCount === 1 ? "registration" : "registrations"} awaiting approval.`,
+        href: "/admin/users",
+      });
+    }
+    list.push({
+      id: "adm-2",
+      category: "Timetable",
+      tone: "brand",
+      time: "Active",
+      title:
+        deptCount > 0
+          ? `${ACTIVE_TERM} timetable and room allocations active across ${deptCount} ${deptCount === 1 ? "department" : "departments"}.`
+          : "No academic departments configured yet — create or seed departments to begin.",
+      href: deptCount > 0 ? "/admin/routine" : "/admin/departments",
+    });
+    return list;
+  })();
+
   const items: NotificationItem[] = isLive
     ? liveItems
     : role === "admin"
-    ? [
-        {
-          id: "adm-1",
-          category: "Registration",
-          tone: "danger",
-          time: "10 mins ago",
-          title: "Pending faculty and student registrations awaiting approval.",
-          href: "/admin/users",
-        },
-        {
-          id: "adm-2",
-          category: "Timetable",
-          tone: "brand",
-          time: "1 hr ago",
-          title: `${ACTIVE_TERM} timetable and room allocations verified across 5 departments.`,
-          href: "/admin/routine",
-        },
-      ]
-    : role === "teacher"
-    ? [
-        {
-          id: "tch-1",
-          category: "Grade Submission",
-          tone: "brand",
-          time: "1 hr ago",
-          title: `Midterm marks submission closes in 3 days for CSE-3101 (${ACTIVE_TERM}).`,
-          href: "/teacher/grades",
-        },
-      ]
-    : [
-        {
-          id: "stu-1",
-          category: "Academics",
-          tone: "warning",
-          time: "2 hrs ago",
-          title: `Final Examination Schedule (${ACTIVE_TERM}) released for all departments.`,
-          href: "/notices/1",
-        },
-        {
-          id: "stu-2",
-          category: "Routine",
-          tone: "brand",
-          time: "5 hrs ago",
-          title: "Class schedule updated: CSE-3101 (Algorithms) scheduled in Room 402.",
-          href: "/routine",
-        },
-        {
-          id: "stu-3",
-          category: "Advising",
-          tone: "brand",
-          time: "1 day ago",
-          title: "Course advising & pre-registration window schedule published.",
-          href: "/notices/2",
-        },
-      ];
+    ? demoAdminItems
+    : [];
 
   const unreadLabel = `${items.length} New`;
 

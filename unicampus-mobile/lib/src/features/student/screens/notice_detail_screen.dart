@@ -6,6 +6,7 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../utils/external_link_helper.dart';
 
 class NoticeDetailScreen extends StatelessWidget {
   final NoticeItem notice;
@@ -16,10 +17,12 @@ class NoticeDetailScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.appColors;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Notice Details'),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(AppLocale.pick('Notice Details', 'নোটিশের বিবরণ')),
         actions: [
           IconButton(
             icon: const Icon(Icons.share_outlined),
@@ -189,18 +192,16 @@ class NoticeDetailScreen extends StatelessWidget {
                     UcButton(
                       label: 'Download',
                       icon: const Icon(Icons.download, size: 16),
-                      variant: UcButtonVariant.secondary,
-                      height: 36,
-                      onPressed: () {
+                      variant: UcButtonVariant.primary,
+                      height: 44,
+                      onPressed: () async {
                         if (SupabaseService.instance.isLiveMode &&
-                            notice.attachmentUrl != null) {
-                          Clipboard.setData(
-                              ClipboardData(text: notice.attachmentUrl!));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                  'Attachment link copied: ${notice.attachmentName}'),
-                            ),
+                            notice.attachmentUrl != null &&
+                            notice.attachmentUrl!.trim().isNotEmpty) {
+                          await openExternalUrlOrCopy(
+                            context,
+                            rawUrl: notice.attachmentUrl!,
+                            label: notice.attachmentName ?? 'Attachment',
                           );
                           return;
                         }
@@ -218,6 +219,7 @@ class NoticeDetailScreen extends StatelessWidget {
           ],
         ),
       ),
+    ),
     );
   }
 }

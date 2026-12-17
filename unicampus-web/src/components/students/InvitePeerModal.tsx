@@ -71,7 +71,7 @@ export function InvitePeerModal({ open, onClose }: InvitePeerModalProps) {
           <span>Invite Cohort Peer</span>
         </div>
       }
-      description={`Semester ${ACTIVE_TERM} Directory`}
+      description={`${ACTIVE_TERM} Directory`}
     >
       {inviteSuccess ? (
         <div className="p-5 rounded-2xl bg-success-light border border-success/25 text-center space-y-3">

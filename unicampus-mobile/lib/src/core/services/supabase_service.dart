@@ -9,6 +9,9 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/academic_programs.dart';
+import '../models/bd_calendar.dart';
+import '../models/schema_normalizer.dart';
+import '../models/system_config.dart';
 import '../models/user_role.dart';
 
 class _SecureLocalStorage extends LocalStorage {
@@ -80,6 +83,8 @@ class _InMemoryGotrueStorage extends GotrueAsyncStorage {
 class SupabaseService {
   static final SupabaseService instance = SupabaseService._internal();
   SupabaseService._internal();
+
+  static int _idCounter = 0;
 
   static const String _supabaseUrl = String.fromEnvironment('SUPABASE_URL');
   static const String _supabaseAnonKey =
@@ -164,6 +169,71 @@ class SupabaseService {
 
   bool _isInitialized = false;
   bool? _testLiveModeOverride;
+  String? _cachedInstitutionName;
+  String? _cachedInstitutionShortName;
+
+  /// Reactive system settings state shared across Shell, Routine, and Admin screens.
+  final ValueNotifier<AdminSystemSettingsData> systemSettingsNotifier =
+      ValueNotifier<AdminSystemSettingsData>(AdminSystemSettingsData.defaults());
+
+  bool get maintenanceMode => systemSettingsNotifier.value.maintenanceMode;
+  String get maintenanceReason =>
+      systemSettingsNotifier.value.maintenanceReason;
+  List<String> get weeklyHolidays =>
+      systemSettingsNotifier.value.weeklyHolidays;
+  List<int> get activeWorkingDayIndices =>
+      BdCalendar.getActiveWorkingDayIndices(weeklyHolidays);
+
+  String get institutionName => (_cachedInstitutionName?.trim().isNotEmpty == true)
+      ? _cachedInstitutionName!.trim()
+      : systemSettingsNotifier.value.institutionName;
+
+  String get institutionShortName =>
+      (_cachedInstitutionShortName?.trim().isNotEmpty == true)
+          ? _cachedInstitutionShortName!.trim()
+          : systemSettingsNotifier.value.institutionShortName;
+
+  void updateLocalSystemSettings(AdminSystemSettingsData settings) {
+    final normalized = settings.copyWith(
+      weeklyHolidays:
+          BdCalendar.normalizeWeeklyHolidays(settings.weeklyHolidays),
+    );
+    systemSettingsNotifier.value = normalized;
+    _cachedInstitutionName = normalized.institutionName;
+    _cachedInstitutionShortName = normalized.institutionShortName;
+  }
+
+  void applyLocalSystemSettings(Map<String, dynamic> raw) {
+    final currentMap = systemSettingsNotifier.value.toSupabasePayload(
+      actorName: systemSettingsNotifier.value.updatedBy ?? '',
+    );
+    final merged = <String, dynamic>{...currentMap, ...raw};
+    updateLocalSystemSettings(AdminSystemSettingsData.fromSupabase(merged));
+  }
+
+  Future<Map<String, dynamic>?> refreshSystemConfig() async {
+    if (client == null) {
+      return systemSettingsNotifier.value.toSupabasePayload(
+        actorName: systemSettingsNotifier.value.updatedBy ?? 'System',
+      );
+    }
+    return fetchSystemSettings();
+  }
+
+  Stream<Map<String, dynamic>?> streamSystemSettings() {
+    final c = client;
+    if (c == null) return const Stream<Map<String, dynamic>?>.empty();
+    return c
+        .from('system_settings')
+        .stream(primaryKey: const ['id'])
+        .eq('id', 'global')
+        .map((rows) {
+          if (rows.isEmpty) return null;
+          final row = Map<String, dynamic>.from(rows.first);
+          applyLocalSystemSettings(row);
+          return row;
+        });
+  }
 
   @visibleForTesting
   Future<PlatformFile?> Function()? testFilePickerOverride;
@@ -202,7 +272,9 @@ class SupabaseService {
 
   Future<void> _initialize() async {
     if (_isInitialized) return;
-    if (!dotenv.isInitialized) {
+    final bool isFlutterTest =
+        !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+    if (!isFlutterTest && !dotenv.isInitialized) {
       try {
         await dotenv.load(fileName: '.env');
       } catch (_) {
@@ -269,6 +341,9 @@ class SupabaseService {
   }
 
   Future<void> signOut() async {
+    _cachedInstitutionName = null;
+    _cachedInstitutionShortName = null;
+    systemSettingsNotifier.value = AdminSystemSettingsData.defaults();
     final c = client;
     if (c == null) return;
     await c.auth.signOut();
@@ -318,8 +393,24 @@ class SupabaseService {
     String? studentId,
     String? teacherCode,
     String? designation,
+    String? programId,
+    String? programName,
+    String? phone,
+    String? academicGroup,
+    String? sectionName,
+    String? shiftName,
+    String? idDocumentType,
+    String? nidOrBirthCert,
+    int? classRoll,
+    String? academicYear,
+    List<Map<String, dynamic>>? boardExams,
+    Map<String, dynamic>? teacherQualifications,
+    Map<String, dynamic>? admissionPayment,
+    bool? emailVerified,
+    bool? phoneVerified,
   }) {
     final safeRole = role == UserRole.teacher ? 'teacher' : 'student';
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     return <String, dynamic>{
       'id': uid,
       'full_name': fullName.trim(),
@@ -329,11 +420,43 @@ class SupabaseService {
       'account_status': 'pending',
       if (isValidUuid(departmentId)) 'department_id': departmentId!.trim(),
       if (isValidUuid(semesterId)) 'semester_id': semesterId!.trim(),
-      if (studentId != null && studentId.isNotEmpty) 'student_id': studentId,
-      if (teacherCode != null && teacherCode.isNotEmpty)
-        'teacher_code': teacherCode,
-      if (designation != null && designation.isNotEmpty)
-        'designation': designation,
+      if (isValidUuid(programId)) 'program_id': programId!.trim(),
+      if (programName != null && programName.trim().isNotEmpty)
+        'program_name': programName.trim(),
+      if (studentId != null && studentId.trim().isNotEmpty)
+        'student_id': studentId.trim(),
+      if (teacherCode != null && teacherCode.trim().isNotEmpty)
+        'teacher_code': teacherCode.trim(),
+      if (designation != null && designation.trim().isNotEmpty)
+        'designation': designation.trim(),
+      if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+      if (academicGroup != null && academicGroup.trim().isNotEmpty)
+        'academic_group': academicGroup.trim(),
+      if (sectionName != null && sectionName.trim().isNotEmpty)
+        'section_name': sectionName.trim(),
+      if (shiftName != null && shiftName.trim().isNotEmpty)
+        'shift_name': shiftName.trim(),
+      if (idDocumentType == 'NID' || idDocumentType == 'Birth Certificate')
+        'id_document_type': idDocumentType,
+      if (nidOrBirthCert != null && nidOrBirthCert.trim().isNotEmpty)
+        'nid_or_birth_cert': nidOrBirthCert.trim(),
+      if (classRoll != null && classRoll > 0) 'class_roll': classRoll,
+      if (academicYear != null && academicYear.trim().isNotEmpty)
+        'academic_year': academicYear.trim(),
+      if (boardExams != null && boardExams.isNotEmpty)
+        'board_exams': boardExams,
+      if (teacherQualifications != null && teacherQualifications.isNotEmpty)
+        'teacher_qualifications': teacherQualifications,
+      if (admissionPayment != null && admissionPayment.isNotEmpty)
+        'admission_payment': admissionPayment,
+      if (emailVerified == true) ...{
+        'email_verified': true,
+        'email_verified_at': nowIso,
+      },
+      if (phoneVerified == true) ...{
+        'phone_verified': true,
+        'phone_verified_at': nowIso,
+      },
     };
   }
 
@@ -348,6 +471,21 @@ class SupabaseService {
     String? studentId,
     String? teacherCode,
     String? designation,
+    String? programId,
+    String? programName,
+    String? phone,
+    String? academicGroup,
+    String? sectionName,
+    String? shiftName,
+    String? idDocumentType,
+    String? nidOrBirthCert,
+    int? classRoll,
+    String? academicYear,
+    List<Map<String, dynamic>>? boardExams,
+    Map<String, dynamic>? teacherQualifications,
+    Map<String, dynamic>? admissionPayment,
+    bool? emailVerified,
+    bool? phoneVerified,
   }) async {
     final c = _requireClient();
     final payload = buildPendingProfilePayload(
@@ -360,6 +498,21 @@ class SupabaseService {
       studentId: studentId,
       teacherCode: teacherCode,
       designation: designation,
+      programId: programId,
+      programName: programName,
+      phone: phone,
+      academicGroup: academicGroup,
+      sectionName: sectionName,
+      shiftName: shiftName,
+      idDocumentType: idDocumentType,
+      nidOrBirthCert: nidOrBirthCert,
+      classRoll: classRoll,
+      academicYear: academicYear,
+      boardExams: boardExams,
+      teacherQualifications: teacherQualifications,
+      admissionPayment: admissionPayment,
+      emailVerified: emailVerified,
+      phoneVerified: phoneVerified,
     );
 
     await c.from('profiles').upsert(payload, onConflict: 'id');
@@ -431,6 +584,10 @@ class SupabaseService {
     return totalSemesters.clamp(2, 12);
   }
 
+  static int clampProgramTermCount(int count) {
+    return count.clamp(1, 20);
+  }
+
   Future<Map<String, dynamic>> createDepartmentWithSemesters({
     required String code,
     required String name,
@@ -439,14 +596,33 @@ class SupabaseService {
     String? headTeacherName,
     String? headTeacherId,
     int totalSemesters = 8,
+    String? programId,
+    String? creditMode,
+    String? billingModel,
+    double? minCredits,
+    double? maxCredits,
+    double? perCreditRate,
+    double? monthlyTuitionFee,
+    double? baseTermFee,
+    String? deptAdminEmail,
+    List<String>? termLabels,
   }) async {
     final c = _requireClient();
-    final safeTotal = clampDepartmentSemesters(totalSemesters);
+    final cleanLabels = termLabels
+        ?.map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final requestedTotal =
+        (cleanLabels != null && cleanLabels.isNotEmpty)
+            ? cleanLabels.length
+            : totalSemesters;
+    final safeTotal = clampDepartmentSemesters(requestedTotal);
     final inserted = await c
         .from('departments')
         .insert({
           'code': code.trim().toUpperCase(),
           'name': name.trim(),
+          if (isValidUuid(programId)) 'program_id': programId!.trim(),
           if (faculty != null && faculty.trim().isNotEmpty)
             'faculty': faculty.trim(),
           if (office != null && office.trim().isNotEmpty)
@@ -455,6 +631,26 @@ class SupabaseService {
             'head_teacher_name': headTeacherName.trim(),
           if (isValidUuid(headTeacherId))
             'head_teacher_id': headTeacherId!.trim(),
+          if (creditMode != null && creditMode.trim().isNotEmpty)
+            'credit_mode': creditMode.trim(),
+          if (billingModel != null && billingModel.trim().isNotEmpty)
+            'billing_model': billingModel.trim(),
+          if (minCredits != null && minCredits.isFinite && minCredits >= 0)
+            'min_credits': minCredits,
+          if (maxCredits != null && maxCredits.isFinite && maxCredits >= 0)
+            'max_credits': maxCredits,
+          if (perCreditRate != null &&
+              perCreditRate.isFinite &&
+              perCreditRate >= 0)
+            'per_credit_rate': perCreditRate,
+          if (monthlyTuitionFee != null &&
+              monthlyTuitionFee.isFinite &&
+              monthlyTuitionFee >= 0)
+            'monthly_tuition_fee': monthlyTuitionFee,
+          if (baseTermFee != null && baseTermFee.isFinite && baseTermFee >= 0)
+            'base_term_fee': baseTermFee,
+          if (deptAdminEmail != null && deptAdminEmail.trim().isNotEmpty)
+            'dept_admin_email': deptAdminEmail.trim(),
           'total_semesters': safeTotal,
           'status': 'Active',
         })
@@ -463,14 +659,22 @@ class SupabaseService {
     final dept = Map<String, dynamic>.from(inserted);
     final deptId = (dept['id'] ?? '').toString();
     if (isValidUuid(deptId)) {
-      final semRows = List.generate(safeTotal, (i) {
-        final order = i + 1;
-        return {
-          'department_id': deptId,
-          'name': _ordinalSemesterName(order),
-          'order_index': order,
-        };
-      });
+      final semRows = (cleanLabels != null && cleanLabels.isNotEmpty)
+          ? List.generate(clampProgramTermCount(cleanLabels.length), (i) {
+              return {
+                'department_id': deptId,
+                'name': cleanLabels[i],
+                'order_index': i + 1,
+              };
+            })
+          : List.generate(clampProgramTermCount(requestedTotal), (i) {
+              final order = i + 1;
+              return {
+                'department_id': deptId,
+                'name': _ordinalSemesterName(order),
+                'order_index': order,
+              };
+            });
       await c.from('semesters').insert(semRows);
     }
     return dept;
@@ -517,9 +721,67 @@ class SupabaseService {
     return List<Map<String, dynamic>>.from(rows);
   }
 
+  static bool isNoticeTargetedToUser(
+    Map<String, dynamic> row,
+    UserProfile user,
+  ) {
+    final targetRole =
+        (row['target_role'] ?? 'all').toString().trim().toLowerCase();
+    if (targetRole.isNotEmpty && targetRole != 'all') {
+      if (targetRole == 'student' && user.role != UserRole.student) {
+        return false;
+      }
+      if ((targetRole == 'teacher' || targetRole == 'faculty') &&
+          user.role != UserRole.teacher) {
+        return false;
+      }
+      if (targetRole == 'admin' && user.role != UserRole.admin) {
+        return false;
+      }
+    }
+
+    final isSuperAdmin = user.role == UserRole.admin &&
+        (user.adminRole == null ||
+            user.adminRole!.trim().isEmpty ||
+            user.adminRole!.trim().toLowerCase() == 'super_admin');
+    if (isSuperAdmin) return true;
+
+    final deptId = (row['department_id'] ?? '').toString().trim();
+    final deptName =
+        (row['department_name'] ?? '').toString().trim().toLowerCase();
+    const campusWide = {
+      '',
+      'all',
+      'all departments',
+      'all depts',
+      'campus wide',
+      'campus-wide',
+      'university-wide',
+      'central',
+      'central administration',
+      'general',
+    };
+    if (deptId.isEmpty && campusWide.contains(deptName)) return true;
+
+    if (deptId.isNotEmpty &&
+        user.departmentId != null &&
+        user.departmentId!.trim().isNotEmpty) {
+      return deptId == user.departmentId!.trim();
+    }
+    if (deptId.isEmpty && deptName.isNotEmpty) {
+      final userDept = user.department.trim().toLowerCase();
+      final userDeptCode = (user.departmentCode ?? '').trim().toLowerCase();
+      return (userDept.isNotEmpty && deptName == userDept) ||
+          (userDeptCode.isNotEmpty && deptName == userDeptCode);
+    }
+    return false;
+  }
+
   Future<List<Map<String, dynamic>>> fetchNotices({
     String? category,
     String? search,
+    String? targetRole,
+    String? departmentId,
   }) async {
     final c = client;
     if (c == null) return const [];
@@ -527,6 +789,15 @@ class SupabaseService {
     var query = c.from('notices').select();
     if (category != null && category.isNotEmpty && category != 'All') {
       query = query.eq('category', category);
+    }
+    if (targetRole != null &&
+        targetRole.trim().isNotEmpty &&
+        targetRole.trim().toLowerCase() != 'all') {
+      final safeRole = targetRole.trim().toLowerCase();
+      query = query.eq('target_role', safeRole);
+    }
+    if (isValidUuid(departmentId)) {
+      query = query.eq('department_id', departmentId!.trim());
     }
     if (search != null && search.trim().isNotEmpty) {
       query = query.ilike('title', '%${search.trim()}%');
@@ -539,7 +810,19 @@ class SupabaseService {
 
   Future<void> createNotice(Map<String, dynamic> data) async {
     final c = _requireClient();
-    await c.from('notices').insert(data);
+    final clean = Map<String, dynamic>.from(data);
+    if (!isValidUuid(clean['author_id']?.toString())) {
+      final uid = currentUser?.id;
+      if (uid != null && isValidUuid(uid)) {
+        clean['author_id'] = uid;
+      } else {
+        clean.remove('author_id');
+      }
+    }
+    if (!isValidUuid(clean['department_id']?.toString())) {
+      clean.remove('department_id');
+    }
+    await c.from('notices').insert(clean);
   }
 
   Future<void> updateNotice(String id, Map<String, dynamic> updates) async {
@@ -558,6 +841,8 @@ class SupabaseService {
     String? departmentName,
     String? semesterName,
     String? teacherId,
+    String? section,
+    int? dayOfWeek,
   }) async {
     final c = client;
     if (c == null) return const [];
@@ -572,6 +857,12 @@ class SupabaseService {
     if (teacherId != null && teacherId.isNotEmpty) {
       query = query.eq('teacher_id', teacherId);
     }
+    if (section != null && section.trim().isNotEmpty) {
+      query = query.eq('section', section.trim());
+    }
+    if (dayOfWeek != null && dayOfWeek >= 0 && dayOfWeek <= 6) {
+      query = query.eq('day_of_week', dayOfWeek);
+    }
     final rows = await query
         .order('day_of_week', ascending: true)
         .order('start_time', ascending: true);
@@ -580,7 +871,32 @@ class SupabaseService {
 
   Future<void> upsertClassRoutine(Map<String, dynamic> data) async {
     final c = _requireClient();
-    await c.from('class_routines').upsert(data);
+    final clean = Map<String, dynamic>.from(data);
+    final code = SchemaNormalizer.subjectCode(clean, normalize: false);
+    if (code.isNotEmpty) {
+      clean['subject_code'] = code;
+    }
+    final title = SchemaNormalizer.subjectTitle(clean);
+    if (title.isNotEmpty) {
+      clean['subject_title'] = title;
+    }
+    if (clean.containsKey('day_of_week') || clean.containsKey('day')) {
+      clean['day_of_week'] = BdCalendar.normalizeDayIndex(
+        clean['day_of_week'] ?? clean['day'],
+      );
+    }
+    clean.remove('course_code');
+    clean.remove('course_title');
+    clean.remove('day');
+    clean.remove('department_id');
+
+    final rawId = clean['id']?.toString();
+    if (isValidUuid(rawId)) {
+      await c.from('class_routines').upsert(clean, onConflict: 'id');
+    } else {
+      clean.remove('id');
+      await c.from('class_routines').insert(clean);
+    }
   }
 
   Future<void> deleteClassRoutine(String id) async {
@@ -594,6 +910,7 @@ class SupabaseService {
     String? courseCode,
     String? examTermId,
     String? departmentId,
+    bool isSubmittedOnly = false,
   }) async {
     final c = client;
     if (c == null) return const [];
@@ -611,13 +928,11 @@ class SupabaseService {
     if (isValidUuid(departmentId)) {
       query = query.eq('department_id', departmentId!.trim());
     }
+    if (isSubmittedOnly) {
+      query = query.eq('is_submitted', true);
+    }
     final rows = await query.order('updated_at', ascending: false);
     return List<Map<String, dynamic>>.from(rows);
-  }
-
-  Future<void> upsertStudentGrade(Map<String, dynamic> data) async {
-    final c = _requireClient();
-    await c.from('student_grades').upsert(data);
   }
 
   /// Safely inserts or updates `student_grades` rows respecting the
@@ -629,18 +944,19 @@ class SupabaseService {
 
     final grouped = <String, List<Map<String, dynamic>>>{};
     for (final row in rows) {
-      final courseCode = (row['course_code'] ?? '').toString().trim();
+      final courseCode = SchemaNormalizer.subjectCode(row, normalize: false);
       final studentId = (row['student_id'] ?? '').toString().trim();
       if (courseCode.isEmpty || studentId.isEmpty) continue;
-      final termId = row['exam_term_id']?.toString().trim() ?? '';
+      final termId = SchemaNormalizer.normalizeExamTermId(row) ?? '';
       final key = '$courseCode::$termId';
       grouped.putIfAbsent(key, () => <Map<String, dynamic>>[]).add(row);
     }
 
     for (final entry in grouped.entries) {
       final batch = entry.value;
-      final courseCode = (batch.first['course_code'] ?? '').toString().trim();
-      final rawTermId = batch.first['exam_term_id']?.toString().trim();
+      final courseCode =
+          SchemaNormalizer.subjectCode(batch.first, normalize: false);
+      final rawTermId = SchemaNormalizer.normalizeExamTermId(batch.first);
       final hasTerm = isValidUuid(rawTermId);
 
       var query = c
@@ -667,9 +983,31 @@ class SupabaseService {
       for (final item in batch) {
         final sid = (item['student_id'] ?? '').toString().trim();
         final payload = Map<String, dynamic>.from(item);
+        payload['course_code'] = courseCode;
+        final existingTitle = (payload['course_title'] ?? '').toString().trim();
+        if (existingTitle.isEmpty) {
+          final resolvedTitle = SchemaNormalizer.subjectTitle(payload);
+          if (resolvedTitle.isNotEmpty) {
+            payload['course_title'] = resolvedTitle;
+          }
+        }
+        payload.remove('subject_code');
+        payload.remove('subject_title');
         payload['updated_at'] ??= DateTime.now().toIso8601String();
         if (!hasTerm) {
           payload.remove('exam_term_id');
+        } else {
+          payload['exam_term_id'] = rawTermId;
+        }
+        if (!isValidUuid(payload['department_id']?.toString())) {
+          payload.remove('department_id');
+        }
+        if (!isValidUuid(payload['student_profile_id']?.toString())) {
+          payload.remove('student_profile_id');
+        }
+        if (payload.containsKey('credits') || payload.containsKey('credit')) {
+          payload['credits'] = SchemaNormalizer.credit(payload);
+          payload.remove('credit');
         }
         final existingId = existingByStudent[sid];
         if (existingId != null) {
@@ -711,6 +1049,8 @@ class SupabaseService {
     String? courseCode,
     String? type,
     String? category,
+    String? departmentId,
+    String? instructorId,
   }) async {
     final c = client;
     if (c == null) return const [];
@@ -727,6 +1067,12 @@ class SupabaseService {
         effectiveType != 'All' &&
         effectiveType != 'All Types') {
       query = query.eq('type', effectiveType);
+    }
+    if (isValidUuid(departmentId)) {
+      query = query.eq('department_id', departmentId!.trim());
+    }
+    if (isValidUuid(instructorId)) {
+      query = query.eq('instructor_id', instructorId!.trim());
     }
     final rows = await query.order('created_at', ascending: false);
     return List<Map<String, dynamic>>.from(rows);
@@ -793,6 +1139,8 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> fetchAttendanceRecords({
     String? sessionId,
     String? studentProfileId,
+    String? courseCode,
+    String? dateStr,
   }) async {
     final c = client;
     if (c == null) return const [];
@@ -804,8 +1152,72 @@ class SupabaseService {
     if (studentProfileId != null && studentProfileId.isNotEmpty) {
       query = query.eq('student_profile_id', studentProfileId);
     }
+    if (courseCode != null && courseCode.trim().isNotEmpty) {
+      query = query.eq('course_code', courseCode.trim());
+    }
+    if (dateStr != null && dateStr.trim().isNotEmpty) {
+      query = query.eq('date_str', dateStr.trim());
+    }
     final rows = await query.order('checked_in_at', ascending: false);
     return List<Map<String, dynamic>>.from(rows);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchAbsentAlerts({
+    String? studentProfileId,
+    String? departmentId,
+    String? courseCode,
+    String? dateStr,
+  }) async {
+    final c = client;
+    if (c == null) return const [];
+    var query = c.from('absent_alerts').select();
+    if (isValidUuid(studentProfileId)) {
+      query = query.eq('student_profile_id', studentProfileId!.trim());
+    }
+    if (isValidUuid(departmentId)) {
+      query = query.eq('department_id', departmentId!.trim());
+    }
+    if (courseCode != null && courseCode.trim().isNotEmpty) {
+      query = query.eq('course_code', courseCode.trim());
+    }
+    if (dateStr != null && dateStr.trim().isNotEmpty) {
+      query = query.eq('date_str', dateStr.trim());
+    }
+    final rows = await query.order('created_at', ascending: false);
+    return List<Map<String, dynamic>>.from(rows);
+  }
+
+  Future<void> createAbsentAlerts(List<Map<String, dynamic>> rows) async {
+    final c = _requireClient();
+    if (rows.isEmpty) return;
+    final cleanRows = <Map<String, dynamic>>[];
+    for (final row in rows) {
+      final studentName = (row['student_name'] ?? '').toString().trim();
+      final studentId = (row['student_id'] ?? '').toString().trim();
+      if (studentName.isEmpty && studentId.isEmpty) continue;
+      final copy = Map<String, dynamic>.from(row);
+      if (!isValidUuid(copy['id']?.toString())) {
+        copy.remove('id');
+      }
+      if (!isValidUuid(copy['student_profile_id']?.toString())) {
+        copy.remove('student_profile_id');
+      }
+      if (!isValidUuid(copy['department_id']?.toString())) {
+        copy.remove('department_id');
+      }
+      copy['is_acknowledged'] ??= false;
+      cleanRows.add(copy);
+    }
+    if (cleanRows.isEmpty) return;
+    await c.from('absent_alerts').insert(cleanRows);
+  }
+
+  Future<void> acknowledgeAbsentAlert(String id) async {
+    final c = client;
+    if (c == null || !isValidUuid(id)) return;
+    await c
+        .from('absent_alerts')
+        .update({'is_acknowledged': true}).eq('id', id.trim());
   }
 
   static String buildCanonicalThreadId(String userA, String userB) {
@@ -994,10 +1406,139 @@ class SupabaseService {
     return List<Map<String, dynamic>>.from(rows);
   }
 
+  static const Set<String> allowedPaymentTypes = {
+    'student_fee',
+    'teacher_wage',
+    'late_fine',
+  };
+
+  static const Set<String> allowedPaymentMethods = {
+    'bKash',
+    'SSLCommerz',
+    'Nagad',
+    'Bank Transfer',
+    'Card',
+  };
+
+  static const Set<String> allowedPaymentStatuses = {
+    'Paid',
+    'Pending',
+    'Overdue',
+  };
+
+  @visibleForTesting
+  static Map<String, dynamic> normalizeAndValidatePaymentPayload(
+    Map<String, dynamic> data,
+  ) {
+    final clean = Map<String, dynamic>.from(data);
+
+    final rawUserName = (clean['user_name'] ?? '').toString().trim();
+    if (rawUserName.isEmpty) {
+      final fallbackName = (clean['student_name'] ?? '').toString().trim();
+      if (fallbackName.isNotEmpty) {
+        clean['user_name'] = fallbackName;
+      }
+    }
+    clean.remove('student_name');
+    clean.remove('title');
+
+    final userName = (clean['user_name'] ?? '').toString().trim();
+    if (userName.isEmpty) {
+      throw ArgumentError('Payment user_name is required.');
+    }
+    clean['user_name'] = userName;
+
+    final deptName = (clean['department_name'] ?? '').toString().trim();
+    if (deptName.isEmpty) {
+      throw ArgumentError('Payment department_name is required.');
+    }
+    clean['department_name'] = deptName;
+
+    final rawType = (clean['type'] ?? 'student_fee').toString().trim();
+    if (!allowedPaymentTypes.contains(rawType)) {
+      throw ArgumentError('Invalid payment type: $rawType');
+    }
+    clean['type'] = rawType;
+
+    final rawMethod = (clean['payment_method'] ?? '').toString().trim();
+    final lowerMethod = rawMethod.toLowerCase();
+    String normalizedMethod = rawMethod;
+    if (lowerMethod == 'treasury counter' ||
+        lowerMethod == 'cash' ||
+        lowerMethod == 'bank' ||
+        lowerMethod == 'bank transfer' ||
+        lowerMethod == 'bank_transfer' ||
+        lowerMethod == 'counter') {
+      normalizedMethod = 'Bank Transfer';
+    } else if (lowerMethod == 'bkash') {
+      normalizedMethod = 'bKash';
+    } else if (lowerMethod == 'sslcommerz' ||
+        lowerMethod == 'ssl commerz' ||
+        lowerMethod == 'ssl') {
+      normalizedMethod = 'SSLCommerz';
+    } else if (lowerMethod == 'nagad') {
+      normalizedMethod = 'Nagad';
+    } else if (lowerMethod == 'card' ||
+        lowerMethod == 'credit card' ||
+        lowerMethod == 'debit card') {
+      normalizedMethod = 'Card';
+    }
+    if (!allowedPaymentMethods.contains(normalizedMethod)) {
+      throw ArgumentError('Invalid payment_method: $rawMethod');
+    }
+    clean['payment_method'] = normalizedMethod;
+
+    final rawStatus = (clean['status'] ?? 'Paid').toString().trim();
+    final lowerStatus = rawStatus.toLowerCase();
+    final normalizedStatus = lowerStatus == 'paid'
+        ? 'Paid'
+        : (lowerStatus == 'pending'
+            ? 'Pending'
+            : (lowerStatus == 'overdue' ? 'Overdue' : rawStatus));
+    if (!allowedPaymentStatuses.contains(normalizedStatus)) {
+      throw ArgumentError('Invalid payment status: $rawStatus');
+    }
+    clean['status'] = normalizedStatus;
+
+    final amount = SchemaNormalizer.finiteDouble(clean['amount'], fallback: -1);
+    if (amount < 0) {
+      throw ArgumentError('Payment amount must be a finite non-negative number.');
+    }
+    clean['amount'] = amount;
+
+    final semName = (clean['semester_name'] ?? '').toString().trim();
+    if (semName.isEmpty) {
+      clean.remove('semester_name');
+    } else {
+      clean['semester_name'] = semName;
+    }
+
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final txnId = (clean['transaction_id'] ?? '').toString().trim();
+    clean['transaction_id'] =
+        txnId.isEmpty ? 'TXN-$stamp-${_idCounter++}' : txnId;
+
+    final receiptNo = (clean['receipt_number'] ?? '').toString().trim();
+    clean['receipt_number'] =
+        receiptNo.isEmpty ? 'REC-$stamp-${_idCounter++}' : receiptNo;
+
+    if (clean.containsKey('user_id') &&
+        !isValidUuid(clean['user_id']?.toString())) {
+      clean.remove('user_id');
+    }
+    if (clean.containsKey('invoice_id') &&
+        !isValidUuid(clean['invoice_id']?.toString())) {
+      clean.remove('invoice_id');
+    }
+
+    return clean;
+  }
+
   Future<Map<String, dynamic>> createPayment(Map<String, dynamic> data) async {
     final c = _requireClient();
+    final clean = normalizeAndValidatePaymentPayload(data);
     final inserted =
-        await c.from('payments').insert(data).select().single();
+        await c.from('payments').insert(clean).select().single();
     return Map<String, dynamic>.from(inserted);
   }
 
@@ -1066,7 +1607,7 @@ class SupabaseService {
     double? baseSalary,
   }) async {
     final c = _requireClient();
-    if (_supabaseUrl.isEmpty || _effectiveKey.isEmpty) {
+    if (_resolvedUrl.isEmpty || _effectiveKey.isEmpty) {
       throw StateError('Supabase environment keys are not configured.');
     }
 
@@ -1078,7 +1619,7 @@ class SupabaseService {
             : 'CSE';
 
     final ephemeral = SupabaseClient(
-      _supabaseUrl,
+      _resolvedUrl,
       _effectiveKey,
       authOptions: AuthClientOptions(
         autoRefreshToken: false,
@@ -1147,6 +1688,9 @@ class SupabaseService {
     final c = client;
     if (c == null) return null;
     final row = await c.from('system_settings').select().maybeSingle();
+    if (row != null) {
+      applyLocalSystemSettings(Map<String, dynamic>.from(row));
+    }
     return row;
   }
 
@@ -1223,6 +1767,7 @@ class SupabaseService {
 
   Future<List<Map<String, dynamic>>> fetchSectionSwapRequests({
     String? studentProfileId,
+    String? departmentId,
   }) async {
     final c = client;
     if (c == null) return const [];
@@ -1230,6 +1775,9 @@ class SupabaseService {
       var query = c.from('section_swap_requests').select();
       if (studentProfileId != null && studentProfileId.isNotEmpty) {
         query = query.eq('student_profile_id', studentProfileId);
+      }
+      if (isValidUuid(departmentId)) {
+        query = query.eq('department_id', departmentId!.trim());
       }
       final rows = await query.order('created_at', ascending: false);
       return List<Map<String, dynamic>>.from(rows);
@@ -1298,12 +1846,16 @@ class SupabaseService {
 
   Future<List<Map<String, dynamic>>> fetchSubjects({
     String? departmentId,
+    String? semesterId,
   }) async {
     final c = client;
     if (c == null) return const [];
     var query = c.from('subjects').select();
     if (isValidUuid(departmentId)) {
       query = query.eq('department_id', departmentId!.trim());
+    }
+    if (isValidUuid(semesterId)) {
+      query = query.eq('semester_id', semesterId!.trim());
     }
     final rows = await query.order('code');
     return List<Map<String, dynamic>>.from(rows);
@@ -1573,14 +2125,27 @@ class SupabaseService {
 
   Stream<List<Map<String, dynamic>>> streamSectionSwapRequests({
     String? studentProfileId,
+    String? departmentId,
   }) {
     final c = client;
     if (c == null) return const Stream<List<Map<String, dynamic>>>.empty();
     final base =
         c.from('section_swap_requests').stream(primaryKey: const ['id']);
     if (isValidUuid(studentProfileId)) {
-      return base
+      final stream = base
           .eq('student_profile_id', studentProfileId!.trim())
+          .order('created_at', ascending: false);
+      if (isValidUuid(departmentId)) {
+        final dept = departmentId!.trim();
+        return stream.map(
+          (rows) => rows.where((r) => r['department_id'] == dept).toList(),
+        );
+      }
+      return stream;
+    }
+    if (isValidUuid(departmentId)) {
+      return base
+          .eq('department_id', departmentId!.trim())
           .order('created_at', ascending: false);
     }
     return base.order('created_at', ascending: false);
@@ -1654,6 +2219,10 @@ class SupabaseService {
   ) async {
     final c = _requireClient();
     final clean = Map<String, dynamic>.from(payload);
+    if (clean.containsKey('items') && !clean.containsKey('selected_courses')) {
+      clean['selected_courses'] = clean['items'];
+    }
+    clean.remove('items');
     final rawUid = clean['student_profile_id']?.toString();
     if (!isValidUuid(rawUid)) {
       final uid = currentUser?.id;
@@ -1867,17 +2436,27 @@ class SupabaseService {
 
   Stream<List<Map<String, dynamic>>> streamAssignmentSubmissions({
     String? studentProfileId,
+    Set<String>? assignmentIds,
   }) {
     final c = client;
     if (c == null) return const Stream<List<Map<String, dynamic>>>.empty();
     final base =
         c.from('assignment_submissions').stream(primaryKey: const ['id']);
-    if (isValidUuid(studentProfileId)) {
-      return base
-          .eq('student_profile_id', studentProfileId!.trim())
-          .order('submitted_at', ascending: false);
+    final stream = isValidUuid(studentProfileId)
+        ? base
+            .eq('student_profile_id', studentProfileId!.trim())
+            .order('submitted_at', ascending: false)
+        : base.order('submitted_at', ascending: false);
+    if (assignmentIds != null && assignmentIds.isNotEmpty) {
+      return stream.map(
+        (rows) => rows
+            .where(
+              (r) => assignmentIds.contains((r['assignment_id'] ?? '').toString()),
+            )
+            .toList(),
+      );
     }
-    return base.order('submitted_at', ascending: false);
+    return stream;
   }
 
   Future<List<Map<String, dynamic>>> fetchIdCardRequests({
@@ -1901,27 +2480,76 @@ class SupabaseService {
     return List<Map<String, dynamic>>.from(rows);
   }
 
-  Future<Map<String, dynamic>> createIdCardRequest(
-    Map<String, dynamic> payload,
-  ) async {
-    final c = _requireClient();
-    final reqType = (payload['request_type'] ?? '').toString();
+  @visibleForTesting
+  static Map<String, dynamic> normalizeIdCardRequestPayload(
+    Map<String, dynamic> payload, {
+    bool isAdmin = false,
+    String? currentUserId,
+  }) {
+    final reqType = (payload['request_type'] ?? '').toString().trim();
     if (reqType != 'initial' && reqType != 'reissue') {
       throw ArgumentError('request_type must be initial or reissue.');
     }
-    final status = (payload['status'] ?? 'queued_for_print').toString();
-    if (!allowedIdCardStatuses.contains(status)) {
-      throw ArgumentError('Invalid id_card_requests status: $status');
-    }
 
     final clean = Map<String, dynamic>.from(payload);
-    final rawUid = clean['user_id']?.toString();
-    if (!isValidUuid(rawUid)) {
-      final uid = currentUser?.id;
-      if (uid != null && isValidUuid(uid)) {
-        clean['user_id'] = uid;
+    clean['request_type'] = reqType;
+
+    final rawId = (clean['id'] ?? '').toString().trim();
+    clean['id'] = rawId.isEmpty
+        ? 'idc_${DateTime.now().millisecondsSinceEpoch}_${_idCounter++}'
+        : rawId;
+
+    if (!isAdmin) {
+      if (isValidUuid(currentUserId)) {
+        clean['user_id'] = currentUserId!.trim();
+      } else if (!isValidUuid(clean['user_id']?.toString())) {
+        clean.remove('user_id');
       }
+      clean.remove('handled_by');
+      if (reqType == 'reissue') {
+        clean['fee_amount'] = 500;
+        clean['payment_trx_id'] = null;
+        clean['payment_status'] = 'pending';
+        clean['status'] = 'payment_pending';
+      } else {
+        clean['fee_amount'] = 0;
+        clean['payment_status'] = 'free';
+        clean['status'] = 'queued_for_print';
+      }
+    } else {
+      final rawUid = clean['user_id']?.toString();
+      if (!isValidUuid(rawUid)) {
+        if (isValidUuid(currentUserId)) {
+          clean['user_id'] = currentUserId!.trim();
+        } else {
+          clean.remove('user_id');
+        }
+      }
+      final status = (clean['status'] ?? 'queued_for_print').toString().trim();
+      if (!allowedIdCardStatuses.contains(status)) {
+        throw ArgumentError('Invalid id_card_requests status: $status');
+      }
+      clean['status'] = status;
     }
+
+    final finalStatus = (clean['status'] ?? '').toString();
+    if (!allowedIdCardStatuses.contains(finalStatus)) {
+      throw ArgumentError('Invalid id_card_requests status: $finalStatus');
+    }
+
+    return clean;
+  }
+
+  Future<Map<String, dynamic>> createIdCardRequest(
+    Map<String, dynamic> payload, {
+    bool isAdmin = false,
+  }) async {
+    final c = _requireClient();
+    final clean = normalizeIdCardRequestPayload(
+      payload,
+      isAdmin: isAdmin,
+      currentUserId: currentUser?.id,
+    );
 
     final res = await c
         .from('id_card_requests')
@@ -2029,6 +2657,57 @@ class SupabaseService {
       overrideBaseUrl: baseUrlOverride,
     );
     return res['ok'] == true;
+  }
+
+  Future<Map<String, dynamic>> sendRegistrationOtp({
+    required String channel,
+    required String target,
+    String? baseUrlOverride,
+  }) async {
+    return _postPortalJson(
+      '/api/auth/otp/send',
+      <String, dynamic>{
+        'channel': channel,
+        'target': target.trim(),
+      },
+      overrideBaseUrl: baseUrlOverride,
+    );
+  }
+
+  Future<Map<String, dynamic>> verifyRegistrationOtp({
+    required String channel,
+    required String target,
+    required String code,
+    String? baseUrlOverride,
+  }) async {
+    return _postPortalJson(
+      '/api/auth/otp/verify',
+      <String, dynamic>{
+        'channel': channel,
+        'target': target.trim(),
+        'code': code.trim(),
+      },
+      overrideBaseUrl: baseUrlOverride,
+    );
+  }
+
+  Future<Map<String, dynamic>> completeRegistration({
+    required String userId,
+    required String email,
+    required String deptCode,
+    required Map<String, dynamic> payload,
+    String? baseUrlOverride,
+  }) async {
+    return _postPortalJson(
+      '/api/register/complete',
+      <String, dynamic>{
+        'userId': userId.trim(),
+        'email': email.trim(),
+        'deptCode': deptCode.trim(),
+        'payload': payload,
+      },
+      overrideBaseUrl: baseUrlOverride,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -2503,13 +3182,15 @@ class SupabaseService {
   Future<void> updateSystemInstitutionPreset(String presetKey) async {
     final c = client;
     if (c == null || presetKey.trim().isEmpty) return;
+    final cleanKey = presetKey.trim();
     await c
         .from('system_settings')
         .update(<String, dynamic>{
-          'institution_preset': presetKey.trim(),
+          'institution_preset': cleanKey,
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         })
         .eq('id', 'global');
+    applyLocalSystemSettings(<String, dynamic>{'institution_preset': cleanKey});
   }
 
   Stream<List<Map<String, dynamic>>> streamAcademicPrograms() {
@@ -2575,6 +3256,23 @@ class SupabaseService {
     clean.remove('id');
     clean['code'] = (clean['code'] ?? '').toString().trim().toUpperCase();
     clean['title'] = (clean['title'] ?? '').toString().trim();
+    if (clean.containsKey('credit') || clean.containsKey('credits')) {
+      clean['credit'] = SchemaNormalizer.credit(clean, fallback: 3.0);
+    }
+    clean.remove('credits');
+    clean.remove('category');
+    if (clean.containsKey('department_id') &&
+        !isValidUuid(clean['department_id']?.toString())) {
+      clean.remove('department_id');
+    }
+    if (clean.containsKey('semester_id') &&
+        !isValidUuid(clean['semester_id']?.toString())) {
+      clean.remove('semester_id');
+    }
+    if (clean.containsKey('assigned_teacher_id') &&
+        !isValidUuid(clean['assigned_teacher_id']?.toString())) {
+      clean.remove('assigned_teacher_id');
+    }
     final res = await c.from('subjects').insert(clean).select().single();
     return Map<String, dynamic>.from(res);
   }
@@ -2613,7 +3311,8 @@ class SupabaseService {
               'credit_mode': unit.creditMode,
               'billing_model': unit.billingModel,
               'monthly_tuition_fee': unit.monthlyTuitionFee,
-              'total_semesters': unit.termLabels.length.clamp(1, 20),
+              'total_semesters':
+                  clampDepartmentSemesters(unit.termLabels.length),
               'status': 'Active',
             })
             .select()
@@ -2746,6 +3445,26 @@ class SupabaseService {
         .from('exam_terms')
         .update(<String, dynamic>{
           'is_published': isPublished,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        })
+        .eq('id', termId.trim())
+        .select()
+        .single();
+    return Map<String, dynamic>.from(res);
+  }
+
+  Future<Map<String, dynamic>> toggleExamTermLock({
+    required String termId,
+    required bool isLocked,
+  }) async {
+    if (!isValidUuid(termId)) {
+      throw ArgumentError('Valid exam_terms UUID is required.');
+    }
+    final c = _requireClient();
+    final res = await c
+        .from('exam_terms')
+        .update(<String, dynamic>{
+          'is_locked': isLocked,
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         })
         .eq('id', termId.trim())
@@ -3033,14 +3752,16 @@ class SupabaseService {
     Map<String, dynamic> payload,
   ) async {
     final holidays = payload['weekly_holidays'];
+    List<String>? normalizedHolidays;
     if (holidays is List) {
-      final distinct = holidays
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
+      final normIndices = holidays
+          .map(BdCalendar.tryNormalizeDayIndex)
+          .whereType<int>()
           .toSet();
-      if (distinct.length >= 7) {
+      if (normIndices.length >= 7) {
         throw ArgumentError('At least 1 working day must remain active.');
       }
+      normalizedHolidays = BdCalendar.normalizeWeeklyHolidays(holidays);
     }
 
     final rawTimeout = payload['session_timeout_minutes'];
@@ -3053,6 +3774,9 @@ class SupabaseService {
     final clean = Map<String, dynamic>.from(payload);
     clean['id'] = 'global';
     clean['session_timeout_minutes'] = clampedTimeout;
+    if (normalizedHolidays != null) {
+      clean['weekly_holidays'] = normalizedHolidays;
+    }
     clean['updated_at'] = DateTime.now().toUtc().toIso8601String();
 
     final res = await c
@@ -3060,7 +3784,9 @@ class SupabaseService {
         .upsert(clean, onConflict: 'id')
         .select()
         .single();
-    return Map<String, dynamic>.from(res);
+    final map = Map<String, dynamic>.from(res);
+    applyLocalSystemSettings(map);
+    return map;
   }
 
   Future<Map<String, dynamic>> fetchFinanceGatewayStatus({

@@ -48,13 +48,32 @@ class AdminPromotionScreen extends StatefulWidget {
   final List<Map<String, dynamic>>? initialDepartmentsOverride;
   final List<UserProfile>? initialStudentsOverride;
   final List<PromotionRecordItem>? initialHistoryOverride;
+  final List<Map<String, dynamic>>? initialGradesOverride;
+  final List<Map<String, dynamic>>? initialExamTermsOverride;
 
   const AdminPromotionScreen({
     super.key,
     this.initialDepartmentsOverride,
     this.initialStudentsOverride,
     this.initialHistoryOverride,
+    this.initialGradesOverride,
+    this.initialExamTermsOverride,
   });
+
+  /// Returns whether [user] is allowed to execute a batch promotion for
+  /// [selectedDeptId]. `dept_admin` fails closed if `departmentId` is empty
+  /// or does not match [selectedDeptId].
+  @visibleForTesting
+  static bool canExecutePromotionForDept({
+    required UserProfile user,
+    required String selectedDeptId,
+  }) {
+    final isDeptAdmin = user.adminRole?.trim().toLowerCase() == 'dept_admin';
+    if (!isDeptAdmin) return true;
+    final scopedDeptId = (user.departmentId ?? '').trim();
+    if (scopedDeptId.isEmpty) return false;
+    return selectedDeptId.trim() == scopedDeptId;
+  }
 
   @override
   State<AdminPromotionScreen> createState() => _AdminPromotionScreenState();
@@ -68,10 +87,12 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
   List<Map<String, dynamic>> _semesters = [];
   List<UserProfile> _students = [];
   List<Map<String, dynamic>> _grades = [];
+  List<Map<String, dynamic>> _examTerms = [];
   List<PromotionRecordItem> _history = [];
 
   final Set<String> _excludedIds = <String>{};
   String _selectedDeptId = '';
+  String _selectedExamTermId = '';
   String _fromTerm = '';
   String _toTerm = 'Graduated';
   bool _autoMeritRoll = true;
@@ -86,19 +107,43 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     final supabase = SupabaseService.instance;
     if (widget.initialDepartmentsOverride != null ||
         widget.initialStudentsOverride != null ||
-        widget.initialHistoryOverride != null) {
+        widget.initialHistoryOverride != null ||
+        widget.initialGradesOverride != null ||
+        widget.initialExamTermsOverride != null) {
       _departments = widget.initialDepartmentsOverride ?? const [];
       _programs = List<AcademicProgramItem>.from(builtInAcademicPrograms);
       _students = widget.initialStudentsOverride ?? const [];
-      _history = widget.initialHistoryOverride ?? const [];
+      _grades = widget.initialGradesOverride ?? const [];
+      _examTerms = widget.initialExamTermsOverride ?? const [];
+      final rawHist = widget.initialHistoryOverride ?? const [];
+      _history = _isDeptAdminLocked
+          ? rawHist
+              .where(
+                (h) =>
+                    h.departmentId ==
+                    (AuthController.instance.user.departmentId ?? ''),
+              )
+              .toList()
+          : rawHist;
       _syncSelections();
     } else if (!supabase.isLiveMode) {
       _departments =
           List<Map<String, dynamic>>.from(MockData.demoAdminDepartments);
       _programs = List<AcademicProgramItem>.from(builtInAcademicPrograms);
       _students = List<UserProfile>.from(MockData.demoStudents);
-      _history = List<PromotionRecordItem>.from(MockData.demoPromotionHistory);
+      final rawHist =
+          List<PromotionRecordItem>.from(MockData.demoPromotionHistory);
+      _history = _isDeptAdminLocked
+          ? rawHist
+              .where(
+                (h) =>
+                    h.departmentId ==
+                    (AuthController.instance.user.departmentId ?? ''),
+              )
+              .toList()
+          : rawHist;
       _grades = _demoGrades();
+      _examTerms = const [];
       _syncSelections();
     } else {
       _departments = [];
@@ -106,59 +151,19 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
       _semesters = [];
       _students = [];
       _grades = [];
+      _examTerms = [];
       _history = [];
       _initLive();
     }
   }
 
-  List<Map<String, dynamic>> _demoGrades() {
-    return const [
-      {
-        'student_id': '2023-1-60-042',
-        'semester_name': '6th Semester',
-        'course_code': 'CSE-3101',
-        'course_title': 'Distributed Systems',
-        'total': 88,
-        'gpa': 4.0,
-        'letter_grade': 'A+',
-      },
-      {
-        'student_id': '2023-1-60-015',
-        'semester_name': '6th Semester',
-        'course_code': 'CSE-3101',
-        'course_title': 'Distributed Systems',
-        'total': 76,
-        'gpa': 3.75,
-        'letter_grade': 'A',
-      },
-      {
-        'student_id': '2026-SSC-001',
-        'semester_name': 'Class 9',
-        'course_code': 'SSC-101',
-        'course_title': 'Bangla',
-        'total': 88,
-        'gpa': 5.0,
-        'letter_grade': 'A+',
-      },
-      {
-        'student_id': '2026-SSC-002',
-        'semester_name': 'Class 9',
-        'course_code': 'SSC-101',
-        'course_title': 'Bangla',
-        'total': 74,
-        'gpa': 4.0,
-        'letter_grade': 'A',
-      },
-    ];
-  }
+  List<Map<String, dynamic>> _demoGrades() => const [];
 
   void _syncSelections() {
     final user = AuthController.instance.user;
-    final isDeptAdmin =
-        user.adminRole?.trim().toLowerCase() == 'dept_admin' &&
-            (user.departmentId ?? '').isNotEmpty;
+    final isDeptAdmin = user.adminRole?.trim().toLowerCase() == 'dept_admin';
     if (isDeptAdmin) {
-      _selectedDeptId = user.departmentId!;
+      _selectedDeptId = (user.departmentId ?? '').trim();
     } else if (_departments.isNotEmpty && _selectedDeptId.isEmpty) {
       _selectedDeptId = (_departments.first['id'] ?? '').toString();
     }
@@ -188,6 +193,41 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     } else {
       _toTerm = 'Graduated';
     }
+    _syncExamTermForDept();
+  }
+
+  List<Map<String, dynamic>> get _examTermsForSelectedDept {
+    if (_examTerms.isEmpty) return const [];
+    final dept = _selectedDept;
+    if (dept == null) return _examTerms;
+    final deptProgId = (dept['program_id'] ?? '').toString().trim();
+    final deptProgSlug = (dept['program_slug'] ?? '').toString().trim();
+    if (deptProgId.isEmpty && deptProgSlug.isEmpty) {
+      return _examTerms;
+    }
+    final matched = _examTerms.where((t) {
+      final tid = (t['program_id'] ?? '').toString().trim();
+      final tslug = (t['program_slug'] ?? '').toString().trim();
+      return (deptProgId.isNotEmpty && tid == deptProgId) ||
+          (deptProgSlug.isNotEmpty && tslug == deptProgSlug);
+    }).toList();
+    return matched.isNotEmpty ? matched : _examTerms;
+  }
+
+  void _syncExamTermForDept() {
+    final terms = _examTermsForSelectedDept;
+    if (terms.isEmpty) {
+      _selectedExamTermId = '';
+      return;
+    }
+    if (terms.any((t) => (t['id'] ?? '').toString() == _selectedExamTermId)) {
+      return;
+    }
+    final published = terms.firstWhere(
+      (t) => t['is_published'] == true,
+      orElse: () => terms.first,
+    );
+    _selectedExamTermId = (published['id'] ?? '').toString();
   }
 
   Future<void> _initLive() async {
@@ -197,8 +237,11 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     _historySub?.cancel();
     _historySub = supabase.streamPromotionHistory().listen((rows) {
       if (!mounted) return;
+      final parsed = rows.map(PromotionRecordItem.fromSupabase).toList();
       setState(() {
-        _history = rows.map(PromotionRecordItem.fromSupabase).toList();
+        _history = _isDeptAdminLocked
+            ? parsed.where((h) => h.departmentId == _selectedDeptId).toList()
+            : parsed;
       });
     }, onError: (_) {});
 
@@ -210,13 +253,20 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     if (!supabase.isLiveMode || supabase.client == null) return;
     if (mounted) setState(() => _isLoading = true);
     try {
+      final isDeptAdmin = _isDeptAdminLocked;
+      final scopedDeptId = AuthController.instance.user.departmentId ?? '';
       final results = await Future.wait([
         supabase.fetchDepartments(),
         supabase.fetchAcademicPrograms(activeOnly: false),
         supabase.fetchSemesters(),
         supabase.fetchAllProfiles(),
-        supabase.fetchStudentGrades(),
-        supabase.fetchPromotionHistory(),
+        supabase.fetchStudentGrades(
+          departmentId: isDeptAdmin ? scopedDeptId : null,
+        ),
+        supabase.fetchPromotionHistory(
+          departmentId: isDeptAdmin ? scopedDeptId : null,
+        ),
+        supabase.fetchExamTerms(),
       ]);
       if (!mounted) return;
       setState(() {
@@ -225,10 +275,22 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
         _semesters = results[2];
         _students = results[3].map(UserProfile.fromSupabase).toList();
         _grades = results[4];
-        _history = results[5].map(PromotionRecordItem.fromSupabase).toList();
+        final loadedHistory =
+            results[5].map(PromotionRecordItem.fromSupabase).toList();
+        _history = isDeptAdmin
+            ? loadedHistory
+                .where((h) => h.departmentId == scopedDeptId)
+                .toList()
+            : loadedHistory;
+        _examTerms = results[6];
         _syncSelections();
       });
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load promotion data: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -243,8 +305,7 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
 
   bool get _isDeptAdminLocked {
     final user = AuthController.instance.user;
-    return user.adminRole?.trim().toLowerCase() == 'dept_admin' &&
-        (user.departmentId ?? '').isNotEmpty;
+    return user.adminRole?.trim().toLowerCase() == 'dept_admin';
   }
 
   Map<String, dynamic>? get _selectedDept {
@@ -267,11 +328,29 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
     if (raw is List && raw.isNotEmpty) {
       return raw.map((e) => e.toString()).toList();
     }
-    final sems = _semesters
+    final matchingSems = _semesters
         .where((s) => s['department_id']?.toString() == deptId)
-        .map((s) => (s['name'] ?? '').toString())
-        .where((n) => n.isNotEmpty)
-        .toList();
+        .toList()
+      ..sort((a, b) {
+        int parseOrder(Map<String, dynamic> row) {
+          final raw = row['order_index'] ?? row['semester_number'];
+          final parsed = int.tryParse((raw ?? '').toString());
+          if (parsed != null) return parsed;
+          final match = RegExp(r'\d+').firstMatch((row['name'] ?? '').toString());
+          return match != null ? (int.tryParse(match.group(0)!) ?? 999) : 999;
+        }
+        final ao = parseOrder(a);
+        final bo = parseOrder(b);
+        if (ao != bo) return ao.compareTo(bo);
+        return (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString());
+      });
+    final sems = <String>[];
+    for (final s in matchingSems) {
+      final name = (s['name'] ?? '').toString().trim();
+      if (name.isNotEmpty && !sems.contains(name)) {
+        sems.add(name);
+      }
+    }
     if (sems.isNotEmpty) return sems;
     for (final p in _programs) {
       if (p.id == dept['program_id']?.toString() ||
@@ -284,7 +363,7 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
 
   String get _effectiveScale {
     final dept = _selectedDept;
-    if (dept == null) return 'gpa_5';
+    if (dept == null) return 'cgpa_4';
     for (final p in _programs) {
       if (p.id == dept['program_id']?.toString() ||
           p.slug == dept['program_slug']?.toString()) {
@@ -292,7 +371,7 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
       }
     }
     final raw = dept['grading_scale']?.toString();
-    return (raw == 'gpa_5' || raw == 'cgpa_4') ? raw! : 'gpa_5';
+    return (raw == 'gpa_5' || raw == 'cgpa_4') ? raw! : 'cgpa_4';
   }
 
   List<_PromotionCandidate> _buildCandidates() {
@@ -318,17 +397,50 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
       return true;
     }).toList();
 
+    final activeTerms = _examTermsForSelectedDept;
+    Map<String, dynamic>? activeExam;
+    if (activeTerms.isNotEmpty && _selectedExamTermId.isNotEmpty) {
+      for (final t in activeTerms) {
+        if ((t['id'] ?? '').toString() == _selectedExamTermId) {
+          activeExam = t;
+          break;
+        }
+      }
+    }
+    final activeExamId = (activeExam?['id'] ?? '').toString().trim();
+    final activeExamNameLower =
+        (activeExam?['name'] ?? '').toString().trim().toLowerCase();
+
     final base = <_PromotionCandidate>[];
     for (final student in filtered) {
       final sid = student.studentId ?? student.campusId;
       final stuGrades = _grades.where((g) {
+        if (g['is_submitted'] != true && g['isSubmitted'] != true) {
+          return false;
+        }
         final sameStu =
             g['student_profile_id']?.toString() == student.id ||
                 g['student_id']?.toString() == sid;
         if (!sameStu) return false;
         final gSem = g['semester_name']?.toString();
         if (_fromTerm.isNotEmpty && gSem != null && gSem.isNotEmpty) {
-          return gSem == _fromTerm;
+          if (gSem != _fromTerm) return false;
+        }
+        if (activeExam != null && activeExamId.isNotEmpty) {
+          final gTermId = SchemaNormalizer.normalizeExamTermId(g);
+          if (gTermId != null && gTermId.isNotEmpty) {
+            if (gTermId != activeExamId) return false;
+          } else {
+            final gTermNameLower =
+                (g['exam_term_name'] ?? g['examTermName'] ?? '')
+                    .toString()
+                    .trim()
+                    .toLowerCase();
+            if (gTermNameLower.isEmpty ||
+                gTermNameLower != activeExamNameLower) {
+              return false;
+            }
+          }
         }
         return true;
       }).toList();
@@ -365,6 +477,10 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                 g['cq_passed'] != false &&
                 g['mcq_passed'] != false &&
                 g['practical_passed'] != false,
+            credits: SchemaNormalizer.credit(
+              g,
+              fallback: scale == 'gpa_5' ? 0.0 : 3.0,
+            ),
           );
         }).toList();
 
@@ -406,6 +522,26 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
 
   Future<void> _executePromotion(List<_PromotionCandidate> candidates) async {
     if (candidates.isEmpty) return;
+    final currentUser = AuthController.instance.user;
+    if (!AdminPromotionScreen.canExecutePromotionForDept(
+      user: currentUser,
+      selectedDeptId: _selectedDeptId,
+    )) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Department admins may only promote students in their assigned department.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (_isDeptAdminLocked &&
+        candidates.any((c) => (c.student.departmentId ?? '').trim() != _selectedDeptId.trim())) {
+      return;
+    }
     final academicYear =
         _yearCtrl.text.trim().isEmpty ? '2027' : _yearCtrl.text.trim();
     final actorName = AuthController.instance.user.name;
@@ -522,6 +658,7 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final termLabels = _termLabelsForDept(_selectedDeptId);
+    final examTermOptions = _examTermsForSelectedDept;
     final toOptions = [...termLabels, 'Graduated'];
     final candidates = _buildCandidates();
     final promotingCount =
@@ -642,6 +779,38 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                                 .toList(),
                             onChanged: (v) {
                               if (v != null) setState(() => _toTerm = v);
+                            },
+                          ),
+                        ],
+                        if (examTermOptions.isNotEmpty) ...[
+                          const SizedBox(height: AppSpacing.sm),
+                          DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            initialValue: examTermOptions.any(
+                              (t) =>
+                                  (t['id'] ?? '').toString() ==
+                                  _selectedExamTermId,
+                            )
+                                ? _selectedExamTermId
+                                : null,
+                            decoration: const InputDecoration(
+                              labelText: 'Evaluation Exam Term',
+                            ),
+                            items: examTermOptions
+                                .map(
+                                  (t) => DropdownMenuItem<String>(
+                                    value: (t['id'] ?? '').toString(),
+                                    child: Text(
+                                      (t['name'] ?? 'Exam Term').toString(),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) {
+                                setState(() => _selectedExamTermId = v);
+                              }
                             },
                           ),
                         ],

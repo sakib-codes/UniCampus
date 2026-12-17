@@ -2,16 +2,19 @@
 
 import { memo } from "react";
 import { AlertCircle, ArrowRight, CheckCircle2, Clock, Search, X } from "lucide-react";
+import type { GradingScale } from "@/types/admin";
 import type { CourseRecord } from "./progressData";
 
 interface CourseBreakdownRowProps {
   course: CourseRecord;
+  isGpa5?: boolean;
 }
 
 export const CourseBreakdownRow = memo(function CourseBreakdownRow({
   course,
+  isGpa5 = false,
 }: CourseBreakdownRowProps) {
-  const isFailed = course.grade === "F";
+  const isFailed = course.grade === "F" || course.passedComponents === false;
   const isUngraded = course.grade === "Not Graded";
 
   return (
@@ -25,11 +28,18 @@ export const CourseBreakdownRow = memo(function CourseBreakdownRow({
         <span className="block text-xs text-fg-muted font-normal mt-0.5">
           Instructor: {course.instructor} • {course.section}
           {course.examTermName ? ` • ${course.examTermName}` : ""}
+          {course.isOptionalSubject ? " • 4th Optional" : ""}
         </span>
       </td>
 
       <td className="py-3 px-5 text-right font-sans tabular-nums text-fg font-semibold">
-        {course.credits.toFixed(1)}
+        {course.credits === 0
+          ? isGpa5
+            ? course.isOptionalSubject
+              ? "Optional"
+              : "Compulsory"
+            : "Non-Credit"
+          : course.credits.toFixed(1)}
       </td>
 
       <td className="py-3 px-5">
@@ -96,20 +106,13 @@ interface CourseBreakdownTableProps {
   tableSummary: { totalCredits: number; sgpa: string };
   semesterTabs?: ProgressSemesterTab[];
   isDemoMode?: boolean;
+  gradingScale?: GradingScale;
+  courseLabel?: string;
+  termLabel?: string;
   onSelectSemesterTab: (tab: string) => void;
   onSearchFilterChange: (value: string) => void;
   onOpenTranscript: () => void;
 }
-
-const SEMESTER_TABS: ProgressSemesterTab[] = [
-  { id: "all", label: "All Courses", pill: "96.0 Cr", tone: "neutral" },
-  { id: "sem-6", label: "3rd Year · 6th Sem (Active)", pill: "Proj 3.85", tone: "success" },
-  { id: "sem-5", label: "3rd Year · 5th Sem", pill: "SGPA 3.84", tone: "brand" },
-  { id: "sem-4", label: "2nd Year · 4th Sem", pill: "SGPA 3.81", tone: "neutral" },
-  { id: "sem-3", label: "2nd Year · 3rd Sem", pill: "SGPA 3.68", tone: "neutral" },
-  { id: "sem-2", label: "1st Year · 2nd Sem", pill: "SGPA 3.70", tone: "neutral" },
-  { id: "sem-1", label: "1st Year · 1st Sem", pill: "SGPA 3.62", tone: "neutral" },
-];
 
 export const CourseBreakdownTable = memo(function CourseBreakdownTable({
   selectedSemesterTab,
@@ -118,16 +121,25 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
   tableSummary,
   semesterTabs,
   isDemoMode = true,
+  gradingScale = "cgpa_4",
+  courseLabel = "Course",
+  termLabel = "Term",
   onSelectSemesterTab,
   onSearchFilterChange,
   onOpenTranscript,
 }: CourseBreakdownTableProps) {
-  const tabsToRender =
-    semesterTabs ??
-    (isDemoMode
-      ? SEMESTER_TABS
-      : [{ id: "all", label: "All Courses", pill: "0.0 Cr", tone: "neutral" as const }]);
-  const hasFailed = filteredCourses.some((c) => c.grade === "F");
+  const isGpa5 = gradingScale === "gpa_5";
+  const tabsToRender: ProgressSemesterTab[] = semesterTabs ?? [
+    {
+      id: "all",
+      label: `All ${courseLabel}s`,
+      pill: isGpa5 ? `${filteredCourses.length} Subj` : "0.0 Cr",
+      tone: "neutral",
+    },
+  ];
+  const hasFailed = filteredCourses.some(
+    (c) => c.grade === "F" || c.passedComponents === false
+  );
   const hasUngraded = filteredCourses.some((c) => c.grade === "Not Graded");
   const allMet = filteredCourses.length > 0 && !hasFailed && !hasUngraded;
 
@@ -196,9 +208,11 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-surface-2 border-b border-line font-sans text-xs text-fg-muted">
-                  <th scope="col" className="py-3 px-5 font-semibold">Course Code</th>
-                  <th scope="col" className="py-3 px-5 font-semibold">Course Name</th>
-                  <th scope="col" className="py-3 px-5 font-semibold text-right">Credits</th>
+                  <th scope="col" className="py-3 px-5 font-semibold">{courseLabel} Code</th>
+                  <th scope="col" className="py-3 px-5 font-semibold">{courseLabel} Name</th>
+                  <th scope="col" className="py-3 px-5 font-semibold text-right">
+                    {isGpa5 ? "Type" : "Credits"}
+                  </th>
                   <th scope="col" className="py-3 px-5 font-semibold">Grade</th>
                   <th scope="col" className="py-3 px-5 font-semibold text-right">Grade Point</th>
                   <th scope="col" className="py-3 px-5 font-semibold text-center">Status</th>
@@ -209,15 +223,16 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-fg-muted font-sans">
                       {isDemoMode
-                        ? "No courses match your filter query."
-                        : "No published course grades found for this selection yet."}
+                        ? `No ${courseLabel.toLowerCase()}s match your filter query.`
+                        : `No published ${courseLabel.toLowerCase()} grades found for this selection yet.`}
                     </td>
                   </tr>
                 ) : (
                   filteredCourses.map((course, idx) => (
                     <CourseBreakdownRow
-                      key={`${course.code}-${course.semester}-${course.examTermName || idx}`}
+                      key={`${course.code}-${course.semester}-${course.examTermId || course.examTermName || idx}`}
                       course={course}
+                      isGpa5={isGpa5}
                     />
                   ))
                 )}
@@ -227,15 +242,26 @@ export const CourseBreakdownTable = memo(function CourseBreakdownTable({
 
           <div className="p-3.5 sm:p-4 bg-surface-2 border-t border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-4 sm:gap-6 font-sans text-xs flex-wrap tabular-nums">
-              <div>
-                <span className="text-fg-muted">Completed Credits:</span>
-                <span className="text-fg font-semibold ml-1.5">
-                  {tableSummary.totalCredits.toFixed(1)} Cr
-                </span>
-              </div>
+              {isGpa5 ? (
+                <div>
+                  <span className="text-fg-muted">Evaluated {courseLabel}s:</span>
+                  <span className="text-fg font-semibold ml-1.5">
+                    {filteredCourses.length}
+                  </span>
+                </div>
+              ) : (
+                <div>
+                  <span className="text-fg-muted">Completed Credits:</span>
+                  <span className="text-fg font-semibold ml-1.5">
+                    {tableSummary.totalCredits.toFixed(1)} Cr
+                  </span>
+                </div>
+              )}
               <div className="h-3.5 w-px bg-line" />
               <div>
-                <span className="text-fg-muted">Term SGPA:</span>
+                <span className="text-fg-muted">
+                  {isGpa5 ? `${termLabel} GPA:` : "Term SGPA:"}
+                </span>
                 <span className="text-brand font-semibold ml-1.5">
                   {tableSummary.sgpa}
                 </span>

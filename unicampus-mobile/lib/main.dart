@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'src/core/i18n.dart';
 import 'src/core/services/supabase_service.dart';
 import 'src/core/theme.dart';
 import 'src/features/auth/controllers/auth_controller.dart';
@@ -15,6 +16,7 @@ import 'src/widgets/shell/adaptive_portal_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppLocale.init();
   await SupabaseService.initializeFromEnvironment();
   await AuthController.instance.restoreSession();
   runApp(const UniCampusApp());
@@ -25,13 +27,18 @@ class UniCampusApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool showPortal =
-        !SupabaseService.instance.isLiveMode ||
-        AuthController.instance.isAuthenticated;
+    Widget portalOrLogin() => (!SupabaseService.instance.isLiveMode ||
+            AuthController.instance.isAuthenticated)
+        ? const AdaptivePortalShell()
+        : const LoginScreen();
 
-    return ValueListenableBuilder<ThemeMode>(
-      valueListenable: AppTheme.themeModeNotifier,
-      builder: (context, mode, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        AppTheme.themeModeNotifier,
+        AppLocale.localeNotifier,
+      ]),
+      builder: (context, _) {
+        final mode = AppTheme.themeModeNotifier.value;
         return MaterialApp(
           title: 'UniCampus',
           debugShowCheckedModeBanner: false,
@@ -53,9 +60,7 @@ class UniCampusApp extends StatelessWidget {
           },
           initialRoute: '/',
           routes: {
-            '/': (context) => showPortal
-                ? const AdaptivePortalShell()
-                : const LoginScreen(),
+            '/': (context) => portalOrLogin(),
             '/splash': (context) =>
                 const SplashScreen(initialDark: false, autoNavigate: true),
             '/splash-dark': (context) =>
@@ -66,7 +71,7 @@ class UniCampusApp extends StatelessWidget {
             '/forgot-password': (context) => const ForgotPasswordScreen(),
             '/reset-password': (context) => const ResetPasswordScreen(),
             '/guardian': (context) => const GuardianPortalScreen(),
-            '/portal': (context) => const AdaptivePortalShell(),
+            '/portal': (context) => portalOrLogin(),
           },
         );
       },

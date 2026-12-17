@@ -25,16 +25,13 @@ import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import { Toast } from "@/components/ui";
 import type { GradingScale } from "@/types/admin";
 import {
-  INITIAL_ROWS,
   LIMITS,
-  BD_BOARD_LIMITS,
-  ALL_SCORE_LIMITS,
-  COURSE_OPTIONS,
-  SEMESTER_OPTIONS,
   StudentMarkEntry,
   ScoreField,
   EditableScoreField,
   calculateGrade,
+  resolveBdAssessmentLimits,
+  type BdSplitPresetKey,
 } from "@/components/teacher/grades/gradesData";
 import { GradesOverviewRow } from "@/components/teacher/grades/GradesOverviewRow";
 import { GradesMatrixTable } from "@/components/teacher/grades/GradesMatrixTable";
@@ -63,7 +60,6 @@ export default function TeacherGradesPage() {
 
   const dynamicCourseOptions = useMemo<readonly string[]>(() => {
     void metaTick;
-    if (isDemoMode) return COURSE_OPTIONS;
     const subjects = adminService.getSubjects(faculty.departmentId || undefined);
     const mine = subjects.filter(
       (s) =>
@@ -71,28 +67,25 @@ export default function TeacherGradesPage() {
         faculty.courses.includes(s.code)
     );
     const pool = mine.length > 0 ? mine : subjects;
-    if (pool.length === 0) return COURSE_OPTIONS;
+    if (pool.length === 0) return [];
     return pool.map((s) => `${s.code} • ${s.title}`);
-  }, [faculty.courses, faculty.departmentId, faculty.id, isDemoMode, metaTick]);
+  }, [faculty.courses, faculty.departmentId, faculty.id, metaTick]);
 
   const dynamicSemesterOptions = useMemo<readonly string[]>(() => {
     void metaTick;
-    if (isDemoMode) return SEMESTER_OPTIONS;
     const labels = adminService.getDepartmentTermLabels(
       faculty.departmentId || faculty.departmentCode
     );
-    return labels.length > 0 ? labels : SEMESTER_OPTIONS;
-  }, [faculty.departmentCode, faculty.departmentId, isDemoMode, metaTick]);
+    return labels;
+  }, [faculty.departmentCode, faculty.departmentId, metaTick]);
 
-  const [rows, setRows] = useState<StudentMarkEntry[]>(() =>
-    isDemoMode ? INITIAL_ROWS : []
-  );
+  const [rows, setRows] = useState<StudentMarkEntry[]>(() => []);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCourseState, setSelectedCourseState] = useState<string>(
-    () => dynamicCourseOptions[0] || COURSE_OPTIONS[0]
+    () => dynamicCourseOptions[0] || ""
   );
   const [selectedSemesterState, setSelectedSemesterState] = useState<string>(
-    () => dynamicSemesterOptions[0] || SEMESTER_OPTIONS[0]
+    () => dynamicSemesterOptions[0] || ""
   );
   const [selectedSectionState, setSelectedSectionState] = useState<string>("Section A");
   const [selectedExamTermId, setSelectedExamTermId] = useState<string>("");
@@ -102,10 +95,10 @@ export default function TeacherGradesPage() {
 
   const selectedCourse = dynamicCourseOptions.includes(selectedCourseState)
     ? selectedCourseState
-    : dynamicCourseOptions[0] || COURSE_OPTIONS[0];
+    : dynamicCourseOptions[0] || "";
   const selectedSemester = dynamicSemesterOptions.includes(selectedSemesterState)
     ? selectedSemesterState
-    : dynamicSemesterOptions[0] || SEMESTER_OPTIONS[0];
+    : dynamicSemesterOptions[0] || "";
 
   const activeCourseCode = useMemo(
     () => selectedCourse.split(" • ")[0].trim(),
@@ -171,6 +164,66 @@ export default function TeacherGradesPage() {
 
   const activeGradingScale = activeCourseContext.gradingScale;
 
+  const [bdPresetOverrides, setBdPresetOverrides] = useState<
+    Record<string, BdSplitPresetKey>
+  >({});
+
+  useEffect(() => {
+    if (!activeCourseCode || typeof window === "undefined") return;
+    try {
+      const saved = window.localStorage.getItem(
+        `unicampus:bd-split-preset:${activeCourseCode}`
+      ) as BdSplitPresetKey | null;
+      if (saved) {
+        queueMicrotask(() => {
+          setBdPresetOverrides((prev) =>
+            prev[activeCourseCode] === saved
+              ? prev
+              : { ...prev, [activeCourseCode]: saved }
+          );
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeCourseCode]);
+
+  const bdLimits = useMemo(
+    () =>
+      resolveBdAssessmentLimits({
+        programTier:
+          activeCourseContext.programObj?.tier_category ?? faculty.programTier,
+        subjectType: activeCourseContext.subjectObj?.type,
+        subjectTitle: activeCourseContext.subjectObj?.title || activeCourseTitle,
+        overrideKey: bdPresetOverrides[activeCourseCode] ?? null,
+      }),
+    [
+      activeCourseCode,
+      activeCourseContext.programObj?.tier_category,
+      activeCourseContext.subjectObj?.title,
+      activeCourseContext.subjectObj?.type,
+      activeCourseTitle,
+      bdPresetOverrides,
+      faculty.programTier,
+    ]
+  );
+
+  const handleSelectBdPreset = useCallback(
+    (key: BdSplitPresetKey) => {
+      if (!activeCourseCode) return;
+      setBdPresetOverrides((prev) => ({ ...prev, [activeCourseCode]: key }));
+      try {
+        window.localStorage.setItem(
+          `unicampus:bd-split-preset:${activeCourseCode}`,
+          key
+        );
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [activeCourseCode]
+  );
+
   const examTerms = useMemo(() => {
     void metaTick;
     return bdEducationService.getExamTerms(activeCourseContext.programObj?.slug);
@@ -192,6 +245,7 @@ export default function TeacherGradesPage() {
   );
 
   const activeExamTermId = activeExamTerm?.id || "";
+  const activeExamTermName = activeExamTerm?.name || "";
   const effectiveIsLocked =
     isLocked || Boolean(activeExamTerm?.is_locked) || isMaintenanceLocked;
 
@@ -205,19 +259,19 @@ export default function TeacherGradesPage() {
   const computeGradeEntry = useCallback(
     (entry: StudentMarkEntry): StudentMarkEntry => {
       if (activeGradingScale === "gpa_5") {
-        const classTest = entry.classTest ?? 0;
-        const mcq = entry.mcq ?? 0;
-        const cq = entry.cq ?? 0;
-        const practical = entry.practical ?? 0;
+        const classTest = bdLimits.classTest > 0 ? (entry.classTest ?? 0) : 0;
+        const mcq = bdLimits.mcq > 0 ? (entry.mcq ?? 0) : 0;
+        const cq = bdLimits.cq > 0 ? (entry.cq ?? 0) : 0;
+        const practical = bdLimits.practical > 0 ? (entry.practical ?? 0) : 0;
         const evalRes = evaluateBdSubjectPass({
           cq,
           mcq,
           practical,
           classTest,
-          cqMax: BD_BOARD_LIMITS.cq,
-          mcqMax: BD_BOARD_LIMITS.mcq,
-          practicalMax: BD_BOARD_LIMITS.practical,
-          enforceSeparatePass: true,
+          cqMax: bdLimits.cq,
+          mcqMax: bdLimits.mcq,
+          practicalMax: bdLimits.practical,
+          enforceSeparatePass: bdLimits.mcq > 0 || bdLimits.practical > 0,
         });
         return {
           ...entry,
@@ -253,22 +307,13 @@ export default function TeacherGradesPage() {
         practicalPassed: true,
       };
     },
-    [activeGradingScale]
+    [activeGradingScale, bdLimits]
   );
 
   const loadCourseRows = useCallback(
     async (courseCode: string) => {
-      if (isDemoMode) {
-        setRows(
-          INITIAL_ROWS.map((r) => {
-            if (activeGradingScale !== "gpa_5") return r;
-            const classTest = r.classTest ?? Math.min(BD_BOARD_LIMITS.classTest, r.quiz);
-            const mcq = r.mcq ?? Math.min(BD_BOARD_LIMITS.mcq, Math.round(r.midterm * 1.1));
-            const cq = r.cq ?? Math.min(BD_BOARD_LIMITS.cq, Math.round(r.final * 1.15));
-            const practical = r.practical ?? Math.min(BD_BOARD_LIMITS.practical, Math.round(r.lab * 0.6));
-            return computeGradeEntry({ ...r, classTest, mcq, cq, practical });
-          })
-        );
+      if (!courseCode) {
+        setRows([]);
         return;
       }
       const termStorageSuffix = activeExamTermId || "default";
@@ -284,16 +329,47 @@ export default function TeacherGradesPage() {
         }
       } catch {}
 
-      const remoteGrades = await supabaseSyncBridge.fetchStudentGrades({
-        courseCode,
-        examTermId:
-          activeExamTermId && isUuid(activeExamTermId)
-            ? activeExamTermId
-            : undefined,
-      });
-      const sectionRemoteGrades = remoteGrades.filter((g) =>
-        matchesSectionName(g.section, selectedSection)
+      const isRemoteLive = !isDemoMode && supabaseSyncBridge.isLive();
+      let remoteGrades: SyncStudentGradeRow[] = [];
+      if (isRemoteLive) {
+        remoteGrades = await supabaseSyncBridge.fetchStudentGrades({
+          courseCode,
+          examTermId:
+            activeExamTermId && isUuid(activeExamTermId)
+              ? activeExamTermId
+              : undefined,
+        });
+      } else {
+        try {
+          const allRaw = localStorage.getItem("unicampus:all-student-grades");
+          if (allRaw) {
+            const parsed = JSON.parse(allRaw) as SyncStudentGradeRow[];
+            if (Array.isArray(parsed)) {
+              const targetNorm =
+                normalizeCourseCode(courseCode) || courseCode.trim().toUpperCase();
+              remoteGrades = parsed.filter(
+                (g) =>
+                  (normalizeCourseCode(g.courseCode) || g.courseCode.trim().toUpperCase()) ===
+                  targetNorm
+              );
+            }
+          }
+        } catch {}
+      }
+      const activeTermNameKey = activeExamTermName.trim().toLowerCase();
+      const shouldFilterByTermName = Boolean(
+        activeExamTermId && !isUuid(activeExamTermId) && activeTermNameKey
       );
+      const sectionRemoteGrades = remoteGrades.filter((g) => {
+        if (!matchesSectionName(g.section, selectedSection)) return false;
+        if (!isRemoteLive && activeExamTermId && g.examTermId) {
+          return g.examTermId.trim() === activeExamTermId.trim();
+        }
+        if (shouldFilterByTermName) {
+          return (g.examTermName || "").trim().toLowerCase() === activeTermNameKey;
+        }
+        return true;
+      });
       const remoteMap = new Map(sectionRemoteGrades.map((g) => [g.studentId, g]));
 
       const resolvedTermName = selectedSemester.includes("•")
@@ -355,6 +431,7 @@ export default function TeacherGradesPage() {
         const sid = st.student_id || `STU-${String(idx + 1).padStart(4, "0")}`;
         const remote = remoteMap.get(sid);
         const local = localMap.get(sid);
+        if (!isRemoteLive && local) return computeGradeEntry(local);
         if (remote) {
           return computeGradeEntry({
             id: st.id,
@@ -401,7 +478,7 @@ export default function TeacherGradesPage() {
     },
     [
       activeExamTermId,
-      activeGradingScale,
+      activeExamTermName,
       computeGradeEntry,
       faculty.departmentId,
       isDemoMode,
@@ -461,10 +538,10 @@ export default function TeacherGradesPage() {
         const mcq = r.mcq ?? 0;
         const cq = r.cq ?? 0;
         const prac = r.practical ?? 0;
-        if (ct < 0 || ct > BD_BOARD_LIMITS.classTest) count++;
-        if (mcq < 0 || mcq > BD_BOARD_LIMITS.mcq) count++;
-        if (cq < 0 || cq > BD_BOARD_LIMITS.cq) count++;
-        if (prac < 0 || prac > BD_BOARD_LIMITS.practical) count++;
+        if (ct < 0 || ct > bdLimits.classTest) count++;
+        if (mcq < 0 || mcq > bdLimits.mcq) count++;
+        if (cq < 0 || cq > bdLimits.cq) count++;
+        if (prac < 0 || prac > bdLimits.practical) count++;
       } else {
         if (r.attendance < 0 || r.attendance > LIMITS.attendance) count++;
         if (r.quiz < 0 || r.quiz > LIMITS.quiz) count++;
@@ -474,7 +551,7 @@ export default function TeacherGradesPage() {
       }
     });
     return count;
-  }, [activeGradingScale, rows]);
+  }, [activeGradingScale, bdLimits, rows]);
 
   const handleScoreChange = useCallback(
     (id: string, field: ScoreField, rawVal: string) => {
@@ -518,10 +595,20 @@ export default function TeacherGradesPage() {
       currentVal: number
     ) => {
       if (effectiveIsLocked) return;
+      const maxForField =
+        field === "classTest"
+          ? bdLimits.classTest
+          : field === "mcq"
+          ? bdLimits.mcq
+          : field === "cq"
+          ? bdLimits.cq
+          : field === "practical"
+          ? bdLimits.practical
+          : LIMITS[field];
       if (e.key === "ArrowUp") {
         e.preventDefault();
         const nextVal = Math.min(
-          ALL_SCORE_LIMITS[field],
+          maxForField,
           Number((currentVal + 0.5).toFixed(1))
         );
         handleScoreChange(id, field, nextVal.toString());
@@ -531,7 +618,7 @@ export default function TeacherGradesPage() {
         handleScoreChange(id, field, nextVal.toString());
       }
     },
-    [effectiveIsLocked, handleScoreChange]
+    [bdLimits, effectiveIsLocked, handleScoreChange]
   );
 
   const handleSearchChange = useCallback((q: string) => {
@@ -573,7 +660,14 @@ export default function TeacherGradesPage() {
         semesterName: resolvedTermName,
         courseCode: activeCourseCode,
         courseTitle: subjectObj?.title || activeCourseTitle,
-        credits: subjectObj?.credit || 3.0,
+        credits:
+          typeof subjectObj?.credit === "number" &&
+          Number.isFinite(subjectObj.credit) &&
+          subjectObj.credit >= 0
+            ? subjectObj.credit
+            : activeGradingScale === "gpa_5"
+            ? 0
+            : 3.0,
         section: selectedSection,
         instructorName: faculty.name,
         gradingScale: activeGradingScale,
@@ -607,14 +701,25 @@ export default function TeacherGradesPage() {
         const existingAll: SyncStudentGradeRow[] = existingAllRaw
           ? JSON.parse(existingAllRaw)
           : [];
-        const filtered = existingAll.filter(
-          (g) =>
-            !(
-              g.courseCode.toUpperCase() === activeCourseCode.toUpperCase() &&
-              matchesSectionName(g.section, selectedSection) &&
-              (g.examTermId || null) === normalizedExamTermId
-            )
-        );
+        const targetCourseKey =
+          normalizeCourseCode(activeCourseCode) ||
+          activeCourseCode.trim().toUpperCase();
+        const targetSemesterKey = resolvedTermName.trim().toLowerCase();
+        const targetTermNameKey = (activeExamTerm?.name || "").trim().toLowerCase();
+        const filtered = existingAll.filter((g) => {
+          const gCourseKey =
+            normalizeCourseCode(g.courseCode) || g.courseCode.trim().toUpperCase();
+          if (gCourseKey !== targetCourseKey) return true;
+          if (!matchesSectionName(g.section, selectedSection)) return true;
+          const gSemKey = (g.semesterName || "").trim().toLowerCase();
+          if (gSemKey && gSemKey !== targetSemesterKey) return true;
+          const gTermId = g.examTermId?.trim() || null;
+          const gTermNameKey = (g.examTermName || "").trim().toLowerCase();
+          if (normalizedExamTermId) {
+            return gTermId !== normalizedExamTermId;
+          }
+          return !(gTermId === null && gTermNameKey === targetTermNameKey);
+        });
         localStorage.setItem(
           "unicampus:all-student-grades",
           JSON.stringify([...syncRows, ...filtered])
@@ -645,7 +750,7 @@ export default function TeacherGradesPage() {
     }
     const headers =
       activeGradingScale === "gpa_5"
-        ? "Roll No,Student Name,Class Test (10),MCQ (30),CQ Written (50),Practical (10),Total (100),GPA (5.00),Letter Grade\n"
+        ? `Roll No,Student Name,Class Test (${bdLimits.classTest}),MCQ (${bdLimits.mcq}),CQ Written (${bdLimits.cq}),Practical (${bdLimits.practical}),Total (100),GPA (5.00),Letter Grade\n`
         : "Student ID,Student Name,Attendance (10),Quiz (10),Midterm (25),Lab (15),Final (40),Total (100),GPA,Letter Grade\n";
     const body = rows
       .map((r) =>
@@ -666,30 +771,34 @@ export default function TeacherGradesPage() {
   }, [
     activeCourseCode,
     activeGradingScale,
+    bdLimits,
     effectiveIsLocked,
     persistGradesToBackend,
     rows,
   ]);
 
-  const handleLockAndSubmit = useCallback(() => {
+  const handleLockAndSubmit = useCallback(async () => {
     if (isMaintenanceLocked) {
       setLockdownToastOpen(true);
       setSubmitModalOpen(false);
       return;
     }
     persistGradesToBackend(rows, true);
-    adminService.setGradebookLock(
-      activeCourseCode,
-      true,
-      faculty.name,
-      faculty.departmentId || "dept-cse"
-    );
-    setIsLocked(true);
+    if (currentUser?.role === "admin") {
+      adminService.setGradebookLock(
+        activeCourseCode,
+        true,
+        faculty.name,
+        faculty.departmentId || ""
+      );
+      setIsLocked(true);
+    }
     setSubmitModalOpen(false);
     setSubmitSuccessToast(true);
     setTimeout(() => setSubmitSuccessToast(false), 4000);
   }, [
     activeCourseCode,
+    currentUser?.role,
     faculty.departmentId,
     faculty.name,
     isMaintenanceLocked,
@@ -718,24 +827,34 @@ export default function TeacherGradesPage() {
           const hasNameCol = isNaN(parseFloat(cols[1]));
           const offset = hasNameCol ? 2 : 1;
           if (activeGradingScale === "gpa_5") {
-            importedMap.set(sid.toLowerCase(), {
-              classTest: Math.min(
-                BD_BOARD_LIMITS.classTest,
-                Math.max(0, parseFloat(cols[offset]) || 0)
-              ),
-              mcq: Math.min(
-                BD_BOARD_LIMITS.mcq,
-                Math.max(0, parseFloat(cols[offset + 1]) || 0)
-              ),
-              cq: Math.min(
-                BD_BOARD_LIMITS.cq,
-                Math.max(0, parseFloat(cols[offset + 2]) || 0)
-              ),
-              practical: Math.min(
-                BD_BOARD_LIMITS.practical,
-                Math.max(0, parseFloat(cols[offset + 3]) || 0)
-              ),
+            const activeFields: Array<{
+              key: "classTest" | "mcq" | "cq" | "practical";
+              max: number;
+            }> = [
+              { key: "classTest", max: bdLimits.classTest },
+              { key: "mcq", max: bdLimits.mcq },
+              { key: "cq", max: bdLimits.cq },
+              { key: "practical", max: bdLimits.practical },
+            ];
+            const nonZeroFields = activeFields.filter((f) => f.max > 0);
+            const numericColsCount = cols.length - offset;
+            // Support both full 4-column BD CSV and compact active-only BD CSV
+            const fieldsToRead =
+              numericColsCount >= 4 ? activeFields : nonZeroFields;
+            const parsedEntry: Partial<StudentMarkEntry> = {
+              classTest: 0,
+              mcq: 0,
+              cq: 0,
+              practical: 0,
+            };
+            fieldsToRead.forEach((f, idx) => {
+              const rawNum = parseFloat(cols[offset + idx] ?? "");
+              parsedEntry[f.key] = Math.min(
+                f.max,
+                Math.max(0, Number.isFinite(rawNum) ? rawNum : 0)
+              );
             });
+            importedMap.set(sid.toLowerCase(), parsedEntry);
           } else {
             importedMap.set(sid.toLowerCase(), {
               attendance: Math.min(LIMITS.attendance, Math.max(0, parseFloat(cols[offset]) || 0)),
@@ -760,12 +879,21 @@ export default function TeacherGradesPage() {
     },
     [
       activeGradingScale,
+      bdLimits,
       computeGradeEntry,
       effectiveIsLocked,
       isMaintenanceLocked,
       persistGradesToBackend,
     ]
   );
+
+  const computedClassAvgGpa = useMemo(() => {
+    if (rows.length === 0) return 0;
+    return (
+      rows.reduce((sum, r) => sum + (Number.isFinite(r.gpa) ? r.gpa : 0), 0) /
+      rows.length
+    );
+  }, [rows]);
 
   return (
     <div className="w-full space-y-6 pb-20">
@@ -825,17 +953,22 @@ export default function TeacherGradesPage() {
         onSelectSection={setSelectedSectionState}
         sectionOptions={dynamicSectionOptions}
         enrolledCount={rows.length}
+        rows={rows}
         courseOptions={dynamicCourseOptions}
         semesterOptions={dynamicSemesterOptions}
         examTermOptions={examTermOptions}
         selectedExamTermId={activeExamTerm?.id || ""}
         onSelectExamTerm={setSelectedExamTermId}
         gradingScale={activeGradingScale}
+        bdLimits={bdLimits}
+        bdPresetKey={bdLimits.key}
+        onSelectBdPreset={handleSelectBdPreset}
       />
 
       {/* 2. SPREADSHEET-STYLE MARKS ENTRY MATRIX CARD */}
       <GradesMatrixTable
         gradingScale={activeGradingScale}
+        bdLimits={bdLimits}
         studentIdLabel={activeCourseContext.terminology.studentIdLabel}
         totalRowsCount={rows.length}
         filteredRowsCount={filteredRows.length}
@@ -878,12 +1011,16 @@ export default function TeacherGradesPage() {
         selectedSemester={selectedSemester}
         enrolledCount={rows.length}
         instructorName={currentUser?.full_name || undefined}
+        avgGpa={computedClassAvgGpa}
+        gradingScale={activeGradingScale}
       />
 
       <ImportCsvModal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
         onImportFile={handleImportCsvFile}
+        gradingScale={activeGradingScale}
+        bdLimits={bdLimits}
       />
 
       <Toast

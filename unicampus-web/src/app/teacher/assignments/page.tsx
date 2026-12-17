@@ -21,7 +21,7 @@ import {
 import { CANONICAL_COURSES_LIST } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import {
   extractPrivateStorageRef,
   resolveStorageAccessUrl,
@@ -32,16 +32,17 @@ export default function TeacherAssignmentsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
   const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
     useMaintenanceLockdown(currentUser?.role);
-  const faculty = React.useMemo(
-    () =>
-      resolveFacultyIdentity(
-        currentUser,
-        isDemoMode,
-        adminService.getDepartments(),
-        adminService.getSubjects()
-      ),
-    [currentUser, isDemoMode]
-  );
+  const [metaTick, setMetaTick] = useState(0);
+  const faculty = React.useMemo(() => {
+    void metaTick;
+    return resolveFacultyIdentity(
+      currentUser,
+      isDemoMode,
+      adminService.getDepartments(),
+      adminService.getSubjects(),
+      adminService.getPrograms()
+    );
+  }, [currentUser, isDemoMode, metaTick]);
   const [assignments, setAssignments] = useState<CourseAssignment[]>([]);
   const [submissions, setSubmissions] = useState<AssignmentSubmission[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
@@ -50,6 +51,7 @@ export default function TeacherAssignmentsPage() {
   const [gradeFeedback, setGradeFeedback] = useState("");
 
   const liveCourseOptions = React.useMemo(() => {
+    void metaTick;
     const subjects = adminService.getSubjects(faculty.departmentId || undefined);
     const source = subjects.length > 0 ? subjects : adminService.getSubjects();
     if (!isDemoMode && source.length > 0) {
@@ -62,16 +64,26 @@ export default function TeacherAssignmentsPage() {
       value: c.code,
       label: `${c.code} — ${c.title}`,
     }));
-  }, [faculty.departmentId, isDemoMode]);
+  }, [faculty.departmentId, isDemoMode, metaTick]);
 
   // Create form state
   const [courseCode, setCourseCode] = useState(
-    faculty.courses[0] || liveCourseOptions[0]?.value || "CSE-3101"
+    faculty.courses[0] || liveCourseOptions[0]?.value || ""
   );
+  React.useEffect(() => {
+    if (!courseCode) {
+      const next = faculty.courses[0] || liveCourseOptions[0]?.value || "";
+      if (next) {
+        queueMicrotask(() => setCourseCode(next));
+      }
+    }
+  }, [courseCode, faculty.courses, liveCourseOptions]);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [type, setType] = useState<"Assignment" | "Lab Report" | "Project Milestone">("Assignment");
-  const [dueDate, setDueDate] = useState("2026-12-05");
+  const [dueDate, setDueDate] = useState(() =>
+    new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+  );
   const [maxMarks, setMaxMarks] = useState("20");
   const [toast, setToast] = useState<{
     open: boolean;
@@ -106,23 +118,69 @@ export default function TeacherAssignmentsPage() {
     void assignmentService.hydrateFromSupabase();
     const sync = () => {
       queueMicrotask(() => {
+        setMetaTick((v) => v + 1);
         setAssignments(assignmentService.getAssignments());
         setSubmissions(assignmentService.getSubmissions());
       });
     };
     sync();
     window.addEventListener("unicampus:assignments-updated", sync);
+    window.addEventListener("unicampus:departments-updated", sync);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, sync);
     window.addEventListener("storage", sync);
     return () => {
       window.removeEventListener("unicampus:assignments-updated", sync);
+      window.removeEventListener("unicampus:departments-updated", sync);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, sync);
       window.removeEventListener("storage", sync);
     };
   }, []);
+
+  const visibleAssignments = React.useMemo(() => {
+    void metaTick;
+    if (isDemoMode || currentUser?.role === "admin") return assignments;
+    const myCourses = new Set(
+      faculty.courses.map((c) => c.trim().toUpperCase())
+    );
+    const deptSubjects = faculty.departmentId
+      ? new Set(
+          adminService
+            .getSubjects(faculty.departmentId)
+            .map((s) => s.code.trim().toUpperCase())
+        )
+      : null;
+    return assignments.filter((a) => {
+      if (
+        faculty.name &&
+        a.instructorName.trim().toLowerCase() === faculty.name.trim().toLowerCase()
+      ) {
+        return true;
+      }
+      const code = a.courseCode.trim().toUpperCase();
+      if (myCourses.size > 0 && myCourses.has(code)) return true;
+      if (deptSubjects && deptSubjects.size > 0) {
+        return deptSubjects.has(code);
+      }
+      return !faculty.departmentId && myCourses.size === 0;
+    });
+  }, [
+    assignments,
+    currentUser?.role,
+    faculty.courses,
+    faculty.departmentId,
+    faculty.name,
+    isDemoMode,
+    metaTick,
+  ]);
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     if (isMaintenanceLocked) {
       setToast({ open: true, tone: "danger", message: maintenanceReason });
+      return;
+    }
+    if (!courseCode.trim()) {
+      setToast({ open: true, tone: "danger", message: "Please select a course before publishing." });
       return;
     }
     if (!title.trim()) return;
@@ -180,16 +238,29 @@ export default function TeacherAssignmentsPage() {
       return;
     }
     if (!gradingSubmission || !gradeMarks.trim()) return;
+    const targetAsg = assignments.find(
+      (a) => a.id === gradingSubmission.assignmentId
+    );
+    const maxAllowed = targetAsg?.maxMarks ?? 100;
+    const parsedMarks = parseFloat(gradeMarks);
+    if (!Number.isFinite(parsedMarks) || parsedMarks < 0 || parsedMarks > maxAllowed) {
+      setToast({
+        open: true,
+        tone: "danger",
+        message: `Marks must be between 0 and ${maxAllowed}.`,
+      });
+      return;
+    }
     const updated = assignmentService.gradeSubmission(
       gradingSubmission.id,
-      parseFloat(gradeMarks) || 0,
+      parsedMarks,
       gradeFeedback
     );
     setSubmissions(updated);
     setToast({
       open: true,
       tone: "success",
-      message: `Published grade (${gradeMarks}) for ${gradingSubmission.studentName}.`,
+      message: `Published grade (${parsedMarks}) for ${gradingSubmission.studentName}.`,
     });
     setGradingSubmission(null);
   };
@@ -219,7 +290,7 @@ export default function TeacherAssignmentsPage() {
         }
       />
 
-      {assignments.length === 0 ? (
+      {visibleAssignments.length === 0 ? (
         <div className="rounded-2xl bg-surface border border-line p-10">
           <EmptyState
             icon={<ClipboardList className="w-6 h-6" />}
@@ -229,7 +300,7 @@ export default function TeacherAssignmentsPage() {
         </div>
       ) : (
         <div className="space-y-5">
-          {assignments.map((asg) => {
+          {visibleAssignments.map((asg) => {
             const asgSubs = submissions.filter((s) => s.assignmentId === asg.id);
 
             return (
@@ -257,7 +328,7 @@ export default function TeacherAssignmentsPage() {
                     disabled={isMaintenanceLocked}
                     onClick={() => handleDelete(asg.id, asg.title)}
                     aria-label={`Delete ${asg.title}`}
-                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-fg-muted hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 self-start"
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-danger/80 hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 self-start"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

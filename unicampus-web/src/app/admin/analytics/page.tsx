@@ -55,7 +55,7 @@ const CHART_TOOLTIP_STYLE = {
 };
 
 export default function AdminAnalyticsPage() {
-  const { effectiveDeptId } = useAdminAuth();
+  const { currentUser, isDeptAdmin, effectiveDeptId } = useAdminAuth();
   const [timeRange, setTimeRange] = useState<"week" | "month" | "year">("month");
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isHydrating, setIsHydrating] = useState(true);
@@ -68,6 +68,12 @@ export default function AdminAnalyticsPage() {
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [attendanceAlerts, setAttendanceAlerts] = useState<AttendanceAlertItem[]>([]);
 
+  const lockedDeptId = isDeptAdmin
+    ? currentUser?.department_id || null
+    : effectiveDeptId !== "all"
+      ? effectiveDeptId
+      : null;
+
   const loadLiveMetrics = useCallback(() => {
     setProfiles(adminService.getProfiles());
     setDepartments(adminService.getDepartments());
@@ -75,12 +81,14 @@ export default function AdminAnalyticsPage() {
     setRoutines(adminService.getRoutines());
     setNotices(adminService.getNotices());
     setTransactions(adminService.getTransactions());
-    void fetchAttendanceAlerts(
-      effectiveDeptId !== "all" ? effectiveDeptId : undefined
-    ).then((alerts) => {
+    if (isDeptAdmin && !lockedDeptId) {
+      setAttendanceAlerts([]);
+      return;
+    }
+    void fetchAttendanceAlerts(lockedDeptId || undefined).then((alerts) => {
       setAttendanceAlerts(alerts);
     });
-  }, [effectiveDeptId]);
+  }, [isDeptAdmin, lockedDeptId]);
 
   useEffect(() => {
     queueMicrotask(loadLiveMetrics);
@@ -106,30 +114,50 @@ export default function AdminAnalyticsPage() {
   };
 
   const activeDept = useMemo(
-    () => departments.find((d) => d.id === effectiveDeptId),
-    [departments, effectiveDeptId]
+    () => (lockedDeptId ? departments.find((d) => d.id === lockedDeptId) : undefined),
+    [departments, lockedDeptId]
   );
 
   const stats = useMemo(() => {
-    const scopedProfiles = activeDept
-      ? profiles.filter((p) => p.department_id === activeDept.id)
-      : profiles;
-    const scopedTxns = activeDept
-      ? transactions.filter(
-          (t) =>
-            t.department_name === activeDept.name ||
-            t.department_name?.toLowerCase().includes(activeDept.code.toLowerCase())
-        )
-      : transactions;
-    const scopedSubjects = activeDept
-      ? subjects.filter((s) => s.department_id === activeDept.id)
-      : subjects;
-    const scopedRoutines = activeDept
-      ? routines.filter((r) => r.department_name === activeDept.name)
-      : routines;
-    const scopedNoticesAll = activeDept
-      ? notices.filter((n) => n.department_id === activeDept.id || !n.department_id)
-      : notices;
+    const failClosed = isDeptAdmin && (!lockedDeptId || !activeDept);
+    const scopedProfiles = failClosed
+      ? []
+      : activeDept
+        ? profiles.filter((p) => p.department_id === activeDept.id)
+        : profiles;
+    const scopedTxns = failClosed
+      ? []
+      : activeDept
+        ? transactions.filter(
+            (t) =>
+              t.department_name?.trim().toLowerCase() ===
+              activeDept.name.trim().toLowerCase()
+          )
+        : transactions;
+    const scopedSubjects = failClosed
+      ? []
+      : activeDept
+        ? subjects.filter((s) => s.department_id === activeDept.id)
+        : subjects;
+    const scopedRoutines = failClosed
+      ? []
+      : activeDept
+        ? routines.filter(
+            (r) =>
+              r.department_name?.trim().toLowerCase() ===
+              activeDept.name.trim().toLowerCase()
+          )
+        : routines;
+    const publishedNotices = notices.filter(
+      (n) => !n.status || n.status === "Published"
+    );
+    const scopedNoticesAll = failClosed
+      ? []
+      : activeDept
+        ? publishedNotices.filter(
+            (n) => n.department_id === activeDept.id || !n.department_id
+          )
+        : publishedNotices;
 
     // Anchor window to latest dataset timestamp so both Live and Demo datasets respond accurately to Week/Month/Year
     const latestEpoch = Math.max(
@@ -193,9 +221,15 @@ export default function AdminAnalyticsPage() {
       noticesCount: scopedNotices.length,
       classesCount: scopedRoutines.length,
       coursesCount: scopedSubjects.length,
-      departmentsCount: activeDept ? 1 : departments.length,
+      departmentsCount: isDeptAdmin
+        ? activeDept
+          ? 1
+          : 0
+        : activeDept
+          ? 1
+          : departments.length,
     };
-  }, [activeDept, profiles, transactions, subjects, routines, notices, departments.length, timeRange]);
+  }, [activeDept, isDeptAdmin, lockedDeptId, profiles, transactions, subjects, routines, notices, departments.length, timeRange]);
 
   const handleExportAnalyticsCsv = useCallback(() => {
     const rows = [
@@ -229,13 +263,19 @@ export default function AdminAnalyticsPage() {
   }, [stats, timeRange]);
 
   const deptHeadcountChart = useMemo(() => {
-    const list = activeDept ? [activeDept] : departments;
+    const list = isDeptAdmin
+      ? activeDept
+        ? [activeDept]
+        : []
+      : activeDept
+        ? [activeDept]
+        : departments;
     return list.map((d) => ({
       code: d.code,
       Students: profiles.filter((p) => p.role === "student" && p.department_id === d.id).length,
       Faculty: profiles.filter((p) => p.role === "teacher" && p.department_id === d.id).length,
     }));
-  }, [activeDept, departments, profiles]);
+  }, [activeDept, departments, isDeptAdmin, profiles]);
 
   return (
     <div className="w-full space-y-6 pb-8">
@@ -365,7 +405,7 @@ export default function AdminAnalyticsPage() {
                 <div>
                   <div className="text-2xl font-semibold text-fg tabular-nums">{kpi.value}</div>
                   <div className="text-xs font-medium text-fg mt-0.5">{kpi.label}</div>
-                  <div className="text-[11px] text-fg-muted">{kpi.sub}</div>
+                  <div className="text-xs text-fg-muted">{kpi.sub}</div>
                 </div>
               </div>
             );
@@ -419,7 +459,7 @@ export default function AdminAnalyticsPage() {
                 <div>
                   <div className="text-2xl font-semibold text-fg tabular-nums">{kpi.value}</div>
                   <div className="text-xs font-medium text-fg mt-0.5">{kpi.label}</div>
-                  <div className="text-[11px] text-fg-muted">{kpi.sub}</div>
+                  <div className="text-xs text-fg-muted">{kpi.sub}</div>
                 </div>
               </div>
             );

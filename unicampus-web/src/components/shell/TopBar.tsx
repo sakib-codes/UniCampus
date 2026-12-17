@@ -33,6 +33,9 @@ import type { PortalRole } from "@/lib/navigation";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { NotificationsMenu } from "@/components/shell/NotificationsMenu";
 import { AccountMenu } from "@/components/shell/AccountMenu";
+import { BilingualToggle } from "@/components/ui/BilingualToggle";
+import { useLanguage } from "@/context/LanguageContext";
+import { translatePortalTitle, translateSection } from "@/lib/i18n";
 
 const emptySubscribe = () => () => {};
 
@@ -64,6 +67,7 @@ export function TopBar({
     isDemoMode,
   } = useAdminAuth();
 
+  const { locale, setLocale, toggleLocale, t } = useLanguage();
   const pathname = usePathname();
   const mounted = useSyncExternalStore(
     emptySubscribe,
@@ -190,6 +194,9 @@ export function TopBar({
     };
   }, []);
 
+  const displaySection = mounted ? translateSection(section, locale) : section;
+  const displayTitle = mounted ? translatePortalTitle(resolvedTitle, locale) : resolvedTitle;
+
   const activeScopeDepartment = departments.find((d) => d.id === effectiveDeptId);
   const activeScopeLabel = isDeptAdmin
     ? adminDepartmentName ||
@@ -223,11 +230,11 @@ export function TopBar({
 
         <div className="flex items-center gap-2 min-w-0">
           <span className="hidden lg:inline text-sm text-fg-muted shrink-0">
-            {section}
+            {displaySection}
           </span>
           <span className="hidden lg:inline text-fg-subtle shrink-0">/</span>
           <span className="text-sm sm:text-[15px] font-semibold text-fg truncate">
-            {resolvedTitle}
+            {displayTitle}
           </span>
           {mounted && isDemoMode && (
             <span
@@ -235,8 +242,8 @@ export function TopBar({
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-warning/15 text-warning border border-warning/30 text-[11px] font-semibold tracking-wide uppercase shrink-0"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden="true" />
-              <span className="hidden sm:inline">Demo Mode</span>
-              <span className="sm:hidden">Demo</span>
+              <span className="hidden sm:inline">{t.common.demoMode}</span>
+              <span className="sm:hidden">{t.common.demoShort}</span>
             </span>
           )}
         </div>
@@ -378,21 +385,43 @@ export function TopBar({
           onMouseEnter={() => desktopSearchRef.current?.startAnimation()}
           onMouseLeave={() => desktopSearchRef.current?.stopAnimation()}
           aria-label="Open command palette"
-          className="hidden lg:flex items-center justify-between gap-3 h-9 w-44 xl:w-64 px-3 rounded-lg bg-surface-2 border border-line text-fg-muted hover:text-fg hover:border-fg-subtle/50 transition-colors cursor-pointer"
+          className="hidden lg:flex items-center justify-between gap-3 h-9 w-40 xl:w-56 px-3 rounded-lg bg-surface-2 border border-line text-fg-muted hover:text-fg hover:border-fg-subtle/50 transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-2 min-w-0">
             <SearchIcon ref={desktopSearchRef} size={16} className="shrink-0" aria-hidden="true" />
-            <span className="text-sm truncate">Search…</span>
+            <span className="text-sm truncate">{t.common.searchEllipsis}</span>
           </span>
           <kbd className="px-1.5 py-0.5 rounded bg-surface border border-line font-mono text-xs text-fg-muted shrink-0">
             ⌘K
           </kbd>
         </button>
 
+        {mounted && (
+          <>
+            <BilingualToggle
+              value={locale}
+              onChange={setLocale}
+              layoutId="topbar-bilingual-toggle"
+              className="hidden sm:inline-flex"
+            />
+            <button
+              type="button"
+              onClick={toggleLocale}
+              aria-label={locale === "bn" ? "Switch language to English" : "Switch language to বাংলা"}
+              title={locale === "bn" ? "Switch to English" : "বাংলায় পরিবর্তন করুন"}
+              className="sm:hidden w-11 h-11 min-w-[44px] min-h-[44px] rounded-lg bg-surface-2 border border-line text-xs font-semibold text-fg hover:border-brand/40 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              {locale === "bn" ? "বাং" : "EN"}
+            </button>
+          </>
+        )}
+
         <NotificationsMenu
           role={role}
           isSuperAdmin={isSuperAdmin}
           activeScopeLabel={activeScopeLabel}
+          scopedDeptId={effectiveDeptId && effectiveDeptId !== "all" ? effectiveDeptId : null}
+          scopedDeptName={activeScopeDepartment?.name ?? adminDepartmentName ?? null}
         />
 
         <ThemeToggle size="sm" />

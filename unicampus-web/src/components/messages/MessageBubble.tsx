@@ -144,17 +144,17 @@ export const MessageBubble = memo(function MessageBubble({
           <button
             type="button"
             onClick={() => onOpenLightbox(msg.imageAttachment!)}
-            className="relative w-64 max-w-full h-48 rounded-2xl overflow-hidden mb-1.5 cursor-pointer border border-line group/img shadow-2xs block text-left bg-surface-2"
+            className="relative max-w-[260px] rounded-2xl overflow-hidden mb-1 cursor-pointer border border-line group/img shadow-2xs block text-left bg-surface-2"
             aria-label="View attached image full screen"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={msg.imageAttachment}
               alt="Attached media"
-              className="w-full h-full object-cover group-hover/img:scale-105 transition-transform duration-200"
+              className="w-full max-h-[260px] object-contain group-hover/img:scale-[1.02] transition-transform duration-200"
             />
-            <div className="absolute inset-0 bg-black/0 group-hover/img:bg-black/20 transition-colors flex items-center justify-center">
-              <Maximize2 className="w-6 h-6 text-on-brand opacity-0 group-hover/img:opacity-100 transition-opacity drop-shadow-md" />
+            <div className="absolute inset-0 bg-black/0 group-hover/img:bg-black/15 transition-colors flex items-center justify-center">
+              <Maximize2 className="w-5 h-5 text-white opacity-0 group-hover/img:opacity-100 transition-opacity drop-shadow-md" />
             </div>
           </button>
         )}
@@ -242,7 +242,8 @@ export const MessageBubble = memo(function MessageBubble({
               {msg.thumbsUpEmoji || quickEmoji || "👍"}
             </span>
           </div>
-        ) : (
+        ) : (msg.imageAttachment || msg.fileAttachment) &&
+          (!msg.text || msg.text.trim().startsWith("📎")) ? null : (
           /* Bubble Content: Regular Message Text */
           <div
             className={`px-4 py-2.5 text-sm leading-relaxed shadow-2xs font-normal ${

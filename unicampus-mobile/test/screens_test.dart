@@ -39,54 +39,62 @@ void main() {
   }
 
   group('Student Screens Verification', () {
-    testWidgets('RoutineScreen renders schedules and day chips', (tester) async {
+    testWidgets('RoutineScreen renders schedule shell and empty state', (tester) async {
       await tester.pumpWidget(wrapWithTheme(const RoutineScreen()));
       await tester.pump();
       expect(find.text('Thursday Schedule'), findsOneWidget);
-      expect(find.text('CSE-3101'), findsOneWidget);
+      expect(find.text('No classes scheduled for this day.'), findsOneWidget);
     });
 
-    testWidgets('ProgressScreen renders CGPA and semester history', (tester) async {
+    testWidgets('ProgressScreen renders CGPA and empty state when ungraded', (tester) async {
       await tester.pumpWidget(wrapWithTheme(const ProgressScreen()));
       await tester.pump();
-      expect(find.text('Cumulative GPA'), findsOneWidget);
-      expect(find.text('3.84'), findsOneWidget);
-      expect(find.text('Semester 5 (Current)'), findsOneWidget);
+      expect(find.text('No published semester grades recorded yet.'), findsOneWidget);
     });
 
-    testWidgets('NoticesScreen & NoticeDetailScreen render feed and full content', (tester) async {
+    testWidgets('NoticesScreen & NoticeDetailScreen render empty feed and fixture content', (tester) async {
       await tester.pumpWidget(wrapWithTheme(const NoticesScreen()));
       await tester.pump();
-      expect(find.text('Fall 2026 Semester Final Examination Schedule Published'), findsOneWidget);
+      expect(find.text('No campus notices available'), findsOneWidget);
 
-      await tester.pumpWidget(wrapWithTheme(NoticeDetailScreen(notice: MockData.notices[0])));
+      final testNotice = NoticeItem(
+        id: 'test-notice-1',
+        title: 'Test Semester Examination Schedule',
+        category: 'EXAM',
+        date: 'Today',
+        author: 'Controller of Examinations',
+        authorRole: 'Administration',
+        content: 'Official exam schedule details for test verification.',
+        isPinned: true,
+        attachmentName: 'Exam_Routine_Test.pdf',
+      );
+      await tester.pumpWidget(wrapWithTheme(NoticeDetailScreen(notice: testNotice)));
       await tester.pump();
       expect(find.text('Official Attachment'), findsOneWidget);
-      expect(find.text('Final_Exam_Routine_Fall2026.pdf'), findsOneWidget);
+      expect(find.text('Exam_Routine_Test.pdf'), findsOneWidget);
     });
 
-    testWidgets('MaterialsScreen renders vault and file cards', (tester) async {
+    testWidgets('MaterialsScreen renders vault and empty state', (tester) async {
       await tester.pumpWidget(wrapWithTheme(const MaterialsScreen()));
       await tester.pump();
       expect(find.text('Course Materials & Vault'), findsOneWidget);
-      expect(find.text('CSE-3101'), findsWidgets);
+      expect(find.text('No course materials found'), findsOneWidget);
     });
 
-    testWidgets('StudentsScreen and TeachersScreen render directories', (tester) async {
+    testWidgets('StudentsScreen and TeachersScreen render empty directory states', (tester) async {
       await tester.pumpWidget(wrapWithTheme(const StudentsScreen()));
       await tester.pump();
-      expect(find.text('Sadia Afrin'), findsOneWidget);
+      expect(find.text('No classmates found'), findsOneWidget);
 
       await tester.pumpWidget(wrapWithTheme(const TeachersScreen()));
       await tester.pump();
-      expect(find.text('Dr. Rafiqul Islam'), findsOneWidget);
+      expect(find.text('Faculty & Teachers Directory'), findsOneWidget);
     });
 
     testWidgets('ProfileScreen and SettingsScreen render ID card and toggles', (tester) async {
       await tester.pumpWidget(wrapWithTheme(const ProfileScreen()));
       await tester.pump();
-      expect(find.text('DHAKA CITY COLLEGE'), findsOneWidget);
-      expect(find.text('STUDENT ID: 2023-1-60-042'), findsOneWidget);
+      expect(find.text('No campus clubs or society memberships added yet.'), findsOneWidget);
 
       await tester.pumpWidget(wrapWithTheme(const SettingsScreen()));
       await tester.pump();
@@ -96,16 +104,27 @@ void main() {
   });
 
   group('Messaging Screens Verification', () {
-    testWidgets('MessagesScreen and ChatThreadScreen render chat channels', (tester) async {
+    testWidgets('MessagesScreen and ChatThreadScreen render empty feed and fixture channel', (tester) async {
       await tester.pumpWidget(wrapWithTheme(const MessagesScreen()));
       await tester.pump();
       expect(find.text('Campus Messages'), findsOneWidget);
-      expect(find.text('CSE-42 Study Circle'), findsOneWidget);
+      expect(find.text('No conversations found'), findsOneWidget);
 
-      await tester.pumpWidget(wrapWithTheme(ChatThreadScreen(conversation: MockData.conversations[0])));
+      const testConvo = Conversation(
+        id: 'test-conv-1',
+        peerName: 'Test Study Circle',
+        peerRole: 'Group Channel',
+        avatar: 'TS',
+        lastMessage: 'Welcome to the study circle.',
+        timestamp: '10:00 AM',
+        unreadCount: 0,
+        isOnline: true,
+        isGroup: true,
+      );
+      await tester.pumpWidget(wrapWithTheme(const ChatThreadScreen(conversation: testConvo)));
       await tester.pump();
-      expect(find.text('CSE-42 Study Circle'), findsOneWidget);
-      expect(find.text('Good morning Tanvir. Have you reviewed the distributed consensus paper I sent?'), findsOneWidget);
+      expect(find.text('Test Study Circle'), findsOneWidget);
+      expect(find.byType(TextField), findsOneWidget);
     });
   });
 

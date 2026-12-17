@@ -18,11 +18,13 @@ import { adminService } from "@/lib/services/adminService";
 
 export interface PaymentHistoryTabProps {
   transactions: PaymentTransaction[];
+  departmentIdOrName?: string;
   onViewReceipt: (transaction: PaymentTransaction) => void;
 }
 
 export function PaymentHistoryTab({
   transactions,
+  departmentIdOrName,
   onViewReceipt,
 }: PaymentHistoryTabProps) {
   const [searchQuery, setSearchQuery] = useState("");
@@ -240,9 +242,14 @@ export function PaymentHistoryTab({
               onChange={setSelectedSemester}
               options={[
                 { value: "all", label: "All Semesters" },
-                ...adminService
-                  .getDepartmentSemesters(transactions[0]?.department_name || "dept-cse")
-                  .map((sem) => ({ value: sem, label: sem })),
+                ...(() => {
+                  const deptRef =
+                    departmentIdOrName || transactions[0]?.department_name || null;
+                  if (!deptRef) return [];
+                  return adminService
+                    .getDepartmentSemesters(deptRef)
+                    .map((sem) => ({ value: sem, label: sem }));
+                })(),
               ]}
               size="md"
               variant="surface"

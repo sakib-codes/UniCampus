@@ -1,4 +1,3 @@
-import { CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import { fetchStudentInvoices, upsertStudentInvoice } from "@/lib/supabase/invoiceSync";
 import { isUuid, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
@@ -10,6 +9,10 @@ import {
   PaymentTransaction,
   SemesterInvoice,
 } from "@/types/admin";
+
+function getDynamicDefaultDueDate(daysAhead: number = 15): string {
+  return new Date(Date.now() + daysAhead * 86400000).toISOString().slice(0, 10);
+}
 
 export interface StudentInvoiceQueryContext {
   id?: string;
@@ -27,227 +30,9 @@ export interface StudentInvoiceQueryContext {
 const INVOICES_STORAGE_KEY = "unicampus_student_invoices";
 const LIVE_INVOICES_CACHE_PREFIX = "unicampus_live_student_invoices";
 
-export const INITIAL_SEMESTER_INVOICES: SemesterInvoice[] = [
-  {
-    id: "inv-sem-6",
-    invoice_no: "INV-2026-0622",
-    student_id: CANONICAL_STUDENT.studentId,
-    student_name: CANONICAL_STUDENT.name,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "6th Semester",
-    term_label: "3rd Year • 6th Semester",
-    due_date: "2026-10-31",
-    total_amount: 48500,
-    paid_amount: 25000,
-    due_amount: 23500,
-    status: "Pending",
-    last_paid_at: "2026-03-05T11:30:00Z",
-    line_items: [
-      { id: "fee-6-1", label: "Tuition Fee (15 Credits)", category: "Tuition", amount: 32000 },
-      { id: "fee-6-2", label: "Computer Lab & Cloud Sessional Fee", category: "Lab", amount: 9000 },
-      { id: "fee-6-3", label: "Semester Final Examination Fee", category: "Exam", amount: 4500 },
-      { id: "fee-6-4", label: "Central Library & ACM Portal Fee", category: "Library", amount: 3000 },
-    ],
-  },
-  {
-    id: "inv-sem-5",
-    invoice_no: "INV-2025-0518",
-    student_id: CANONICAL_STUDENT.studentId,
-    student_name: CANONICAL_STUDENT.name,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "5th Semester",
-    term_label: "3rd Year • 5th Semester",
-    due_date: "2025-10-20",
-    total_amount: 48500,
-    paid_amount: 48500,
-    due_amount: 0,
-    status: "Paid",
-    last_paid_at: "2025-10-17T09:12:00Z",
-    line_items: [
-      { id: "fee-5-1", label: "Tuition Fee (15 Credits)", category: "Tuition", amount: 32000 },
-      { id: "fee-5-2", label: "Microprocessor & Hardware Lab Fee", category: "Lab", amount: 9000 },
-      { id: "fee-5-3", label: "Semester Final Examination Fee", category: "Exam", amount: 4500 },
-      { id: "fee-5-4", label: "Central Library & Digital Resource Fee", category: "Library", amount: 3000 },
-    ],
-  },
-  {
-    id: "inv-sem-4",
-    invoice_no: "INV-2025-0412",
-    student_id: CANONICAL_STUDENT.studentId,
-    student_name: CANONICAL_STUDENT.name,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "4th Semester",
-    term_label: "2nd Year • 4th Semester",
-    due_date: "2025-04-20",
-    total_amount: 48000,
-    paid_amount: 48000,
-    due_amount: 0,
-    status: "Paid",
-    last_paid_at: "2025-04-15T09:30:00Z",
-    line_items: [
-      { id: "fee-4-1", label: "Tuition Fee (15 Credits)", category: "Tuition", amount: 32000 },
-      { id: "fee-4-2", label: "Data Structures & Algorithm Lab", category: "Lab", amount: 9000 },
-      { id: "fee-4-3", label: "Semester Final Examination Fee", category: "Exam", amount: 4000 },
-      { id: "fee-4-4", label: "Central Library & Student Activity Fee", category: "Library", amount: 3000 },
-    ],
-  },
-  {
-    id: "inv-sem-3",
-    invoice_no: "INV-2024-0309",
-    student_id: CANONICAL_STUDENT.studentId,
-    student_name: CANONICAL_STUDENT.name,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "3rd Semester",
-    term_label: "2nd Year • 3rd Semester",
-    due_date: "2024-10-25",
-    total_amount: 47500,
-    paid_amount: 47500,
-    due_amount: 0,
-    status: "Paid",
-    last_paid_at: "2024-10-22T11:40:00Z",
-    line_items: [
-      { id: "fee-3-1", label: "Tuition Fee (15 Credits)", category: "Tuition", amount: 32000 },
-      { id: "fee-3-2", label: "Object Oriented Programming Lab", category: "Lab", amount: 9000 },
-      { id: "fee-3-3", label: "Semester Final Examination Fee", category: "Exam", amount: 3500 },
-      { id: "fee-3-4", label: "Central Library Fee", category: "Library", amount: 3000 },
-    ],
-  },
-  {
-    id: "inv-sem-2",
-    invoice_no: "INV-2024-0204",
-    student_id: CANONICAL_STUDENT.studentId,
-    student_name: CANONICAL_STUDENT.name,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "2nd Semester",
-    term_label: "1st Year • 2nd Semester",
-    due_date: "2024-04-20",
-    total_amount: 47000,
-    paid_amount: 47000,
-    due_amount: 0,
-    status: "Paid",
-    last_paid_at: "2024-04-18T14:20:00Z",
-    line_items: [
-      { id: "fee-2-1", label: "Tuition Fee (15 Credits)", category: "Tuition", amount: 32000 },
-      { id: "fee-2-2", label: "Structured Programming Lab", category: "Lab", amount: 9000 },
-      { id: "fee-2-3", label: "Semester Final Examination Fee", category: "Exam", amount: 3000 },
-      { id: "fee-2-4", label: "Central Library Fee", category: "Library", amount: 3000 },
-    ],
-  },
-  {
-    id: "inv-sem-1",
-    invoice_no: "INV-2023-0101",
-    student_id: CANONICAL_STUDENT.studentId,
-    student_name: CANONICAL_STUDENT.name,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "1st Semester",
-    term_label: "1st Year • 1st Semester",
-    due_date: "2023-11-15",
-    total_amount: 46500,
-    paid_amount: 46500,
-    due_amount: 0,
-    status: "Paid",
-    last_paid_at: "2023-11-10T10:15:00Z",
-    line_items: [
-      { id: "fee-1-1", label: "Tuition Fee (15 Credits)", category: "Tuition", amount: 32000 },
-      { id: "fee-1-2", label: "Physics & Electronics Lab", category: "Lab", amount: 8500 },
-      { id: "fee-1-3", label: "Semester Final Examination Fee", category: "Exam", amount: 3000 },
-      { id: "fee-1-4", label: "Admission & Registration Logistics", category: "Tuition", amount: 3000 },
-    ],
-  },
-];
+export const INITIAL_SEMESTER_INVOICES: SemesterInvoice[] = [];
 
-export const INITIAL_STUDENT_TRANSACTIONS: PaymentTransaction[] = [
-  {
-    id: "txn-stud-6-1",
-    transaction_id: "TXN-20260305-4421",
-    user_name: CANONICAL_STUDENT.name,
-    student_id: CANONICAL_STUDENT.studentId,
-    user_id: CANONICAL_STUDENT.id,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "6th Semester",
-    type: "student_fee",
-    amount: 25000,
-    payment_method: "bKash",
-    status: "Paid",
-    receipt_number: "REC-984421",
-    created_at: "2026-03-05T11:30:00Z",
-  },
-  {
-    id: "txn-stud-5",
-    transaction_id: "TXN-20251017-1042",
-    user_name: CANONICAL_STUDENT.name,
-    student_id: CANONICAL_STUDENT.studentId,
-    user_id: CANONICAL_STUDENT.id,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "5th Semester",
-    type: "student_fee",
-    amount: 48500,
-    payment_method: "bKash",
-    status: "Paid",
-    receipt_number: "REC-982144",
-    created_at: "2025-10-17T09:12:00Z",
-  },
-  {
-    id: "txn-stud-4",
-    transaction_id: "TXN-20250415-3312",
-    user_name: CANONICAL_STUDENT.name,
-    student_id: CANONICAL_STUDENT.studentId,
-    user_id: CANONICAL_STUDENT.id,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "4th Semester",
-    type: "student_fee",
-    amount: 48000,
-    payment_method: "SSLCommerz",
-    status: "Paid",
-    receipt_number: "REC-871203",
-    created_at: "2025-04-15T09:30:00Z",
-  },
-  {
-    id: "txn-stud-3",
-    transaction_id: "TXN-20241022-2291",
-    user_name: CANONICAL_STUDENT.name,
-    student_id: CANONICAL_STUDENT.studentId,
-    user_id: CANONICAL_STUDENT.id,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "3rd Semester",
-    type: "student_fee",
-    amount: 47500,
-    payment_method: "bKash",
-    status: "Paid",
-    receipt_number: "REC-762910",
-    created_at: "2024-10-22T11:40:00Z",
-  },
-  {
-    id: "txn-stud-2",
-    transaction_id: "TXN-20240418-1845",
-    user_name: CANONICAL_STUDENT.name,
-    student_id: CANONICAL_STUDENT.studentId,
-    user_id: CANONICAL_STUDENT.id,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "2nd Semester",
-    type: "student_fee",
-    amount: 47000,
-    payment_method: "SSLCommerz",
-    status: "Paid",
-    receipt_number: "REC-654829",
-    created_at: "2024-04-18T14:20:00Z",
-  },
-  {
-    id: "txn-stud-1",
-    transaction_id: "TXN-20231110-1120",
-    user_name: CANONICAL_STUDENT.name,
-    student_id: CANONICAL_STUDENT.studentId,
-    user_id: CANONICAL_STUDENT.id,
-    department_name: CANONICAL_STUDENT.departmentName,
-    semester_name: "1st Semester",
-    type: "student_fee",
-    amount: 46500,
-    payment_method: "bKash",
-    status: "Paid",
-    receipt_number: "REC-543210",
-    created_at: "2023-11-10T10:15:00Z",
-  },
-];
+export const INITIAL_STUDENT_TRANSACTIONS: PaymentTransaction[] = [];
 
 class StudentPaymentService {
   private hydratePromise: Promise<SemesterInvoice[]> | null = null;
@@ -321,13 +106,14 @@ class StudentPaymentService {
     const sId = student.studentId || "Pending ID";
     const sName = student.name || "Student";
     const billingModel: BillingModel = student.billingModel || "fixed_term";
+    const currentYear = new Date().getFullYear();
 
     if (billingModel === "monthly") {
       const monthLabel = new Date().toLocaleDateString("en-US", {
         month: "long",
         year: "numeric",
       });
-      const monthlyFee = Number(student.monthlyTuitionFee || 2500);
+      const monthlyFee = Number(student.monthlyTuitionFee ?? 2500);
       const lineItems: FeeLineItem[] = [
         {
           id: "fee-monthly-1",
@@ -351,7 +137,7 @@ class StudentPaymentService {
       const total = lineItems.reduce((sum, item) => sum + item.amount, 0);
       return {
         id: `inv-monthly-${sId}-${monthLabel.replace(/\s+/g, "").toLowerCase()}`,
-        invoice_no: `MNT-2026-${sId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
+        invoice_no: `MNT-${currentYear}-${sId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
         student_id: sId,
         student_name: sName,
         department_name: deptName,
@@ -359,7 +145,7 @@ class StudentPaymentService {
         term_label: `${monthLabel} · ${sem}`,
         billing_model: "monthly",
         billing_period: monthLabel,
-        due_date: "2026-12-10",
+        due_date: getDynamicDefaultDueDate(10),
         line_items: lineItems,
         total_amount: total,
         paid_amount: 0,
@@ -370,8 +156,8 @@ class StudentPaymentService {
     }
 
     if (billingModel === "per_credit") {
-      const credits = Number(student.enrolledCredits || 15);
-      const rate = Number(student.perCreditRate || 2500);
+      const credits = Number(student.enrolledCredits ?? 15);
+      const rate = Number(student.perCreditRate ?? 2500);
       const baseFee = Number(student.baseTermFee ?? 5000);
       const tuitionTotal = Math.round(credits * rate);
       const lineItems: FeeLineItem[] = [
@@ -395,7 +181,7 @@ class StudentPaymentService {
       const total = lineItems.reduce((sum, item) => sum + item.amount, 0);
       return {
         id: `inv-credit-${sId}-${sem.replace(/\s+/g, "").toLowerCase()}`,
-        invoice_no: `CRD-2026-${sId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
+        invoice_no: `CRD-${currentYear}-${sId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
         student_id: sId,
         student_name: sName,
         department_name: deptName,
@@ -404,7 +190,7 @@ class StudentPaymentService {
         billing_model: "per_credit",
         enrolled_credits: credits,
         per_credit_rate: rate,
-        due_date: "2026-12-15",
+        due_date: getDynamicDefaultDueDate(15),
         line_items: lineItems,
         total_amount: total,
         paid_amount: 0,
@@ -423,14 +209,14 @@ class StudentPaymentService {
     const total = lineItems.reduce((sum, item) => sum + item.amount, 0);
     return {
       id: `inv-live-${sId}-${sem.replace(/\s+/g, "").toLowerCase()}`,
-      invoice_no: `INV-2026-${sId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
+      invoice_no: `INV-${currentYear}-${sId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
       student_id: sId,
       student_name: sName,
       department_name: deptName,
       semester_name: sem,
-      term_label: `Academic Year 2026 · ${sem}`,
+      term_label: `Academic Year ${currentYear} · ${sem}`,
       billing_model: "fixed_term",
-      due_date: "2026-12-15",
+      due_date: getDynamicDefaultDueDate(15),
       line_items: lineItems,
       total_amount: total,
       paid_amount: 0,
@@ -470,12 +256,26 @@ class StudentPaymentService {
     const isLive = supabaseSyncBridge.isLive();
     if (!isLive) {
       if (typeof window === "undefined") return INITIAL_SEMESTER_INVOICES;
-      if (student?.billingModel === "monthly") {
-        return [this.buildLiveDefaultInvoice(student)];
-      }
       try {
         this.ensureSeededTransactions();
         const stored = localStorage.getItem(INVOICES_STORAGE_KEY);
+        const parsed: SemesterInvoice[] = stored ? JSON.parse(stored) : [];
+        if (student?.billingModel === "monthly") {
+          const defaultMonthly = this.buildLiveDefaultInvoice(student);
+          const hasMonthly = parsed.some(
+            (inv) =>
+              inv.id === defaultMonthly.id ||
+              (inv.billing_model === "monthly" &&
+                inv.student_id === defaultMonthly.student_id &&
+                inv.billing_period === defaultMonthly.billing_period)
+          );
+          if (hasMonthly) {
+            return parsed;
+          }
+          const next = [defaultMonthly, ...parsed];
+          localStorage.setItem(INVOICES_STORAGE_KEY, JSON.stringify(next));
+          return next;
+        }
         if (!stored) {
           localStorage.setItem(
             INVOICES_STORAGE_KEY,
@@ -483,9 +283,11 @@ class StudentPaymentService {
           );
           return INITIAL_SEMESTER_INVOICES;
         }
-        return JSON.parse(stored) as SemesterInvoice[];
+        return parsed;
       } catch {
-        return INITIAL_SEMESTER_INVOICES;
+        return student?.billingModel === "monthly"
+          ? [this.buildLiveDefaultInvoice(student)]
+          : INITIAL_SEMESTER_INVOICES;
       }
     }
 
@@ -717,13 +519,14 @@ class StudentPaymentService {
         : []),
     ];
 
+    const currentYear = new Date().getFullYear();
     const updatedInvoice: SemesterInvoice = {
       id:
         existing?.id ||
         `inv-credit-${params.studentId}-${params.semesterName.replace(/\s+/g, "").toLowerCase()}`,
       invoice_no:
         existing?.invoice_no ||
-        `CRD-2026-${params.studentId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
+        `CRD-${currentYear}-${params.studentId.replace(/[^0-9A-Za-z]/g, "").slice(-4) || "1001"}`,
       student_id: params.studentId,
       student_name: params.studentName,
       department_name: params.departmentName,
@@ -732,7 +535,7 @@ class StudentPaymentService {
       billing_model: "per_credit",
       enrolled_credits: credits,
       per_credit_rate: rate,
-      due_date: existing?.due_date || "2026-12-15",
+      due_date: existing?.due_date || getDynamicDefaultDueDate(15),
       line_items: lineItems,
       total_amount: totalAmount,
       paid_amount: paidAmount,
@@ -802,9 +605,11 @@ class StudentPaymentService {
     return this.getInvoices().find((inv) => inv.id === id || inv.invoice_no === id);
   }
 
-  getCurrentSemesterInvoice(): SemesterInvoice {
-    const invoices = this.getInvoices();
-    return invoices[0] || INITIAL_SEMESTER_INVOICES[0];
+  getCurrentSemesterInvoice(
+    student?: StudentInvoiceQueryContext
+  ): SemesterInvoice | null {
+    const invoices = this.getInvoices(student);
+    return invoices[0] ?? null;
   }
 
   recordGatewayPayment(params: {
@@ -820,8 +625,12 @@ class StudentPaymentService {
       departmentId?: string;
       semesterName?: string;
     };
-  }): { invoice: SemesterInvoice; transaction: PaymentTransaction } {
-    const isLive = supabaseSyncBridge.isLive();
+  }): { invoice: SemesterInvoice; transaction: PaymentTransaction } | null {
+    const paidAmount = Number(params.amount);
+    if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
+      return null;
+    }
+
     const payerKey = params.payer?.id || params.payer?.studentId;
     const invoices = this.getInvoices(params.payer);
     const invoiceIndex = invoices.findIndex(
@@ -831,11 +640,14 @@ class StudentPaymentService {
     const targetInvoice =
       invoiceIndex >= 0
         ? invoices[invoiceIndex]
-        : isLive && params.payer
+        : params.payer
         ? this.buildLiveDefaultInvoice(params.payer)
-        : this.getCurrentSemesterInvoice();
+        : this.getCurrentSemesterInvoice(params.payer);
 
-    const paidAmount = Number(params.amount);
+    if (!targetInvoice) {
+      return null;
+    }
+
     const updatedPaid = (targetInvoice.paid_amount || 0) + paidAmount;
     const updatedDue = Math.max(0, (targetInvoice.total_amount || 0) - updatedPaid);
     const updatedStatus = updatedDue === 0 ? "Paid" : "Pending";
@@ -875,15 +687,14 @@ class StudentPaymentService {
     const generatedReceiptNo = `REC-${randomReceipt}`;
 
     const payerName =
-      params.payer?.name || targetInvoice.student_name || CANONICAL_STUDENT.name;
+      params.payer?.name || targetInvoice.student_name || "Student";
     const payerStudentId =
-      params.payer?.studentId || targetInvoice.student_id || CANONICAL_STUDENT.studentId;
-    const payerUserId =
-      params.payer?.id || (isLive ? "" : CANONICAL_STUDENT.id);
+      params.payer?.studentId || targetInvoice.student_id || "Pending ID";
+    const payerUserId = params.payer?.id || "";
     const payerDeptName =
       params.payer?.departmentName ||
       targetInvoice.department_name ||
-      CANONICAL_STUDENT.departmentName;
+      "Academic Department";
 
     const newTxn = adminService.createTransaction({
       transaction_id: generatedTrxId,
@@ -917,7 +728,7 @@ class StudentPaymentService {
       title: "Fee Payment Received",
       description: `Payment of ৳${paidAmount.toLocaleString()} received from ${payerName} via ${params.gateway === "bkash" ? "bKash" : "SSLCommerz"}.`,
       actor_name: payerName,
-      department_id: params.payer?.departmentId || (isLive ? null : "dept-cse"),
+      department_id: params.payer?.departmentId || null,
       department_name: payerDeptName,
       iconBg: "bg-brand-soft",
       iconColor: "text-brand",
@@ -935,8 +746,13 @@ class StudentPaymentService {
     category: FeeCategory,
     amount: number,
     termLabel?: string
-  ): SemesterInvoice {
+  ): SemesterInvoice | null {
     const trimmedId = studentId.trim();
+    const feeAmount = Number(amount);
+    if (!trimmedId || !Number.isFinite(feeAmount) || feeAmount <= 0) {
+      return null;
+    }
+
     const matchedProfile = adminService
       .getProfiles()
       .find(
@@ -958,17 +774,23 @@ class StudentPaymentService {
       : undefined;
 
     const invoices = this.getInvoices(studentCtx);
-    let invoiceIndex = invoices.findIndex((inv) => inv.student_id === (studentCtx?.studentId || trimmedId));
-    if (invoiceIndex === -1 && termLabel) {
+    const lookupStudentId = (studentCtx?.studentId || trimmedId).toLowerCase();
+    let invoiceIndex = invoices.findIndex(
+      (inv) => inv.student_id.toLowerCase() === lookupStudentId
+    );
+    if (invoiceIndex === -1 && studentCtx && termLabel) {
       invoiceIndex = invoices.findIndex((inv) => inv.term_label === termLabel);
     }
-    if (invoiceIndex === -1 && invoices.length > 0) {
+    if (invoiceIndex === -1 && studentCtx && invoices.length > 0) {
       invoiceIndex = 0;
     }
     const targetInvoice =
       (invoiceIndex >= 0 ? invoices[invoiceIndex] : null) ||
-      (studentCtx ? this.buildLiveDefaultInvoice(studentCtx) : INITIAL_SEMESTER_INVOICES[0]);
-    const feeAmount = Number(amount);
+      (studentCtx ? this.buildLiveDefaultInvoice(studentCtx) : null);
+    if (!targetInvoice) {
+      return null;
+    }
+
     const nowTag = new Date().toISOString().slice(0, 10).replace(/-/g, "");
     const customTxnId = `DUE-${nowTag}-${Math.floor(1000 + Math.random() * 9000)}`;
     const customRecNo = `INV-${Math.floor(100000 + Math.random() * 900000)}`;
@@ -1028,7 +850,8 @@ class StudentPaymentService {
         departmentId: matchedProfile?.department_id || null,
         invoiceType: category === "Late Fine" ? "late_fine" : "custom",
       }).then((savedInv) => {
-        if (savedInv && typeof window !== "undefined") {
+        if (!savedInv) return;
+        if (typeof window !== "undefined") {
           try {
             const cacheKey = this.getLiveInvoicesCacheKey(
               studentCtx?.id || studentCtx?.studentId
@@ -1045,8 +868,7 @@ class StudentPaymentService {
         }
         adminService.createTransaction({
           ...txnPayload,
-          invoice_id:
-            savedInv?.id || (isUuid(updatedInvoice.id) ? updatedInvoice.id : null),
+          invoice_id: savedInv.id,
         });
       });
     } else {
@@ -1071,8 +893,13 @@ class StudentPaymentService {
     studentId: string,
     waiverAmount: number,
     reason: string
-  ): SemesterInvoice {
+  ): SemesterInvoice | null {
     const trimmedId = studentId.trim();
+    const discount = Number(waiverAmount);
+    if (!trimmedId || !Number.isFinite(discount) || discount <= 0) {
+      return null;
+    }
+
     const matchedProfile = adminService
       .getProfiles()
       .find(
@@ -1094,13 +921,16 @@ class StudentPaymentService {
       : undefined;
 
     const invoices = this.getInvoices(studentCtx);
+    const lookupStudentId = (studentCtx?.studentId || trimmedId).toLowerCase();
     const invoiceIndex = invoices.findIndex(
-      (inv) => inv.student_id === (studentCtx?.studentId || trimmedId)
+      (inv) => inv.student_id.toLowerCase() === lookupStudentId
     );
     const targetInvoice =
-      (invoiceIndex >= 0 ? invoices[invoiceIndex] : invoices[0]) ||
-      (studentCtx ? this.buildLiveDefaultInvoice(studentCtx) : INITIAL_SEMESTER_INVOICES[0]);
-    const discount = Number(waiverAmount);
+      (invoiceIndex >= 0 ? invoices[invoiceIndex] : studentCtx ? invoices[0] : null) ||
+      (studentCtx ? this.buildLiveDefaultInvoice(studentCtx) : null);
+    if (!targetInvoice) {
+      return null;
+    }
 
     const newLineItem: FeeLineItem = {
       id: `waiver-${Date.now()}`,
@@ -1217,21 +1047,17 @@ class StudentPaymentService {
     name?: string;
   }): PaymentTransaction[] {
     this.ensureSeededTransactions();
+    const cleanId = student?.id?.trim() || "";
+    const cleanStudentId = student?.studentId?.trim() || "";
+    const cleanName = student?.name?.trim().toLowerCase() || "";
+    if (!cleanId && !cleanStudentId && !cleanName) return [];
+
     const all = adminService.getTransactions();
-    if (supabaseSyncBridge.isLive()) {
-      if (!student?.id && !student?.studentId && !student?.name) return [];
-      return all.filter(
-        (t) =>
-          (student.studentId && t.student_id === student.studentId) ||
-          (student.id && t.user_id === student.id) ||
-          (student.name && t.user_name.toLowerCase() === student.name.toLowerCase())
-      );
-    }
     return all.filter(
       (t) =>
-        t.student_id === (student?.studentId || CANONICAL_STUDENT.studentId) ||
-        t.user_id === (student?.id || CANONICAL_STUDENT.id) ||
-        t.user_name === (student?.name || CANONICAL_STUDENT.name)
+        (cleanStudentId !== "" && t.student_id === cleanStudentId) ||
+        (cleanId !== "" && t.user_id === cleanId) ||
+        (cleanName !== "" && t.user_name.toLowerCase() === cleanName)
     );
   }
 

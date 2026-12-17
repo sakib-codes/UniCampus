@@ -3,13 +3,17 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/models/mock_data.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
+import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_empty_state.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../../student/utils/external_link_helper.dart';
 import '../services/call_signaling_service.dart';
 import '../widgets/active_call_sheet.dart';
 
@@ -26,8 +30,9 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   final TextEditingController _msgController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   late List<ChatMessage> _messages;
-  bool _isCallActive = false;
   late bool _isMuted;
+  bool _isLoading = false;
+  String? _loadError;
   bool _isUploadingAttachment = false;
   StreamSubscription<List<Map<String, dynamic>>>? _dmSub;
 
@@ -62,6 +67,13 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
     final threadId = _threadId;
     if (!supabase.isLiveMode || supabase.client == null || uid.isEmpty) return;
 
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _loadError = null;
+      });
+    }
+
     try {
       final rows = await supabase.fetchDirectMessages(uid, threadId: threadId);
       if (!mounted) return;
@@ -69,6 +81,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
         _messages = rows
             .map((r) => ChatMessage.fromSupabase(r, currentUserId: uid))
             .toList();
+        _loadError = null;
       });
       await supabase.markDirectMessagesRead(
         threadId: threadId,
@@ -96,10 +109,52 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
         if (hasUnread) {
           supabase
               .markDirectMessagesRead(threadId: threadId, recipientId: uid)
-              .catchError((_) {});
+              .catchError((e) => debugPrint('markDirectMessagesRead: $e'));
         }
-      }, onError: (_) {});
-    } catch (_) {}
+      }, onError: (e) {
+        if (!mounted) return;
+        setState(() => _loadError = 'Live message sync error: $e');
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadError = 'Could not load messages: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  void _notifyPeerDm({
+    required String bodyPreview,
+    required String senderName,
+  }) {
+    final supabase = SupabaseService.instance;
+    final uid = _myUid;
+    if (!supabase.isLiveMode ||
+        supabase.client == null ||
+        !SupabaseService.isValidUuid(_peerId) ||
+        _peerId == uid) {
+      return;
+    }
+    final trimmed = bodyPreview.trim();
+    final preview =
+        trimmed.length > 140 ? '${trimmed.substring(0, 137)}...' : trimmed;
+    final cleanSender = senderName.trim();
+    unawaited(
+      PushNotificationService.instance
+          .sendPushNotification(
+            title: cleanSender.isNotEmpty
+                ? 'New message from $cleanSender'
+                : 'New Direct Message',
+            body: preview.isNotEmpty ? preview : 'Sent a message',
+            targetType: PushTargetType.user,
+            category: 'message',
+            actionUrl: '/messages',
+            targetUserId: _peerId,
+          )
+          .catchError((_) => false),
+    );
   }
 
   @override
@@ -143,6 +198,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
           }
         });
         _scrollToBottom();
+        _notifyPeerDm(bodyPreview: text, senderName: myName);
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -252,6 +308,10 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
           }
         });
         _scrollToBottom();
+        _notifyPeerDm(
+          bodyPreview: '📎 ${picked.name}',
+          senderName: AuthController.instance.user.name,
+        );
       } catch (e) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
@@ -303,12 +363,18 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
 
     if (SupabaseService.instance.isLiveMode &&
         SupabaseService.instance.client != null) {
-      await SupabaseService.instance
-          .updateDirectMessageReactions(
-            messageId: msg.id,
-            reactions: nextMap,
-          )
-          .catchError((_) {});
+      try {
+        await SupabaseService.instance.updateDirectMessageReactions(
+          messageId: msg.id,
+          reactions: nextMap,
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not update reaction: $e')),
+          );
+        }
+      }
     }
   }
 
@@ -325,13 +391,19 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
 
     if (SupabaseService.instance.isLiveMode &&
         SupabaseService.instance.client != null) {
-      await SupabaseService.instance
-          .toggleDirectMessagePin(
-            threadId: _threadId,
-            messageId: msg.id,
-            isPinned: nextPinned,
-          )
-          .catchError((_) {});
+      try {
+        await SupabaseService.instance.toggleDirectMessagePin(
+          threadId: _threadId,
+          messageId: msg.id,
+          isPinned: nextPinned,
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not update pin: $e')),
+          );
+        }
+      }
     }
   }
 
@@ -423,7 +495,6 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final isLive = SupabaseService.instance.isLiveMode;
     final pinnedMessage = _messages.where((m) => m.isPinned).lastOrNull;
 
     return Scaffold(
@@ -456,11 +527,11 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                   ),
                   Text(
                     widget.conversation.isOnline
-                        ? 'Online • Dhaka City College'
+                        ? 'Online • ${SupabaseService.instance.institutionName}'
                         : widget.conversation.peerRole,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                    style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                 ],
               ),
@@ -491,7 +562,33 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
         children: [
           Column(
         children: [
-          if (!isLive && _isCallActive) _buildActiveCallBanner(colors),
+          if (_loadError != null && _messages.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, 0),
+              child: UcCard(
+                backgroundColor: colors.dangerSoft,
+                borderColor: colors.danger,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                child: Row(
+                  children: [
+                    Icon(Icons.error_outline, size: 16, color: colors.danger),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        _loadError!,
+                        style: TextStyle(fontSize: 12, color: colors.danger),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _initLiveThread,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (pinnedMessage != null)
             Container(
               width: double.infinity,
@@ -529,15 +626,25 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
               ),
             ),
           Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.all(AppSpacing.lg),
-              itemCount: _messages.length,
-              itemBuilder: (context, index) {
-                final msg = _messages[index];
-                return _buildMessageBubble(msg, colors);
-              },
-            ),
+            child: _isLoading && _messages.isEmpty
+                ? const UcLoadingIndicator()
+                : (_loadError != null && _messages.isEmpty)
+                    ? UcEmptyState(
+                        icon: Icons.error_outline,
+                        title: 'Could Not Load Thread',
+                        subtitle: _loadError!,
+                        actionLabel: 'Retry',
+                        onAction: _initLiveThread,
+                      )
+                    : ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        itemCount: _messages.length,
+                        itemBuilder: (context, index) {
+                          final msg = _messages[index];
+                          return _buildMessageBubble(msg, colors);
+                        },
+                      ),
           ),
           _buildComposer(colors),
         ],
@@ -546,57 +653,6 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
             child: ListenableBuilder(
               listenable: CallSignalingService.instance,
               builder: (_, _) => const ActiveCallOverlay(),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActiveCallBanner(AppColors colors) {
-    return Container(
-      color: colors.successSoft,
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Expanded(
-            child: Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: colors.success,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    'VoIP Consultation in progress (02:14)',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: colors.success,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          GestureDetector(
-            onTap: () => setState(() => _isCallActive = false),
-            child: Text(
-              'End',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: colors.danger,
-              ),
             ),
           ),
         ],
@@ -635,20 +691,11 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   }
 
   Future<void> _openAttachmentUrl(String rawUrl) async {
-    final uri = Uri.tryParse(rawUrl);
-    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Attachment: $rawUrl')),
-      );
-      return;
-    }
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open attachment URL.')),
-      );
-    }
+    await openExternalUrlOrCopy(
+      context,
+      rawUrl: rawUrl,
+      label: 'Attachment',
+    );
   }
 
   void _showImagePreview(String imageUrl) {
@@ -734,7 +781,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                             Text(
                               'Pinned',
                               style: TextStyle(
-                                fontSize: 10,
+                                fontSize: 12,
                                 fontWeight: FontWeight.w600,
                                 color: isMe ? Colors.white70 : colors.brand,
                               ),
@@ -834,7 +881,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                         Text(
                           msg.timestamp,
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 12,
                             color: isMe ? Colors.white70 : colors.fgSubtle,
                           ),
                         ),
@@ -872,7 +919,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                           entry.value.length > 1
                               ? '${entry.key} ${entry.value.length}'
                               : entry.key,
-                          style: TextStyle(fontSize: 11, color: colors.fg),
+                          style: TextStyle(fontSize: 12, color: colors.fg),
                         ),
                       ),
                     );
@@ -903,13 +950,10 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
           IconButton(
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             icon: _isUploadingAttachment
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: colors.brand,
-                    ),
+                ? UcLoadingIndicator.inline(
+                    size: 18,
+                    strokeWidth: 2,
+                    color: colors.brand,
                   )
                 : Icon(Icons.add_circle_outline, color: colors.brand),
             tooltip: 'Attach file or image',

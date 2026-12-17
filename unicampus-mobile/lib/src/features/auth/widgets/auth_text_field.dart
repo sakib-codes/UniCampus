@@ -43,8 +43,8 @@ class _AuthTextFieldState extends State<AuthTextField> {
         Text(
           widget.label.toUpperCase(),
           style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w800,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
             letterSpacing: 0.6,
             color: colors.fgMuted,
           ),

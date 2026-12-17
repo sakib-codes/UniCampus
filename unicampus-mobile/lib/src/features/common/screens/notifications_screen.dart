@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/shell/adaptive_portal_shell.dart';
+import '../../auth/controllers/auth_controller.dart';
 
 /// Dedicated full-screen Notifications / Campus Alerts feed
 /// (YouTube / Instagram / Slack pattern), replacing the bottom sheet.
@@ -57,9 +59,32 @@ class NotificationsScreen extends StatelessWidget {
                 future: SupabaseService.instance.fetchNotices(),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
-                    return const Center(child: CircularProgressIndicator());
+                    return const UcLoadingIndicator();
                   }
-                  final rows = (snapshot.data ?? const []).take(10).toList();
+                  final u = AuthController.instance.user;
+                  final isDeptAdmin =
+                      u.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+                          (u.departmentId ?? '').isNotEmpty;
+                  final scopedId = u.departmentId ?? '';
+                  final scopedCode = (u.departmentCode ?? '').trim().toLowerCase();
+                  final scopedName = u.department.trim().toLowerCase();
+                  final rows = (snapshot.data ?? const []).where((row) {
+                    if (!SupabaseService.isNoticeTargetedToUser(row, u)) {
+                      return false;
+                    }
+                    if (!isDeptAdmin) return true;
+                    final did = (row['department_id'] ?? '').toString().trim();
+                    if (did.isNotEmpty) return did == scopedId;
+                    final dname = (row['department_name'] ?? '').toString().trim().toLowerCase();
+                    if (dname.isEmpty ||
+                        dname == 'campus wide' ||
+                        dname == 'all departments' ||
+                        dname == 'general') {
+                      return true;
+                    }
+                    return (scopedName.isNotEmpty && dname == scopedName) ||
+                        (scopedCode.isNotEmpty && dname == scopedCode);
+                  }).take(10).toList();
                   if (rows.isEmpty) {
                     return Center(
                       child: Text(
@@ -90,25 +115,29 @@ class NotificationsScreen extends StatelessWidget {
                   );
                 },
               )
-            : ListView(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                children: [
-                  _AlertRowCard(
-                    icon: Icons.priority_high_rounded,
-                    iconBg: colors.dangerSoft,
-                    iconColor: colors.danger,
-                    title: 'Fall 2026 Exam Routine Published',
-                    subtitle: 'Admit cards available from Dec 05 • 10m ago',
+            : Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.xl),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.notifications_none_rounded,
+                        size: 40,
+                        color: colors.fgMuted,
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      Text(
+                        'No notifications yet',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: colors.fg,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: AppSpacing.sm),
-                  _AlertRowCard(
-                    icon: Icons.assignment_outlined,
-                    iconBg: colors.brandSoft,
-                    iconColor: colors.brand,
-                    title: 'Lab 04 Deadline Extended',
-                    subtitle: 'Dr. Rafiqul extended to Friday • 2h ago',
-                  ),
-                ],
+                ),
               ),
       ),
     );

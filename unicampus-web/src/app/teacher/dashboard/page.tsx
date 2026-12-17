@@ -5,7 +5,7 @@ import { Clock } from "lucide-react";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
@@ -38,10 +38,12 @@ export default function TeacherCommandCenterPage() {
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("unicampus:routines-updated", bump);
     window.addEventListener("unicampus:profiles-updated", bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
     return () => {
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("unicampus:routines-updated", bump);
       window.removeEventListener("unicampus:profiles-updated", bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
     };
   }, []);
 
@@ -51,7 +53,8 @@ export default function TeacherCommandCenterPage() {
       currentUser,
       isDemoMode,
       adminService.getDepartments(),
-      adminService.getSubjects()
+      adminService.getSubjects(),
+      adminService.getPrograms()
     );
   }, [metaTick, currentUser, isDemoMode]);
 
@@ -59,36 +62,48 @@ export default function TeacherCommandCenterPage() {
     void metaTick;
     if (isDemoMode) return TOTAL_ASSIGNED_STUDENTS;
     const profiles = adminService.getProfiles();
-    return profiles.filter(
-      (p) =>
-        p.role === "student" &&
-        p.is_approved &&
-        p.account_status !== "rejected" &&
-        p.account_status !== "suspended" &&
-        (!faculty.departmentId ||
-          p.department_id === faculty.departmentId ||
-          p.department_name === faculty.departmentName)
-    ).length;
+    return profiles.filter((p) => {
+      if (
+        p.role !== "student" ||
+        !p.is_approved ||
+        p.account_status === "rejected" ||
+        p.account_status === "suspended"
+      ) {
+        return false;
+      }
+      const nameLower = (p.full_name || "").trim().toLowerCase();
+      const emailLower = (p.email || "").trim().toLowerCase();
+      if (nameLower.startsWith("e2e ") || emailLower.includes("e2e")) {
+        return false;
+      }
+      return (
+        !faculty.departmentId ||
+        p.department_id === faculty.departmentId ||
+        p.department_name === faculty.departmentName
+      );
+    }).length;
   }, [faculty.departmentId, faculty.departmentName, isDemoMode, metaTick]);
 
   const liveTeachingSessions = useMemo<TeachingSession[]>(() => {
     void metaTick;
     if (isDemoMode) return SCHEDULE_SESSIONS;
     const routines = adminService.getRoutines();
+    const todayDow = new Date().getDay();
     const myRoutines = routines.filter(
       (r) =>
-        (currentUser?.id && r.teacher_id === currentUser.id) ||
-        r.teacher_name.trim().toLowerCase() === faculty.name.trim().toLowerCase() ||
-        faculty.courses.includes(r.subject_code)
+        r.day_of_week === todayDow &&
+        ((currentUser?.id && r.teacher_id === currentUser.id) ||
+          r.teacher_name.trim().toLowerCase() === faculty.name.trim().toLowerCase() ||
+          faculty.courses.includes(r.subject_code))
     );
     return myRoutines.map((r, idx) => ({
       id: r.id,
       timeSlot: `${r.start_time} - ${r.end_time}`,
       courseCode: r.subject_code,
       courseTitle: r.subject_title,
-      section: r.section || "Section A",
+      section: r.section || "All Sections",
       room: r.room,
-      enrolledCount: liveDeptStudentCount || 35,
+      enrolledCount: liveDeptStudentCount,
       isNext: idx === 0,
     }));
   }, [currentUser?.id, faculty.courses, faculty.name, isDemoMode, liveDeptStudentCount, metaTick]);
@@ -113,24 +128,107 @@ export default function TeacherCommandCenterPage() {
     tone: "success",
   });
 
+  const [liveMetrics, setLiveMetrics] = useState<{
+    averageAttendancePct: number | null;
+    attendanceSessionCount: number;
+    pendingGradingCount: number;
+    pendingGradingLabel?: string;
+  }>({
+    averageAttendancePct: null,
+    attendanceSessionCount: 0,
+    pendingGradingCount: 0,
+  });
+
+  const currentUserId = currentUser?.id;
+
+  const loadLiveMetrics = useCallback(async () => {
+    if (!isLive || !currentUserId) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+
+    try {
+      const [sessionsRes, recordsRes, assignmentsRes] = await Promise.all([
+        client
+          .from("attendance_sessions")
+          .select("session_id")
+          .eq("instructor_id", currentUserId),
+        client
+          .from("attendance_records")
+          .select("session_id, status")
+          .eq("recorded_by", currentUserId),
+        client
+          .from("assignments")
+          .select("id, title, course_code")
+          .eq("instructor_id", currentUserId),
+      ]);
+
+      const sessions = sessionsRes.data ?? [];
+      const records = recordsRes.data ?? [];
+      const attendedCount = records.filter(
+        (r) => r.status === "present" || r.status === "late" || r.status === "excused"
+      ).length;
+      const averageAttendancePct =
+        records.length > 0 ? (attendedCount / records.length) * 100 : null;
+
+      const myAssignments = assignmentsRes.data ?? [];
+      let pendingGradingCount = 0;
+      let pendingGradingLabel: string | undefined;
+
+      if (myAssignments.length > 0) {
+        const assignmentIds = myAssignments.map((a) => a.id);
+        const subsRes = await client
+          .from("assignment_submissions")
+          .select("id, assignment_id, status, marks")
+          .in("assignment_id", assignmentIds);
+        const pendingSubs = (subsRes.data ?? []).filter(
+          (s) => String(s.status || "").toLowerCase() !== "graded" && s.marks === null
+        );
+        pendingGradingCount = pendingSubs.length;
+        if (pendingSubs.length > 0) {
+          const titleById = new Map(
+            myAssignments.map((a) => [a.id, `${a.course_code} ${a.title}`])
+          );
+          const uniqueTitles = Array.from(
+            new Set(
+              pendingSubs
+                .map((s) => titleById.get(s.assignment_id))
+                .filter((t): t is string => Boolean(t))
+            )
+          );
+          pendingGradingLabel = uniqueTitles.slice(0, 2).join(" & ");
+        }
+      }
+
+      setLiveMetrics({
+        averageAttendancePct,
+        attendanceSessionCount: sessions.length,
+        pendingGradingCount,
+        pendingGradingLabel,
+      });
+    } catch {
+      // keep current state on transient error
+    }
+  }, [currentUserId, isLive]);
+
   const loadLiveInquiries = useCallback(async () => {
     if (!isLive) return;
     const rows = await supabaseSyncBridge.fetchStudentInquiries({
-      teacherProfileId: currentUser?.id,
+      teacherProfileId: currentUserId,
     });
     setInquiries(rows.map(mapSyncInquiryToUi));
-  }, [currentUser?.id, isLive]);
+  }, [currentUserId, isLive]);
 
   useEffect(() => {
     if (!isLive) return;
     queueMicrotask(() => {
       void loadLiveInquiries();
+      void loadLiveMetrics();
     });
     const client = getSupabaseClient();
     if (!client) return;
 
     const channel = client
-      .channel(`unicampus-teacher-inquiries-${currentUser?.id || "faculty"}`)
+      .channel(`unicampus-teacher-dashboard-${currentUser?.id || "faculty"}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "student_inquiries" },
@@ -138,12 +236,40 @@ export default function TeacherCommandCenterPage() {
           void loadLiveInquiries();
         }
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "attendance_sessions" },
+        () => {
+          void loadLiveMetrics();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "attendance_records" },
+        () => {
+          void loadLiveMetrics();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "assignments" },
+        () => {
+          void loadLiveMetrics();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "assignment_submissions" },
+        () => {
+          void loadLiveMetrics();
+        }
+      )
       .subscribe();
 
     return () => {
       void client.removeChannel(channel);
     };
-  }, [currentUser?.id, isLive, loadLiveInquiries]);
+  }, [currentUser?.id, isLive, loadLiveInquiries, loadLiveMetrics]);
 
   const handleApproveMedical = async (id: string) => {
     if (maintenanceLocked) {
@@ -245,10 +371,21 @@ export default function TeacherCommandCenterPage() {
         `Faculty announcement for ${announcementSection} published by ${faculty.name}.`,
       category: "Academics",
       target_role: "student",
-      department_id: faculty.departmentId || null,
-      department_name: faculty.departmentName || "Campus Wide",
+      department_id:
+        faculty.departmentId ||
+        currentUser?.department_id ||
+        adminService
+          .getDepartments()
+          .find(
+            (d) =>
+              d.name.toLowerCase() === faculty.departmentName.toLowerCase() ||
+              d.code.toLowerCase() === faculty.departmentCode.toLowerCase()
+          )?.id ||
+        null,
+      department_name: faculty.departmentName || "Department",
       attachments: [],
       pinned: false,
+      author_id: currentUser?.id ?? null,
       author_name: faculty.name,
     });
     setAnnouncementSuccess(true);
@@ -317,15 +454,20 @@ export default function TeacherCommandCenterPage() {
       <MotionSection delay={0.12}>
         <TeacherMetricBento
           totalAssignedStudents={liveDeptStudentCount}
-          sessionCount={liveTeachingSessions.length || faculty.courses.length}
-          office={faculty.office}
-          officeHours={faculty.officeHours}
+          sessionCount={liveTeachingSessions.length}
+          averageAttendancePct={liveMetrics.averageAttendancePct}
+          attendanceSessionCount={liveMetrics.attendanceSessionCount}
+          pendingGradingCount={liveMetrics.pendingGradingCount}
+          pendingGradingLabel={liveMetrics.pendingGradingLabel}
+          office={currentUser?.office_room || undefined}
+          officeHours={currentUser?.office_hours || undefined}
         />
       </MotionSection>
 
       {/* 4. MODALS */}
       <TeacherDashboardModals
         activeSessionModal={activeSessionModal}
+        departmentId={faculty.departmentId}
         onCloseSessionModal={() => setActiveSessionModal(null)}
         isAnnouncementOpen={isAnnouncementOpen}
         onCloseAnnouncement={() => setIsAnnouncementOpen(false)}

@@ -58,7 +58,7 @@ export const AttendanceRosterPanel = memo(function AttendanceRosterPanel({
             </span>
           </div>
           <p className="text-xs text-fg-muted mt-0.5 font-normal">
-            Live attendance stream active • {room || "Room 402"}
+            Live attendance stream active • {room || "Classroom"}
           </p>
         </div>
 

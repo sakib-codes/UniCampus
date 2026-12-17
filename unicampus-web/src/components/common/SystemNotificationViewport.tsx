@@ -16,6 +16,7 @@ import {
   type SystemNotificationPayload,
   type SystemNotificationTone,
 } from "@/lib/systemNotifications";
+import { RealtimePushBridge } from "@/components/common/RealtimePushBridge";
 
 interface ActiveNotification {
   id: string;
@@ -232,15 +233,18 @@ export function SystemNotificationViewport() {
   }, [push]);
 
   return (
-    <div
-      aria-label="System notifications"
-      className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-[70] pointer-events-none flex flex-col items-end gap-2.5"
-    >
-      <AnimatePresence mode="popLayout" initial={false}>
-        {items.map((item) => (
-          <NotificationCard key={item.id} item={item} onDismiss={dismiss} />
-        ))}
-      </AnimatePresence>
-    </div>
+    <>
+      <RealtimePushBridge />
+      <div
+        aria-label="System notifications"
+        className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 left-4 sm:left-auto z-[70] pointer-events-none flex flex-col items-end gap-2.5"
+      >
+        <AnimatePresence mode="popLayout" initial={false}>
+          {items.map((item) => (
+            <NotificationCard key={item.id} item={item} onDismiss={dismiss} />
+          ))}
+        </AnimatePresence>
+      </div>
+    </>
   );
 }

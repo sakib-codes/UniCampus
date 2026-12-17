@@ -92,6 +92,12 @@ class UserProfile {
   final int? classRoll;
   final String? religion;
   final String? academicYear;
+  final bool emailVerified;
+  final bool phoneVerified;
+  final Map<String, dynamic>? admissionPayment;
+  final String? versionMedium;
+  final String? boardExamCenter;
+  final Map<String, dynamic> undergradDossier;
 
   const UserProfile({
     required this.id,
@@ -142,6 +148,12 @@ class UserProfile {
     this.classRoll,
     this.religion,
     this.academicYear,
+    this.emailVerified = false,
+    this.phoneVerified = false,
+    this.admissionPayment,
+    this.versionMedium,
+    this.boardExamCenter,
+    this.undergradDossier = const {},
   });
 
   UserProfile copyWith({
@@ -184,6 +196,7 @@ class UserProfile {
     Map<String, dynamic>? payoutPreferences,
     Map<String, dynamic>? socialLinks,
     Map<String, dynamic>? teacherQualifications,
+    String? presentAddress,
     String? waiverType,
     double? waiverPercent,
     String? boardRoll,
@@ -192,6 +205,12 @@ class UserProfile {
     int? classRoll,
     String? religion,
     String? academicYear,
+    bool? emailVerified,
+    bool? phoneVerified,
+    Map<String, dynamic>? admissionPayment,
+    String? versionMedium,
+    String? boardExamCenter,
+    Map<String, dynamic>? undergradDossier,
   }) {
     return UserProfile(
       id: id ?? this.id,
@@ -235,6 +254,7 @@ class UserProfile {
       socialLinks: socialLinks ?? this.socialLinks,
       teacherQualifications:
           teacherQualifications ?? this.teacherQualifications,
+      presentAddress: presentAddress ?? this.presentAddress,
       waiverType: waiverType ?? this.waiverType,
       waiverPercent: waiverPercent ?? this.waiverPercent,
       boardRoll: boardRoll ?? this.boardRoll,
@@ -243,6 +263,12 @@ class UserProfile {
       classRoll: classRoll ?? this.classRoll,
       religion: religion ?? this.religion,
       academicYear: academicYear ?? this.academicYear,
+      emailVerified: emailVerified ?? this.emailVerified,
+      phoneVerified: phoneVerified ?? this.phoneVerified,
+      admissionPayment: admissionPayment ?? this.admissionPayment,
+      versionMedium: versionMedium ?? this.versionMedium,
+      boardExamCenter: boardExamCenter ?? this.boardExamCenter,
+      undergradDossier: undergradDossier ?? this.undergradDossier,
     );
   }
 
@@ -330,6 +356,7 @@ class UserProfile {
       payoutPreferences: payoutPrefs,
       socialLinks: social,
       teacherQualifications: teacherQual,
+      presentAddress: _nullableText(row['present_address']),
       waiverType: _nullableText(row['waiver_type']),
       waiverPercent: _parseDouble(row['waiver_percent']),
       boardRoll: _nullableText(row['board_roll']),
@@ -340,6 +367,14 @@ class UserProfile {
           : int.tryParse(row['class_roll']?.toString() ?? ''),
       religion: _nullableText(row['religion']),
       academicYear: _nullableText(row['academic_year']),
+      emailVerified: row['email_verified'] == true,
+      phoneVerified: row['phone_verified'] == true,
+      admissionPayment: row['admission_payment'] is Map
+          ? Map<String, dynamic>.from(row['admission_payment'] as Map)
+          : null,
+      versionMedium: _nullableText(row['version_medium']),
+      boardExamCenter: _nullableText(row['board_exam_center']),
+      undergradDossier: _parseJsonMap(row['undergrad_dossier']),
     );
   }
 
@@ -366,76 +401,32 @@ class UserProfile {
   }
 
   static const studentDefault = UserProfile(
-    id: 'usr_std_001',
-    name: 'Tanvir Hossain',
-    email: 'tanvir.cse@citycollege.edu.bd',
+    id: '',
+    name: '',
+    email: '',
     role: UserRole.student,
-    department: 'Computer Science & Engineering',
-    departmentCode: 'CSE',
-    semesterName: '6th Semester',
-    sectionName: 'Section A',
-    campusId: '2023-1-60-042',
-    studentId: '2023-1-60-042',
-    avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-    batch: 'Batch 2023',
-    cgpa: 3.84,
-    bloodGroup: 'O+',
-    emergencyPhone: '+880 1711-223344',
+    department: '',
+    campusId: '',
+    avatarUrl: '',
   );
 
   static const teacherDefault = UserProfile(
-    id: 'usr_fac_001',
-    name: 'Dr. Rafiqul Islam',
-    email: 'rafiqul.cse@citycollege.edu.bd',
+    id: '',
+    name: '',
+    email: '',
     role: UserRole.teacher,
-    department: 'Computer Science & Engineering',
-    departmentCode: 'CSE',
-    campusId: 'T-CSE-104',
-    teacherCode: 'T-CSE-104',
-    avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
-    designation: 'Associate Professor & Head of CSE',
-    phone: '+880 1711-234567',
-    availabilityStatus: 'In Office',
-    officeRoom: 'Room 501, Academic Bldg 1',
-    officeHours: 'Sun, Tue, Thu: 2:00 PM - 4:00 PM',
-    bio:
-        'Associate Professor & Head of CSE specializing in distributed consensus, fault-tolerant systems, and network algorithms.',
-    baseSalary: 78000.0,
-    bloodGroup: 'A+',
-    emergencyPhone: '+880 1711-889900',
-    payoutPreferences: {
-      'channel': 'bank',
-      'bankName': 'Dutch-Bangla Bank PLC (DBBL)',
-      'accountHolder': 'Dr. Rafiqul Islam',
-      'accountNumber': '115.120.••••4821',
-      'branchName': 'Dhanmondi Branch, Dhaka',
-      'routingNumber': '090271345',
-      'bkashNumber': '+880 1712-••••78',
-      'bkashWalletType': 'Faculty Payroll Direct',
-      'sslPayoutId': 'SSL-PAY-FAC-104',
-      'sslLinkedCard': 'Visa Debit •••• 9942',
-    },
-    socialLinks: {
-      'scholarUrl': 'https://scholar.google.com',
-      'orcidUrl': 'https://orcid.org',
-      'researchGateUrl': 'https://www.researchgate.net',
-      'researchInterests': [
-        'Distributed Systems',
-        'Raft Consensus',
-        'Algorithm Design',
-        'Cloud Computing',
-      ],
-    },
+    department: '',
+    campusId: '',
+    avatarUrl: '',
   );
 
   static const adminDefault = UserProfile(
-    id: 'usr_adm_001',
-    name: 'Syed Muniruzzaman',
-    email: 'admin.office@citycollege.edu.bd',
+    id: '',
+    name: '',
+    email: '',
     role: UserRole.admin,
-    department: 'Office of the Registrar',
-    campusId: 'ADM-001',
-    avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150',
-    designation: 'SuperAdmin & Registrar',
+    department: '',
+    campusId: '',
+    avatarUrl: '',
   );
 }

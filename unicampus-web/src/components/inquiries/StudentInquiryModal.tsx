@@ -67,7 +67,7 @@ export function StudentInquiryModal({
       const matchedTeacher =
         preselectedTeacher || teacherOptions.find((t) => t.id === nextTeacherId);
       const defaultCourse =
-        availableCourses[0] || matchedTeacher?.courses?.[0] || "CSE-3101";
+        availableCourses[0] || matchedTeacher?.courses?.[0] || "";
       setCourseCode(defaultCourse);
       setErrorMsg(null);
     });

@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/i18n.dart';
 import '../../core/models/user_role.dart';
 import '../../core/theme.dart';
 import '../../features/auth/controllers/auth_controller.dart';
@@ -10,6 +11,8 @@ import '../../features/common/screens/campus_search_screen.dart';
 import '../../features/common/screens/notifications_screen.dart';
 import '../brand_logo.dart';
 import '../common/uc_avatar.dart';
+import '../common/uc_badge.dart';
+import '../common/uc_button.dart';
 import 'adaptive_portal_shell.dart';
 
 /// Production YouTube-style responsive TopAppBar for UniCampus Mobile.
@@ -148,7 +151,7 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     return [
       // Search circular action
       Tooltip(
-        message: 'Search',
+        message: AppLocale.tr('common.search'),
         child: Material(
           color: colors.surface2,
           shape: const CircleBorder(),
@@ -173,7 +176,7 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
           final hasUnread = (badges['notices'] ?? 0) > 0 ||
               (badges['messages'] ?? 0) > 0;
           return Tooltip(
-            message: 'Notifications',
+            message: AppLocale.tr('settings.notifications'),
             child: Stack(
               clipBehavior: Clip.none,
               children: [
@@ -278,6 +281,17 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
   }) {
     final colors = context.appColors;
     final controller = AuthController.instance;
+    final user = controller.user;
+    final roleLabel = controller.currentRole == UserRole.student
+        ? 'Student'
+        : controller.currentRole == UserRole.teacher
+            ? 'Faculty'
+            : 'Admin';
+    final idBadgeTitle = controller.currentRole == UserRole.student
+        ? 'Digital Student ID'
+        : controller.currentRole == UserRole.teacher
+            ? 'Digital Faculty ID'
+            : 'Digital Admin ID';
 
     showModalBottomSheet(
       context: context,
@@ -288,102 +302,265 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),
       builder: (ctx) {
+        final sheetColors = ctx.appColors;
         return SafeArea(
+          top: false,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(AppSpacing.xl),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.sm,
+              AppSpacing.lg,
+              AppSpacing.lg,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colors.line,
-                    borderRadius: BorderRadius.circular(2),
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: sheetColors.line,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
                 ),
-                const SizedBox(height: AppSpacing.lg),
-                UcAvatar(
-                  name: controller.user.name,
-                  imageUrl: controller.user.avatarUrl,
-                  size: 64,
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Text(
+                      'Account',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: sheetColors.fg,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    const Spacer(),
+                    SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 20,
+                          color: sheetColors.fgMuted,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
+                const SizedBox(height: AppSpacing.xs),
+
+                // Identity Card (Google / YouTube / Slack pattern)
+                Material(
+                  color: sheetColors.surface2,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.xl),
+                    side: BorderSide(color: sheetColors.line, width: 1.0),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () {
+                      AppHaptics.light();
+                      Navigator.pop(ctx);
+                      onNavigate?.call('/profile');
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      child: Row(
+                        children: [
+                          UcAvatar(
+                            name: user.name,
+                            imageUrl: user.avatarUrl,
+                            size: 52,
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        user.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                          color: sheetColors.fg,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: AppSpacing.sm),
+                                    UcBadge(
+                                      label: roleLabel,
+                                      variant: UcBadgeVariant.brand,
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  user.email,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: sheetColors.fgMuted,
+                                  ),
+                                ),
+                                const SizedBox(height: AppSpacing.xs),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: sheetColors.surface,
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadius.sm,
+                                        ),
+                                        border: Border.all(
+                                          color: sheetColors.line,
+                                          width: 1.0,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        'ID: ${user.campusId}',
+                                        style: TextStyle(
+                                          fontFamily: 'monospace',
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: sheetColors.brand,
+                                        ),
+                                      ),
+                                    ),
+                                    if (user.department.trim().isNotEmpty)
+                                      Text(
+                                        user.department,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: sheetColors.fgMuted,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.xs),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: sheetColors.fgSubtle,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
                 const SizedBox(height: AppSpacing.md),
-                Text(
-                  controller.user.name,
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    color: colors.fg,
-                  ),
-                ),
-                Text(
-                  controller.user.email,
-                  style: TextStyle(fontSize: 13, color: colors.fgMuted),
-                ),
-                const SizedBox(height: 6),
+
+                // Grouped Navigation & Quick Controls Card
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                   decoration: BoxDecoration(
-                    color: colors.brandSoft,
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    color: sheetColors.surface2,
+                    borderRadius: BorderRadius.circular(AppRadius.xl),
+                    border: Border.all(color: sheetColors.line, width: 1.0),
                   ),
-                  child: Text(
-                    'ID: ${controller.user.campusId}',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: colors.brand,
-                    ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _AccountSheetRow(
+                        icon: Icons.badge_outlined,
+                        title: idBadgeTitle,
+                        subtitle: 'View QR pass, profile & academic details',
+                        onTap: () {
+                          AppHaptics.light();
+                          Navigator.pop(ctx);
+                          onNavigate?.call('/profile');
+                        },
+                      ),
+                      Divider(height: 1, thickness: 1, color: sheetColors.line),
+                      _AccountSheetRow(
+                        icon: Icons.settings_outlined,
+                        title: AppLocale.pick(
+                          'Settings & Appearance',
+                          'সেটিংস ও থিম',
+                        ),
+                        subtitle: AppLocale.pick(
+                          'Notifications, security & portal preferences',
+                          'বিজ্ঞপ্তি, নিরাপত্তা ও পোর্টাল পছন্দসমূহ',
+                        ),
+                        onTap: () {
+                          AppHaptics.light();
+                          Navigator.pop(ctx);
+                          onNavigate?.call('/settings');
+                        },
+                      ),
+                      Divider(height: 1, thickness: 1, color: sheetColors.line),
+                      ValueListenableBuilder<ThemeMode>(
+                        valueListenable: AppTheme.themeModeNotifier,
+                        builder: (context, mode, _) {
+                          final isDark = mode == ThemeMode.dark ||
+                              (mode == ThemeMode.system &&
+                                  Theme.of(context).brightness ==
+                                      Brightness.dark);
+                          return _AccountSheetRow(
+                            icon: isDark
+                                ? Icons.dark_mode_outlined
+                                : Icons.light_mode_outlined,
+                            title: AppLocale.pick('Dark Mode', 'ডার্ক মোড'),
+                            subtitle: isDark
+                                ? AppLocale.pick('On', 'চালু')
+                                : AppLocale.pick('Off', 'বন্ধ'),
+                            trailing: Switch.adaptive(
+                              value: isDark,
+                              activeTrackColor: sheetColors.brand,
+                              onChanged: (val) {
+                                AppHaptics.selection();
+                                AppTheme.themeModeNotifier.value =
+                                    val ? ThemeMode.dark : ThemeMode.light;
+                              },
+                            ),
+                            onTap: () {
+                              AppHaptics.selection();
+                              AppTheme.themeModeNotifier.value =
+                                  isDark ? ThemeMode.light : ThemeMode.dark;
+                            },
+                          );
+                        },
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: AppSpacing.xl),
-                ListTile(
-                  leading: Icon(Icons.badge_outlined, color: colors.fg),
-                  title: Text(
-                    controller.currentRole == UserRole.student
-                        ? 'Digital Student ID Badge'
-                        : controller.currentRole == UserRole.teacher
-                            ? 'Digital Faculty ID Badge'
-                            : 'Digital Admin ID Badge',
-                    style: TextStyle(
-                      color: colors.fg,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  trailing: Icon(Icons.chevron_right, color: colors.fgMuted),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    onNavigate?.call('/profile');
-                  },
-                ),
-                ListTile(
-                  leading: Icon(Icons.settings_outlined, color: colors.fg),
-                  title: Text(
-                    'Portal Settings & Appearance',
-                    style: TextStyle(
-                      color: colors.fg,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  trailing: Icon(Icons.chevron_right, color: colors.fgMuted),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    onNavigate?.call('/settings');
-                  },
-                ),
-                ListTile(
-                  leading: Icon(Icons.logout, color: colors.danger),
-                  title: Text(
-                    'Log Out',
-                    style: TextStyle(
-                      color: colors.danger,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  onTap: () async {
+
+                const SizedBox(height: AppSpacing.md),
+
+                // Separated Destructive Sign-Out CTA
+                UcButton(
+                  label: AppLocale.tr('settings.signOut'),
+                  variant: UcButtonVariant.dangerTonal,
+                  width: double.infinity,
+                  height: 48,
+                  borderRadius: AppRadius.lg,
+                  icon: const Icon(Icons.logout_rounded, size: 18),
+                  onPressed: () async {
                     AppHaptics.medium();
                     final rootNavigator =
                         Navigator.of(context, rootNavigator: true);
@@ -532,6 +709,92 @@ class _TopBarTitleContent extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _AccountSheetRow extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Widget? trailing;
+  final VoidCallback onTap;
+
+  const _AccountSheetRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.trailing,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 58),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.sm,
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    border: Border.all(color: colors.line, width: 1.0),
+                  ),
+                  child: Icon(icon, size: 19, color: colors.brand),
+                ),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: colors.fg,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.fgMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                trailing ??
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 20,
+                      color: colors.fgSubtle,
+                    ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

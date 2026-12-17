@@ -29,11 +29,11 @@ void main() {
     // Verify AppBar title
     expect(find.text('Student Portal'), findsOneWidget);
 
-    // Verify Student Dashboard metrics
+    // Verify Student Dashboard metrics (empty state when no live schedule is loaded)
     expect(find.text('Cumulative CGPA'), findsOneWidget);
     expect(find.text('Attendance Rate'), findsOneWidget);
     expect(find.text('Live Lecture', skipOffstage: false), findsNothing);
-    expect(find.text('LIVE NOW'), findsOneWidget);
+    expect(find.text('No classes scheduled for today.'), findsOneWidget);
   });
 
   testWidgets('AdaptivePortalShell switches dynamically to Faculty Portal',

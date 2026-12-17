@@ -8,6 +8,7 @@ Future<T?> pushFormScreen<T>(
   BuildContext context, {
   required String title,
   required WidgetBuilder builder,
+  VoidCallback? onDispose,
 }) {
   ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
   return Navigator.push<T>(
@@ -25,7 +26,10 @@ Future<T?> pushFormScreen<T>(
           ),
           body: SafeArea(
             top: false,
-            child: Builder(builder: builder),
+            child: _FormDisposeHost(
+              onDispose: onDispose,
+              child: Builder(builder: builder),
+            ),
           ),
         );
       },
@@ -48,4 +52,25 @@ Future<T?> pushFormScreen<T>(
       },
     ),
   );
+}
+
+class _FormDisposeHost extends StatefulWidget {
+  final VoidCallback? onDispose;
+  final Widget child;
+
+  const _FormDisposeHost({required this.onDispose, required this.child});
+
+  @override
+  State<_FormDisposeHost> createState() => _FormDisposeHostState();
+}
+
+class _FormDisposeHostState extends State<_FormDisposeHost> {
+  @override
+  void dispose() {
+    widget.onDispose?.call();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

@@ -31,10 +31,28 @@ interface TranscriptPreviewModalProps {
   gradingScale?: GradingScale;
   studentIdLabel?: string;
   termLabel?: string;
+  termLabelPlural?: string;
+  termLabels?: string[];
   courseLabel?: string;
   onClose: () => void;
   onSelectSemester: (semesterId: string) => void;
   onPrint: () => void;
+}
+
+function resolveTranscriptTermLabel(
+  course: CourseRecord,
+  termLabel: string,
+  termLabels?: string[]
+): string {
+  const raw = course.rawSemesterName?.trim();
+  if (raw) return raw;
+  const match = /^sem-(\d+)$/.exec(course.semester.trim());
+  if (match && termLabels && termLabels.length > 0) {
+    const idx = parseInt(match[1], 10);
+    const fromProgram = idx >= 1 ? termLabels[idx - 1]?.trim() : undefined;
+    if (fromProgram) return fromProgram;
+  }
+  return course.semester.replace("sem-", `${termLabel} `);
 }
 
 export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
@@ -45,14 +63,16 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
   milestones,
   isHoldRestricted = false,
   holdReason = null,
-  studentName = "Sakib Ahmed",
-  studentId = "211-15-4424",
-  programName = "B.Sc. in CSE",
-  departmentName = "Computer Science & Engineering",
-  cgpa = 3.78,
+  studentName = "",
+  studentId = "",
+  programName = "Academic Program",
+  departmentName = "Academic Department",
+  cgpa = 0,
   gradingScale = "cgpa_4",
   studentIdLabel = "Student ID",
   termLabel = "Semester",
+  termLabelPlural,
+  termLabels,
   courseLabel = "Course",
   onClose,
   onSelectSemester,
@@ -63,6 +83,11 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
   const isGpa5 = gradingScale === "gpa_5";
   const gradeLegend = getGradeScaleLegend(gradingScale);
   const effectiveMilestones = milestones ?? semesterMilestones;
+  const resolvedTermLabelPlural =
+    termLabelPlural?.trim() ||
+    (termLabel.endsWith("s") || termLabel.endsWith("S")
+      ? `${termLabel}es`
+      : `${termLabel}s`);
 
   return (
     <Modal
@@ -173,7 +198,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                       : "bg-surface-2 text-fg-muted hover:text-fg border border-line"
                   }`}
                 >
-                  All {termLabel}s (Cumulative)
+                  All {resolvedTermLabelPlural} (Cumulative)
                 </button>
                 {effectiveMilestones.map((m) => (
                   <button
@@ -230,7 +255,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                   ) : (
                     transcriptCourses.map((c, idx) => (
                       <tr
-                        key={`${c.code}-${c.semester}-${c.examTermName || idx}`}
+                        key={`${c.code}-${c.semester}-${c.examTermId || c.examTermName || ""}-${idx}`}
                         className="hover:bg-surface-2/70 transition-colors"
                       >
                         <td className="py-2.5 px-3 font-mono font-semibold text-brand">
@@ -259,7 +284,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
                           {c.grade === "Not Graded" ? "—" : c.gradePoint.toFixed(2)}
                         </td>
                         <td className="py-2.5 px-3 text-center text-xs text-fg-muted">
-                          {c.semester.replace("sem-", `${termLabel} `)}
+                          {resolveTranscriptTermLabel(c, termLabel, termLabels)}
                         </td>
                       </tr>
                     ))

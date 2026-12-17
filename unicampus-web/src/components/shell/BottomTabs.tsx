@@ -7,12 +7,14 @@ import {
   PORTAL_NAV,
   isNavItemActive,
   resolveNavBadge,
+  type LiveNavBadgeCounts,
   type PortalRole,
 } from "@/lib/navigation";
 
 interface BottomTabsProps {
   role: PortalRole;
   pendingCount: number;
+  liveCounts?: LiveNavBadgeCounts;
   isMoreOpen: boolean;
   onOpenMore: () => void;
 }
@@ -20,6 +22,7 @@ interface BottomTabsProps {
 export function BottomTabs({
   role,
   pendingCount,
+  liveCounts,
   isMoreOpen,
   onOpenMore,
 }: BottomTabsProps) {
@@ -35,7 +38,7 @@ export function BottomTabs({
       <div className="grid grid-cols-5 h-16 px-1">
         {tabs.map((tab) => {
           const Icon = tab.icon;
-          const badge = resolveNavBadge(tab.badgeKey, role, pendingCount);
+          const badge = resolveNavBadge(tab.badgeKey, role, pendingCount, liveCounts);
 
           if (tab.action === "more" || !tab.href) {
             return (

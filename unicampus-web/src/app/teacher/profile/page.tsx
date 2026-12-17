@@ -29,7 +29,7 @@ import {
   ADMIN_SETTINGS_UPDATED_EVENT,
   readAdminSettings,
 } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { advisingService } from "@/lib/services/advisingService";
 import { resolveStorageAccessUrl } from "@/lib/supabase/client";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
@@ -103,59 +103,25 @@ const AVAILABILITY_OPTIONS: {
   },
 ];
 
-const FACULTY_COURSES = [
-  {
-    code: "CSE-3101",
-    title: "Design & Analysis of Algorithms",
-    section: "Section A • 6th Sem",
-    credits: "3.0 Cr",
-    students: 62,
-  },
-  {
-    code: "CSE-4109",
-    title: "Distributed Systems & Cloud Computing",
-    section: "Section B • 8th Sem",
-    credits: "3.0 Cr",
-    students: 58,
-  },
-  {
-    code: "CSE-3102",
-    title: "Algorithms Sessional Lab",
-    section: "Section A • 6th Sem",
-    credits: "1.5 Cr",
-    students: 54,
-  },
-];
+const FACULTY_COURSES: {
+  code: string;
+  title: string;
+  section: string;
+  credits: string;
+  students: number;
+}[] = [];
 
-const EDUCATION_HISTORY = [
-  {
-    degree: "Ph.D. in Computer Science",
-    institution: "Bangladesh University of Engineering and Technology (BUET)",
-    year: "2020",
-  },
-  {
-    degree: "M.Sc. in Computer Science & Engineering",
-    institution: "University of Dhaka",
-    year: "2015",
-  },
-  {
-    degree: "Visiting Research Fellow — Distributed Graph Algorithms",
-    institution: "National University of Singapore (NUS)",
-    year: "2019",
-  },
-];
+const EDUCATION_HISTORY: {
+  degree: string;
+  institution: string;
+  year: string;
+}[] = [];
 
 const ACADEMIC_LINKS = [
   { label: "Google Scholar", href: "https://scholar.google.com" },
   { label: "ORCID", href: "https://orcid.org" },
   { label: "ResearchGate", href: "https://www.researchgate.net" },
   { label: "Faculty CV", href: "#faculty-cv" },
-];
-
-const INITIAL_OFFICE_SLOTS = [
-  { day: "Monday", time: "04:15 PM – 05:30 PM", mode: "Walk-in & Booking", room: "Room 508" },
-  { day: "Wednesday", time: "02:30 PM – 04:00 PM", mode: "Thesis Advising", room: "Room 508" },
-  { day: "Thursday", time: "11:00 AM – 12:30 PM", mode: "Online / Zoom", room: "Virtual Office" },
 ];
 
 export default function TeacherProfilePage() {
@@ -184,6 +150,7 @@ export default function TeacherProfilePage() {
     window.addEventListener("unicampus:routines-updated", bump);
     window.addEventListener("unicampus:profiles-updated", bump);
     window.addEventListener("unicampus:advising-updated", bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", syncMaintenance);
     return () => {
@@ -191,6 +158,7 @@ export default function TeacherProfilePage() {
       window.removeEventListener("unicampus:routines-updated", bump);
       window.removeEventListener("unicampus:profiles-updated", bump);
       window.removeEventListener("unicampus:advising-updated", bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
       window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", syncMaintenance);
     };
@@ -221,15 +189,21 @@ export default function TeacherProfilePage() {
     return advisingService.getSubmissions();
   }, [syncTick]);
 
+  const programs = useMemo(() => {
+    void syncTick;
+    return adminService.getPrograms();
+  }, [syncTick]);
+
   const faculty = useMemo(
     () =>
       resolveFacultyIdentity(
         currentUser,
         isDemoMode,
         departments,
-        subjects
+        subjects,
+        programs
       ),
-    [currentUser, isDemoMode, departments, subjects]
+    [currentUser, isDemoMode, departments, subjects, programs]
   );
 
   const facultyName = faculty.name;
@@ -265,16 +239,8 @@ export default function TeacherProfilePage() {
         .map((s) => s.trim())
         .filter(Boolean);
     }
-    return isDemoMode
-      ? [
-          "Algorithm Design",
-          "Network Flow",
-          "Distributed Systems",
-          "Graph Theory",
-          "Cloud Consensus",
-        ]
-      : [];
-  }, [currentUser?.social_links, isDemoMode, qual]);
+    return [];
+  }, [currentUser?.social_links, qual]);
 
   const defaultAvailability: AvailabilityStatus = useMemo(() => {
     const candidate = currentUser?.availability_status as AvailabilityStatus | undefined;
@@ -634,10 +600,13 @@ export default function TeacherProfilePage() {
 
   const taughtCourses = useMemo(() => {
     if (isDemoMode) {
-      return FACULTY_COURSES.map((c) => ({
-        ...c,
-        creditValue: parseFloat(c.credits) || 3,
-      }));
+      return FACULTY_COURSES.map((c) => {
+        const parsed = parseFloat(c.credits);
+        return {
+          ...c,
+          creditValue: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0,
+        };
+      });
     }
 
     const matchesTeacher = (tid?: string | null, tname?: string | null) =>
@@ -689,7 +658,8 @@ export default function TeacherProfilePage() {
         (sub?.semester_id ? semesterMap.get(sub.semester_id) : undefined) ||
         courseRoutines[0]?.semester_name ||
         "Assigned Term";
-      const creditValue = sub?.credit ?? 3;
+      const creditValue =
+        sub?.credit ?? (faculty.gradingScale === "gpa_5" ? 0 : 3);
       const enrolledCount = approvedSubmissions.filter((submission) =>
         submission.items.some(
           (item) => item.courseCode.trim().toUpperCase() === code
@@ -711,6 +681,7 @@ export default function TeacherProfilePage() {
   }, [
     advisingSubmissions,
     currentUser,
+    faculty.gradingScale,
     facultyName,
     isDemoMode,
     routines,
@@ -746,12 +717,6 @@ export default function TeacherProfilePage() {
   }, [isDemoMode, socialLinks]);
 
   const liveOfficeSlots = useMemo(() => {
-    if (isDemoMode) {
-      return INITIAL_OFFICE_SLOTS.map((slot) => ({
-        ...slot,
-        room: slot.room === "Room 508" ? officeRoom : slot.room,
-      }));
-    }
     const rawHours = officeHoursText.trim();
     const isDefaultPlaceholder =
       !currentUser?.office_hours &&
@@ -769,7 +734,7 @@ export default function TeacherProfilePage() {
         mode: "Walk-in & Advising",
         room: officeRoom || "Faculty Office",
       }));
-  }, [currentUser?.office_hours, isDemoMode, officeHoursText, officeRoom]);
+  }, [currentUser?.office_hours, officeHoursText, officeRoom]);
 
   const previewProfileHref = isDemoMode
     ? "/teachers/1"
@@ -1277,9 +1242,18 @@ export default function TeacherProfilePage() {
                 </h2>
                 <p className="text-xs text-fg-muted mt-0.5 tabular-nums">
                   {ACTIVE_TERM} • {taughtCourses.length}{" "}
-                  {taughtCourses.length === 1 ? "Course" : "Courses"} •{" "}
-                  {totalTaughtCredits.toFixed(1)} Credits • {totalTaughtStudents}{" "}
-                  Enrolled Students
+                  {taughtCourses.length === 1
+                    ? faculty.gradingScale === "gpa_5"
+                      ? "Subject"
+                      : "Course"
+                    : faculty.gradingScale === "gpa_5"
+                    ? "Subjects"
+                    : "Courses"}{" "}
+                  •{" "}
+                  {faculty.gradingScale === "gpa_5"
+                    ? "Board Standard"
+                    : `${totalTaughtCredits.toFixed(1)} Credits`}{" "}
+                  • {totalTaughtStudents} Enrolled Students
                 </p>
               </div>
               <Link
@@ -1588,7 +1562,7 @@ export default function TeacherProfilePage() {
             departmentCode={faculty.departmentCode}
             designation={facultyDesignation}
             photoUrl={resolvedAvatarUrl || avatarUrl}
-            bloodGroup={currentUser?.blood_group || (isDemoMode ? "A+" : "N/A")}
+            bloodGroup={currentUser?.blood_group || "N/A"}
             phone={phone}
             emergencyPhone={currentUser?.emergency_phone}
           />

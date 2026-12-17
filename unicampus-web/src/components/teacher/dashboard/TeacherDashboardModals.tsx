@@ -6,14 +6,12 @@ import React from "react";
 import Link from "next/link";
 import { QrCode, Send } from "lucide-react";
 import { Modal } from "@/components/ui";
-import {
-  ANNOUNCEMENT_SECTION_OPTIONS,
-  type StudentInquiry,
-  type TeachingSession,
-} from "./teacherDashboardData";
+import { bdEducationService } from "@/lib/services/bdEducationService";
+import type { StudentInquiry, TeachingSession } from "./teacherDashboardData";
 
 interface TeacherDashboardModalsProps {
   activeSessionModal: TeachingSession | null;
+  departmentId?: string;
   onCloseSessionModal: () => void;
   isAnnouncementOpen: boolean;
   onCloseAnnouncement: () => void;
@@ -37,6 +35,7 @@ interface TeacherDashboardModalsProps {
 
 export function TeacherDashboardModals({
   activeSessionModal,
+  departmentId,
   onCloseSessionModal,
   isAnnouncementOpen,
   onCloseAnnouncement,
@@ -57,6 +56,21 @@ export function TeacherDashboardModals({
   maintenanceLocked = false,
   onSendReply,
 }: TeacherDashboardModalsProps) {
+  const sectionOptions = (() => {
+    const names = Array.from(
+      new Set(
+        bdEducationService
+          .getSections(departmentId || undefined)
+          .map((s) => s.section_name.trim())
+          .filter(Boolean)
+      )
+    );
+    return [
+      { value: "All Sections", label: "All Sections" },
+      ...names.map((name) => ({ value: name, label: name })),
+    ];
+  })();
+
   return (
     <>
       <Modal
@@ -84,8 +98,8 @@ export function TeacherDashboardModals({
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-fg-muted">Presentation Mode:</span>
-                <span className="text-fg font-sans">Lecture 09 Slides synced</span>
+                <span className="text-fg-muted">Session Status:</span>
+                <span className="text-fg font-sans">Prepared for live session</span>
               </div>
             </div>
 
@@ -129,7 +143,7 @@ export function TeacherDashboardModals({
               ariaLabel="Target Enrolled Section"
               value={announcementSection}
               onChange={onAnnouncementSectionChange}
-              options={ANNOUNCEMENT_SECTION_OPTIONS}
+              options={sectionOptions}
               size="md"
               variant="surface2"
             />

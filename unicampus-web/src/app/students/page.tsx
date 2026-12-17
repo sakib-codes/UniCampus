@@ -17,12 +17,11 @@ import {
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
-import { resolveStudentIdentity } from "@/lib/activeIdentity";
-import { adminService } from "@/lib/services/adminService";
-import type { Department, Profile } from "@/types/admin";
+import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
+import { resolveProgramTerminology } from "@/lib/programTerminology";
+import type { AcademicProgram, Department, Profile, Subject } from "@/types/admin";
 import {
-  STUDENTS_DATA,
-  STUDENT_FILTER_TABS,
   Student,
   StudentAvatarTone,
 } from "@/components/students/studentsData";
@@ -47,14 +46,21 @@ export default function StudentsPage() {
   const [copiedPeerEmail, setCopiedPeerEmail] = useState(false);
   const [liveProfiles, setLiveProfiles] = useState<Profile[]>([]);
   const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
+  const [livePrograms, setLivePrograms] = useState<AcademicProgram[]>([]);
+  const [liveSubjects, setLiveSubjects] = useState<Subject[]>([]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const { currentUser, isDemoMode } = useAdminAuth();
+  const isTeacher = currentUser?.role === "teacher";
+  const isAdmin = currentUser?.role === "admin";
+  const isStaffView = isTeacher || isAdmin;
 
   useEffect(() => {
     const sync = () => {
       setLiveProfiles(adminService.getProfiles());
       setLiveDepartments(adminService.getDepartments());
+      setLivePrograms(adminService.getPrograms());
+      setLiveSubjects(adminService.getSubjects());
     };
     queueMicrotask(sync);
     void adminService.hydrateFromSupabase().then((hydrated) => {
@@ -62,16 +68,52 @@ export default function StudentsPage() {
     });
     window.addEventListener("unicampus:profiles-updated", sync);
     window.addEventListener("unicampus:departments-updated", sync);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, sync);
     return () => {
       window.removeEventListener("unicampus:profiles-updated", sync);
       window.removeEventListener("unicampus:departments-updated", sync);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, sync);
     };
   }, []);
 
   const activeStudent = useMemo(
-    () => resolveStudentIdentity(currentUser, isDemoMode, liveDepartments),
-    [currentUser, isDemoMode, liveDepartments]
+    () =>
+      resolveStudentIdentity(
+        currentUser,
+        isDemoMode,
+        liveDepartments,
+        livePrograms,
+        liveSubjects
+      ),
+    [currentUser, isDemoMode, liveDepartments, livePrograms, liveSubjects]
   );
+  const activeFaculty = useMemo(
+    () =>
+      resolveFacultyIdentity(
+        currentUser,
+        isDemoMode,
+        liveDepartments,
+        liveSubjects,
+        livePrograms
+      ),
+    [currentUser, isDemoMode, liveDepartments, livePrograms, liveSubjects]
+  );
+  const activeTerminology = useMemo(() => {
+    const targetProgramId = isTeacher
+      ? activeFaculty.programId || activeFaculty.programSlug
+      : activeStudent.programId || activeStudent.programSlug;
+    const prog = livePrograms.find(
+      (p) => p.id === targetProgramId || p.slug === targetProgramId
+    );
+    return resolveProgramTerminology(prog);
+  }, [
+    activeFaculty.programId,
+    activeFaculty.programSlug,
+    activeStudent.programId,
+    activeStudent.programSlug,
+    isTeacher,
+    livePrograms,
+  ]);
 
   const selfUserId = currentUser?.id ?? "";
   const selfName = currentUser?.full_name?.trim() ?? "";
@@ -93,7 +135,6 @@ export default function StudentsPage() {
   }, []);
 
   const allStudentsSource = useMemo<Student[]>(() => {
-    if (isDemoMode) return STUDENTS_DATA;
     const deptMap = new Map(liveDepartments.map((d) => [d.id, d]));
     return liveProfiles
       .filter(
@@ -111,10 +152,12 @@ export default function StudentsPage() {
           "GEN";
         const semShort = p.semester_name
           ? p.semester_name.replace(" Semester", " Sem")
-          : "1st Sem";
+          : "Unassigned";
+        const sectionLabel = p.section_name?.trim() || "";
+        const hasHold = Boolean(p.academic_hold || p.financial_hold);
         const tags = [
-          "Sec A",
-          p.program_name || dept?.name || "Undergraduate",
+          ...(sectionLabel ? [sectionLabel] : []),
+          p.program_name || dept?.name || "Student",
           p.blood_group ? `Blood ${p.blood_group}` : "Verified Student",
         ];
         return {
@@ -122,19 +165,19 @@ export default function StudentsPage() {
           name: p.full_name,
           studentId: p.student_id || `STU-${String(idx + 1).padStart(4, "0")}`,
           semester: semShort,
-          section: "Sec A",
+          section: sectionLabel || "—",
           department: deptCode,
           departmentName: p.department_name || dept?.name || deptCode,
           email: p.email,
           phone: p.phone,
           programName: p.program_name,
           skills: tags,
-          isActive: true,
-          activeStatusText: "Verified Peer",
+          isActive: !hasHold,
+          activeStatusText: hasHold ? "On Hold" : "Active Standing",
           avatarTone: AVATAR_TONES[idx % AVATAR_TONES.length],
         };
       });
-  }, [isDemoMode, liveDepartments, liveProfiles]);
+  }, [liveDepartments, liveProfiles]);
 
   const peerRoster = useMemo(
     () =>
@@ -152,41 +195,100 @@ export default function StudentsPage() {
 
   const targetSemShort = useMemo(
     () =>
-      isDemoMode
-        ? "6th Sem"
-        : (activeStudent.semester || "1st Semester").replace(" Semester", " Sem"),
-    [activeStudent.semester, isDemoMode]
+      (activeStudent.semester || activeTerminology.termLabel).replace(
+        " Semester",
+        " Sem"
+      ),
+    [activeStudent.semester, activeTerminology.termLabel]
   );
 
   const targetDeptCode = useMemo(
-    () => (isDemoMode ? "CSE" : activeStudent.departmentCode || "CSE"),
-    [activeStudent.departmentCode, isDemoMode]
+    () =>
+      isTeacher
+        ? activeFaculty.departmentCode || "all"
+        : activeStudent.departmentCode || "all",
+    [activeFaculty.departmentCode, activeStudent.departmentCode, isTeacher]
   );
 
   const filterTabs = useMemo(() => {
-    if (isDemoMode) return STUDENT_FILTER_TABS;
+    if (isStaffView) {
+      const tabs = [{ id: "all", label: "All Students" }];
+      if (targetDeptCode && targetDeptCode !== "all" && targetDeptCode !== "GEN") {
+        tabs.push({ id: "cse", label: `${targetDeptCode} Students` });
+      }
+      tabs.push(
+        { id: "active", label: "Active Standing" },
+        { id: "hold", label: "On Hold" }
+      );
+      return tabs;
+    }
     return [
       { id: "all", label: "All Peers" },
       { id: "cse", label: `${targetDeptCode} Peers` },
-      { id: "sem6", label: activeStudent.semester || "1st Semester" },
+      { id: "sem6", label: activeStudent.semester || activeTerminology.termLabel },
       { id: "active", label: "Active Only" },
     ];
-  }, [activeStudent.semester, isDemoMode, targetDeptCode]);
+  }, [
+    activeStudent.semester,
+    activeTerminology.termLabel,
+    isStaffView,
+    targetDeptCode,
+  ]);
 
   const stats = useMemo(() => {
+    const activeCount = peerRoster.filter((s) => s.isActive).length;
+    const holdCount = peerRoster.length - activeCount;
     return {
       total: peerRoster.length,
-      active: peerRoster.filter((s) => s.isActive).length,
-      sixthSem: peerRoster.filter(
-        (s) =>
-          s.semester === targetSemShort &&
-          s.department.toUpperCase() === targetDeptCode.toUpperCase()
-      ).length,
+      active: activeCount,
+      sixthSem: isStaffView
+        ? holdCount
+        : peerRoster.filter(
+            (s) =>
+              s.semester === targetSemShort &&
+              s.department.toUpperCase() === targetDeptCode.toUpperCase()
+          ).length,
       depts:
         new Set(peerRoster.map((s) => s.department)).size ||
         (liveDepartments.length > 0 ? liveDepartments.length : 0),
     };
-  }, [liveDepartments.length, peerRoster, targetDeptCode, targetSemShort]);
+  }, [isStaffView, liveDepartments.length, peerRoster, targetDeptCode, targetSemShort]);
+
+  const deptSummary = useMemo(() => {
+    const codes = Array.from(
+      new Set(
+        peerRoster.length > 0
+          ? peerRoster.map((s) => s.department).filter(Boolean)
+          : liveDepartments.map((d) => d.code).filter(Boolean)
+      )
+    );
+    if (codes.length === 0) return "Campus Units";
+    return codes.slice(0, 3).join(", ");
+  }, [liveDepartments, peerRoster]);
+
+  const sectionSummary = useMemo(() => {
+    if (isStaffView) return `${stats.total - stats.active} hold`;
+    const secs = Array.from(
+      new Set(
+        peerRoster
+          .filter(
+            (s) =>
+              s.semester === targetSemShort &&
+              s.section &&
+              s.section !== "—"
+          )
+          .map((s) => s.section)
+      )
+    );
+    return secs.length > 0 ? secs.slice(0, 2).join(" & ") : activeStudent.sectionName;
+  }, [
+    activeStudent.sectionName,
+    isStaffView,
+    peerRoster,
+    stats.active,
+    stats.total,
+    targetSemShort,
+  ]);
 
   const filteredStudents = useMemo(() => {
     return peerRoster.filter((student) => {
@@ -206,6 +308,7 @@ export default function StudentsPage() {
       }
       if (activeFilter === "sem6") return student.semester === targetSemShort;
       if (activeFilter === "active") return student.isActive;
+      if (activeFilter === "hold") return !student.isActive;
 
       return true;
     });
@@ -257,29 +360,40 @@ export default function StudentsPage() {
           <div className="flex flex-col gap-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-md bg-brand-soft text-brand border border-brand/25 text-xs font-sans font-semibold">
-                {isDemoMode ? "BATCH 2021-2025" : activeStudent.batch.toUpperCase()}
+                {isStaffView
+                  ? `${new Date().getFullYear()} Directory`
+                  : activeStudent.batch.toUpperCase()}
               </span>
               <span className="text-xs text-fg-muted">
-                • {isDemoMode ? "Dept. of Computer Science & Engineering" : activeStudent.departmentName}
+                •{" "}
+                {isAdmin
+                  ? "All Campus Units"
+                  : isTeacher
+                  ? activeFaculty.departmentName
+                  : activeStudent.departmentName}
               </span>
             </div>
             <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-fg leading-tight">
-              Student Peers &amp; Directory
+              {isStaffView ? "Student Directory" : "Student Peers & Directory"}
             </h1>
             <p className="text-xs sm:text-sm text-fg-muted font-normal">
-              Connect, exchange project insights, and collaborate with enrolled peers across departments.
+              {isStaffView
+                ? "Browse approved student profiles, track academic standing, and coordinate directly across units."
+                : "Connect, exchange project insights, and collaborate with enrolled peers across departments."}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setIsInviteModalOpen(true)}
-              className="min-h-[44px] px-4 rounded-xl bg-surface hover:bg-surface-2 border border-line text-xs font-semibold text-fg flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-            >
-              <UserPlus className="w-4 h-4 text-fg-muted" aria-hidden="true" />
-              <span>Invite Peer</span>
-            </button>
+            {!isStaffView && (
+              <button
+                type="button"
+                onClick={() => setIsInviteModalOpen(true)}
+                className="min-h-[44px] px-4 rounded-xl bg-surface hover:bg-surface-2 border border-line text-xs font-semibold text-fg flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              >
+                <UserPlus className="w-4 h-4 text-fg-muted" aria-hidden="true" />
+                <span>Invite Peer</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportCSV}
@@ -293,7 +407,14 @@ export default function StudentsPage() {
       </div>
 
       {/* 2. STATS STRIP */}
-      <StudentsStatsStrip stats={stats} />
+      <StudentsStatsStrip
+        stats={stats}
+        isStaffView={isStaffView}
+        termCardLabel={isStaffView ? "Academic Hold" : activeStudent.semester}
+        termCardSublabel={isStaffView ? "Requires review" : "Your batch peers"}
+        sectionSummary={sectionSummary}
+        deptSummary={deptSummary}
+      />
 
       {/* 3. FILTER & SEARCH TOOLBAR */}
       <div className="w-full">
@@ -413,9 +534,9 @@ export default function StudentsPage() {
             <span className="font-semibold text-fg">
               {filteredStudents.length}
             </span>{" "}
-            enrolled peers •{" "}
-            {isDemoMode
-              ? "3rd Year · 6th Semester Batch Directory"
+            enrolled {isStaffView ? "students" : "peers"} •{" "}
+            {isStaffView
+              ? `${isAdmin ? "Campus Wide" : activeFaculty.departmentName} Directory`
               : `${activeStudent.semester} • ${activeStudent.departmentName} Directory`}
           </div>
 
@@ -492,7 +613,9 @@ export default function StudentsPage() {
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-fg-muted">Semester &amp; Section</span>
+                <span className="text-fg-muted">
+                  {activeTerminology.termLabel} &amp; Section
+                </span>
                 <span className="font-semibold text-fg">
                   {selectedPeer.semester} • {selectedPeer.section}
                 </span>

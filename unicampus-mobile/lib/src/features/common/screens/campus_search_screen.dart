@@ -1,8 +1,12 @@
 import 'package:material_ui/material_ui.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
+import '../../../widgets/common/uc_empty_state.dart';
+import '../../auth/controllers/auth_controller.dart';
 
 /// Dedicated full-screen Campus Search (YouTube / WhatsApp pattern)
 /// replacing the cramped search bottom sheet.
@@ -18,6 +22,8 @@ class CampusSearchScreen extends StatefulWidget {
 class _CampusSearchScreenState extends State<CampusSearchScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _isLoading = false;
+  String? _loadError;
+  int _searchSeq = 0;
   List<({String title, String subtitle, IconData icon, String route})>
       _results = [];
 
@@ -28,24 +34,94 @@ class _CampusSearchScreenState extends State<CampusSearchScreen> {
   }
 
   Future<void> _runSearch(String query) async {
+    final seq = ++_searchSeq;
     final q = query.trim().toLowerCase();
     if (q.isEmpty) {
       setState(() {
         _isLoading = false;
+        _loadError = null;
         _results = [];
       });
       return;
     }
 
     if (SupabaseService.instance.isLiveMode) {
-      setState(() => _isLoading = true);
+      setState(() {
+        _isLoading = true;
+        _loadError = null;
+      });
       try {
-        final notices = await SupabaseService.instance.fetchNotices();
-        final directory = await SupabaseService.instance.getCampusDirectory();
-        if (!mounted) return;
+        final currentUser = AuthController.instance.user;
+        final currentRole = AuthController.instance.currentRole;
+        final isDeptAdmin = currentRole == UserRole.admin &&
+            currentUser.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+            (currentUser.departmentId ?? '').isNotEmpty;
+        final scopedDeptId = currentUser.departmentId ?? '';
+        final scopedDeptName = currentUser.department.trim().toLowerCase();
+        final scopedDeptCode =
+            (currentUser.departmentCode ?? '').trim().toLowerCase();
+
+        final results = await Future.wait([
+          SupabaseService.instance.fetchNotices(),
+          SupabaseService.instance.getCampusDirectory(),
+          SupabaseService.instance.fetchSubjects(
+            departmentId: isDeptAdmin ? scopedDeptId : null,
+          ),
+        ]);
+        if (!mounted || seq != _searchSeq) return;
+        final notices = results[0] as List<Map<String, dynamic>>;
+        final directory = results[1] as List<UserProfile>;
+        final subjects = results[2] as List<Map<String, dynamic>>;
+
+        final noticeRoute = switch (currentRole) {
+          UserRole.teacher => '/teacher/notices',
+          UserRole.admin => '/admin/notices',
+          UserRole.student => '/notices',
+        };
+        final courseRoute = switch (currentRole) {
+          UserRole.teacher => '/teacher/grades',
+          UserRole.admin => '/admin/routine',
+          UserRole.student => '/student/advising',
+        };
+
         final matched =
             <({String title, String subtitle, IconData icon, String route})>[];
+        for (final s in subjects) {
+          final code = (s['code'] ?? '').toString().trim();
+          final title = (s['name'] ?? s['title'] ?? code).toString().trim();
+          final credits = (s['credit'] ?? s['credits'] ?? '3').toString();
+          final sem = (s['semester_name'] ?? '').toString().trim();
+          if (code.toLowerCase().contains(q) ||
+              title.toLowerCase().contains(q)) {
+            matched.add((
+              title: '$code • $title',
+              subtitle: sem.isNotEmpty
+                  ? 'Course • $credits Cr • $sem'
+                  : 'Course • $credits Cr',
+              icon: Icons.menu_book_outlined,
+              route: courseRoute,
+            ));
+          }
+        }
         for (final n in notices) {
+          if (!SupabaseService.isNoticeTargetedToUser(n, currentUser)) {
+            continue;
+          }
+          if (isDeptAdmin) {
+            final ndid = (n['department_id'] ?? '').toString().trim();
+            if (ndid.isNotEmpty && ndid != scopedDeptId) continue;
+            final ndname =
+                (n['department_name'] ?? '').toString().trim().toLowerCase();
+            if (ndid.isEmpty &&
+                ndname.isNotEmpty &&
+                ndname != 'campus wide' &&
+                ndname != 'all departments' &&
+                ndname != 'general' &&
+                ndname != scopedDeptName &&
+                ndname != scopedDeptCode) {
+              continue;
+            }
+          }
           final title = (n['title'] ?? '').toString();
           final cat = (n['category'] ?? '').toString();
           if (title.toLowerCase().contains(q) ||
@@ -54,11 +130,16 @@ class _CampusSearchScreenState extends State<CampusSearchScreen> {
               title: title,
               subtitle: '$cat • ${n['author_name'] ?? 'Campus'}',
               icon: Icons.campaign_outlined,
-              route: '/notices',
+              route: noticeRoute,
             ));
           }
         }
         for (final u in directory) {
+          if (isDeptAdmin &&
+              (u.role == UserRole.admin ||
+                  (u.departmentId ?? '') != scopedDeptId)) {
+            continue;
+          }
           if (u.name.toLowerCase().contains(q) ||
               u.department.toLowerCase().contains(q) ||
               u.campusId.toLowerCase().contains(q)) {
@@ -66,18 +147,26 @@ class _CampusSearchScreenState extends State<CampusSearchScreen> {
               title: u.name,
               subtitle: '${u.role.label} • ${u.department}',
               icon: Icons.person_outline,
-              route: u.role.name == 'teacher' ? '/teachers' : '/students',
+              route: currentRole == UserRole.admin
+                  ? '/admin/users'
+                  : (u.role.name == 'teacher' ? '/teachers' : '/students'),
             ));
           }
         }
         setState(() {
           _isLoading = false;
+          _loadError = null;
           _results = matched;
         });
         return;
-      } catch (_) {
-        if (!mounted) return;
-        setState(() => _isLoading = false);
+      } catch (e) {
+        if (!mounted || seq != _searchSeq) return;
+        setState(() {
+          _isLoading = false;
+          _loadError = 'Unable to search campus directory: $e';
+          _results = [];
+        });
+        return;
       }
     }
 
@@ -168,7 +257,7 @@ class _CampusSearchScreenState extends State<CampusSearchScreen> {
       body: SafeArea(
         top: false,
         child: _isLoading
-            ? const Center(child: CircularProgressIndicator())
+            ? const UcLoadingIndicator()
             : _searchCtrl.text.trim().isEmpty
                 ? ListView(
                     padding: const EdgeInsets.all(AppSpacing.lg),
@@ -198,19 +287,19 @@ class _CampusSearchScreenState extends State<CampusSearchScreen> {
                           children: [
                             _buildRecentRow(
                               colors,
-                              'CSE-3101 Distributed Systems',
-                              'CSE',
+                              'Search Notices & Circulars',
+                              'Notice',
                             ),
                             Divider(height: 1, color: colors.line),
                             _buildRecentRow(
                               colors,
-                              'Dr. Rafiqul Islam Office Hours',
-                              'Rafiqul',
+                              'Search Faculty & Office Hours',
+                              'Faculty',
                             ),
                             Divider(height: 1, color: colors.line),
                             _buildRecentRow(
                               colors,
-                              'Fall 2026 Examination Schedule',
+                              'Search Exam Schedules',
                               'Exam',
                             ),
                           ],
@@ -218,7 +307,15 @@ class _CampusSearchScreenState extends State<CampusSearchScreen> {
                       ),
                     ],
                   )
-                : _results.isEmpty
+                : _loadError != null
+                    ? UcEmptyState(
+                        icon: Icons.error_outline,
+                        title: 'Search Unavailable',
+                        subtitle: _loadError!,
+                        actionLabel: 'Retry',
+                        onAction: () => _runSearch(_searchCtrl.text),
+                      )
+                    : _results.isEmpty
                     ? Center(
                         child: Padding(
                           padding: const EdgeInsets.all(AppSpacing.xl),

@@ -15,6 +15,8 @@ import {
   resolveReligionSubjectTitle,
   type BdSubjectScoreEntry,
 } from "@/lib/gradingEngine";
+import { calculateGrade as calculateTeacherGrade } from "@/components/teacher/grades/gradesData";
+import { calculateGrade as calculateCanonicalGrade } from "@/lib/canonicalCampus";
 
 describe("gradingEngine", () => {
   describe("scale metadata helpers", () => {
@@ -64,6 +66,18 @@ describe("gradingEngine", () => {
         letterGrade: "F",
         gpa: 0.0,
         isPass: false,
+      });
+      expect(calculateTeacherGrade(75, "cgpa_4")).toEqual({
+        gpa: 3.75,
+        letter: "A",
+      });
+      expect(calculateTeacherGrade(80, "cgpa_4")).toEqual({
+        gpa: 4.0,
+        letter: "A+",
+      });
+      expect(calculateCanonicalGrade(75)).toEqual({
+        letterGrade: "A",
+        gpa: 3.75,
       });
     });
 
@@ -139,14 +153,14 @@ describe("gradingEngine", () => {
       expect(res.gpa).toBe(3.0);
     });
 
-    it("enforces separate 33% floor checks on CQ, MCQ, and Practical", () => {
+    it("enforces separate 33% ceiling pass checks on CQ, MCQ, and Practical", () => {
       const mcqFail = evaluateBdSubjectPass({
         cq: 45,
-        mcq: 8, // Math.floor(30 * 0.33) = 9
+        mcq: 9, // Math.ceil(30 * 0.33) = 10
         practical: 10,
         enforceSeparatePass: true,
       });
-      expect(mcqFail.total).toBe(63);
+      expect(mcqFail.total).toBe(64);
       expect(mcqFail.cqPassed).toBe(true);
       expect(mcqFail.mcqPassed).toBe(false);
       expect(mcqFail.practicalPassed).toBe(true);
@@ -155,7 +169,7 @@ describe("gradingEngine", () => {
       expect(mcqFail.gpa).toBe(0);
 
       const cqFail = evaluateBdSubjectPass({
-        cq: 15, // Math.floor(50 * 0.33) = 16
+        cq: 16, // Math.ceil(50 * 0.33) = 17
         mcq: 25,
         practical: 10,
         enforceSeparatePass: true,
@@ -167,7 +181,7 @@ describe("gradingEngine", () => {
       const practicalFail = evaluateBdSubjectPass({
         cq: 30,
         mcq: 20,
-        practical: 2, // Math.floor(10 * 0.33) = 3
+        practical: 3, // Math.ceil(10 * 0.33) = 4
         enforceSeparatePass: true,
       });
       expect(practicalFail.practicalPassed).toBe(false);
@@ -175,12 +189,12 @@ describe("gradingEngine", () => {
       expect(practicalFail.letterGrade).toBe("F");
     });
 
-    it("passes exact component thresholds and supports zero practicalMax", () => {
+    it("passes exact component ceiling thresholds and supports zero practicalMax", () => {
       const exactBoundary = evaluateBdSubjectPass({
-        cq: 16,
-        mcq: 9,
-        practical: 3,
-        classTest: 5,
+        cq: 17,
+        mcq: 10,
+        practical: 4,
+        classTest: 2,
         enforceSeparatePass: true,
       });
       expect(exactBoundary.total).toBe(33);
@@ -189,7 +203,7 @@ describe("gradingEngine", () => {
       expect(exactBoundary.gpa).toBe(1.0);
 
       const theoryOnly = evaluateBdSubjectPass({
-        cq: 23,
+        cq: 24,
         mcq: 10,
         cqMax: 70,
         mcqMax: 30,
@@ -199,6 +213,23 @@ describe("gradingEngine", () => {
       expect(theoryOnly.practicalPassed).toBe(true);
       expect(theoryOnly.passedAllComponents).toBe(true);
       expect(theoryOnly.letterGrade).toBe("D");
+    });
+
+    it("sanitizes non-finite NaN and Infinity component marks safely", () => {
+      const sanitized = evaluateBdSubjectPass({
+        cq: Number.NaN,
+        mcq: Number.POSITIVE_INFINITY,
+        practical: -Infinity,
+        classTest: Number.NaN,
+        cqMax: Number.NaN,
+        mcqMax: 30,
+        practicalMax: 0,
+        enforceSeparatePass: true,
+      });
+      expect(Number.isFinite(sanitized.total)).toBe(true);
+      expect(sanitized.total).toBe(0);
+      expect(sanitized.letterGrade).toBe("F");
+      expect(sanitized.gpa).toBe(0);
     });
 
     it("clamps negative inputs to 0 and total marks at 100", () => {
@@ -299,6 +330,30 @@ describe("gradingEngine", () => {
       ]);
       expect(res.finalGpa).toBe(5.0);
       expect(res.letterGrade).toBe("A+");
+    });
+
+    it("sanitizes NaN and non-finite subject GPAs instead of leaking NaN or passing", () => {
+      const compulsoryNan = calculateBdCombinedGpa([
+        makeSubject("S1", 4.0, "A", 75),
+        makeSubject("S2", Number.NaN, "A", 75, { passedComponents: true }),
+      ]);
+      expect(Number.isFinite(compulsoryNan.finalGpa)).toBe(true);
+      expect(Number.isFinite(compulsoryNan.gpaWithoutOptional)).toBe(true);
+      expect(compulsoryNan.finalGpa).toBe(0);
+      expect(compulsoryNan.gpaWithoutOptional).toBe(0);
+      expect(compulsoryNan.letterGrade).toBe("F");
+      expect(compulsoryNan.isPass).toBe(false);
+      expect(compulsoryNan.failedCompulsoryCount).toBe(1);
+
+      const optionalNan = calculateBdCombinedGpa([
+        makeSubject("S1", 4.0, "A", 75),
+        makeSubject("S2", 4.0, "A", 74),
+        makeSubject("OPT", Number.NaN, "A+", 90, { isOptionalSubject: true }),
+      ]);
+      expect(Number.isFinite(optionalNan.finalGpa)).toBe(true);
+      expect(optionalNan.isPass).toBe(true);
+      expect(optionalNan.optionalBonusPoints).toBe(0);
+      expect(optionalNan.finalGpa).toBe(4.0);
     });
   });
 

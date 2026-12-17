@@ -5,23 +5,16 @@ import { motion, useReducedMotion } from "framer-motion";
 import { Calendar, Clock, MapPin, Printer } from "lucide-react";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
-import { ADMIN_SETTINGS_UPDATED_EVENT, readAdminSettings } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import {
+  ADMIN_SETTINGS_UPDATED_EVENT,
+  getActiveWorkingDayFullNames,
+  readAdminSettings,
+} from "@/lib/adminSettings";
+import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { teacherService, TeacherTimetableSlot } from "@/lib/services/teacherService";
 import { Tabs, Badge, EmptyState, Toast, type BadgeVariant, type ToastTone } from "@/components/ui";
 import { SectionSwapRequestsPanel } from "@/components/routine/SectionSwapRequestsPanel";
-
-const WEEKDAYS = [
-  "Saturday",
-  "Sunday",
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-] as const;
-
-const DAYS_LIST = ["All Days", ...WEEKDAYS] as const;
 
 const SLOT_TYPE_STYLES: Record<
   TeacherTimetableSlot["type"],
@@ -99,6 +92,9 @@ const RoutineSlotCard = memo(function RoutineSlotCard({
 
 export default function TeacherRoutinePage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const [workingWeekdays, setWorkingWeekdays] = useState<string[]>(() =>
+    getActiveWorkingDayFullNames()
+  );
   const [activeDay, setActiveDay] = useState<string>("All Days");
   const [routineTick, setRoutineTick] = useState(0);
   const [maintenanceLocked, setMaintenanceLocked] = useState(
@@ -118,16 +114,23 @@ export default function TeacherRoutinePage() {
       setMaintenanceLocked(
         readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
       );
+      const active = getActiveWorkingDayFullNames();
+      setWorkingWeekdays(active);
+      setActiveDay((prev) =>
+        prev === "All Days" || active.includes(prev) ? prev : "All Days"
+      );
     };
     syncMaintenance();
     window.addEventListener("unicampus:routines-updated", bump);
     window.addEventListener("unicampus:departments-updated", bump);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
     window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
     window.addEventListener("storage", bump);
     window.addEventListener("storage", syncMaintenance);
     return () => {
       window.removeEventListener("unicampus:routines-updated", bump);
       window.removeEventListener("unicampus:departments-updated", bump);
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
       window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, syncMaintenance);
       window.removeEventListener("storage", bump);
       window.removeEventListener("storage", syncMaintenance);
@@ -140,7 +143,8 @@ export default function TeacherRoutinePage() {
       currentUser,
       isDemoMode,
       adminService.getDepartments(),
-      adminService.getSubjects()
+      adminService.getSubjects(),
+      adminService.getPrograms()
     );
   }, [routineTick, currentUser, isDemoMode]);
 
@@ -165,23 +169,25 @@ export default function TeacherRoutinePage() {
     return { total: slots.length, theory, lab, consultation };
   }, [slots]);
 
+  const dayOptions = useMemo(() => ["All Days", ...workingWeekdays], [workingWeekdays]);
+
   const dayCounts = useMemo(() => {
     const counts: Record<string, number> = { "All Days": slots.length };
-    for (const day of WEEKDAYS) counts[day] = 0;
+    for (const day of workingWeekdays) counts[day] = 0;
     for (const s of slots) {
       if (s.day in counts) counts[s.day] += 1;
     }
     return counts;
-  }, [slots]);
+  }, [slots, workingWeekdays]);
 
   const groupedByDay = useMemo(() => {
-    return WEEKDAYS.map((day) => ({
+    return workingWeekdays.map((day) => ({
       day,
       items: slots
         .filter((s) => s.day === day)
         .sort((a, b) => parseTimeToMinutes(a.startTime) - parseTimeToMinutes(b.startTime)),
     })).filter((group) => group.items.length > 0);
-  }, [slots]);
+  }, [slots, workingWeekdays]);
 
   const selectedDaySlots = useMemo(() => {
     if (activeDay === "All Days") return [];
@@ -232,7 +238,7 @@ export default function TeacherRoutinePage() {
 
       {/* Day Filter Tabs */}
       <Tabs
-        tabs={DAYS_LIST.map((day) => ({
+        tabs={dayOptions.map((day) => ({
           id: day,
           label: day,
           count: dayCounts[day] ?? 0,

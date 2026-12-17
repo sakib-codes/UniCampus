@@ -330,6 +330,7 @@ export interface Notice {
   attachments: string[];
   pinned: boolean;
   created_at: string;
+  author_id?: string | null;
   author_name?: string;
   views?: number;
   status?: 'Published' | 'Draft' | 'Archived';

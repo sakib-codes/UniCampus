@@ -213,6 +213,7 @@ export function DepartmentModals({
     useState<DepartmentBillingModel>("inherit");
   const [settingsMonthlyFee, setSettingsMonthlyFee] = useState("");
   const [settingsPerCreditRate, setSettingsPerCreditRate] = useState("");
+  const [settingsBaseTermFee, setSettingsBaseTermFee] = useState("");
   const [settingsHod, setSettingsHod] = useState("");
   const [settingsHodId, setSettingsHodId] = useState<string>("");
   const [settingsOffice, setSettingsOffice] = useState("");
@@ -223,6 +224,7 @@ export function DepartmentModals({
   const [settingsSemesterCount, setSettingsSemesterCount] = useState("8");
   const [settingsAdminName, setSettingsAdminName] = useState("");
   const [settingsAdminEmail, setSettingsAdminEmail] = useState("");
+  const [settingsValidationError, setSettingsValidationError] = useState("");
 
   // Curriculum add form state (per-term)
   const [isAddingCourse, setIsAddingCourse] = useState(false);
@@ -343,16 +345,22 @@ export function DepartmentModals({
             ? String(selectedSettingsDept.perCreditRate)
             : ""
         );
+        setSettingsBaseTermFee(
+          selectedSettingsDept.baseTermFee != null
+            ? String(selectedSettingsDept.baseTermFee)
+            : ""
+        );
         setSettingsHod(selectedSettingsDept.hodName || "");
         setSettingsHodId(selectedSettingsDept.headTeacherId || "");
         setSettingsOffice(selectedSettingsDept.office || "");
         setSettingsStatus(selectedSettingsDept.status || "Accredited • Active");
-        setSettingsStudents(String(selectedSettingsDept.totalStudents || 500));
+        setSettingsStudents(String(selectedSettingsDept.totalStudents ?? 0));
         setSettingsSemesterCount(
           String(clampProgramSemesters(selectedSettingsDept.totalSemesters))
         );
         setSettingsAdminName(selectedSettingsDept.deptAdminName || "");
         setSettingsAdminEmail(selectedSettingsDept.deptAdminEmail || "");
+        setSettingsValidationError("");
       });
     }
   }, [selectedSettingsDept]);
@@ -397,17 +405,70 @@ export function DepartmentModals({
     setIsAddingCourse(false);
   };
 
+  const selectedSettingsProgram = useMemo(
+    () =>
+      enabledPrograms.find((p) => p.id === settingsProgramId) ??
+      enabledPrograms.find((p) => p.id === selectedSettingsDept?.programId) ??
+      null,
+    [enabledPrograms, settingsProgramId, selectedSettingsDept?.programId]
+  );
+
+  const effectiveSettingsCreditMode =
+    settingsCreditMode === "inherit"
+      ? selectedSettingsProgram?.default_credit_mode ||
+        selectedSettingsDept?.effectiveCreditMode ||
+        "closed"
+      : settingsCreditMode;
+
+  const effectiveSettingsBillingModel =
+    settingsBillingModel === "inherit"
+      ? selectedSettingsProgram?.billing_model ||
+        selectedSettingsDept?.effectiveBillingModel ||
+        "fixed_term"
+      : settingsBillingModel;
+
   const handleSaveParameters = () => {
     if (!selectedSettingsDept) return;
+    const rawMin = settingsMinCredits.trim();
+    const rawMax = settingsMaxCredits.trim();
+    const minCreditsVal = rawMin ? Math.max(0, Number(rawMin)) : null;
+    const maxCreditsVal = rawMax ? Math.max(0, Number(rawMax)) : null;
+
+    if (
+      (minCreditsVal !== null && !Number.isFinite(minCreditsVal)) ||
+      (maxCreditsVal !== null && !Number.isFinite(maxCreditsVal))
+    ) {
+      setSettingsValidationError("Credit cap overrides must be valid numbers.");
+      return;
+    }
+
+    const effectiveMin =
+      minCreditsVal ?? selectedSettingsProgram?.min_credits ?? null;
+    const effectiveMax =
+      maxCreditsVal ?? selectedSettingsProgram?.max_credits ?? null;
+
+    if (
+      (minCreditsVal !== null &&
+        maxCreditsVal !== null &&
+        minCreditsVal > maxCreditsVal) ||
+      (effectiveSettingsCreditMode !== "closed" &&
+        effectiveMin !== null &&
+        effectiveMax !== null &&
+        effectiveMin > effectiveMax)
+    ) {
+      setSettingsValidationError(
+        "Credit cap override must satisfy Min Credits ≤ Max Credits."
+      );
+      return;
+    }
+
+    setSettingsValidationError("");
+    const parsedStudents = parseInt(settingsStudents, 10);
     onSaveSettings(selectedSettingsDept, {
       programId: settingsProgramId || null,
       creditMode: settingsCreditMode,
-      minCredits: settingsMinCredits.trim()
-        ? Math.max(0, Number(settingsMinCredits))
-        : null,
-      maxCredits: settingsMaxCredits.trim()
-        ? Math.max(0, Number(settingsMaxCredits))
-        : null,
+      minCredits: minCreditsVal,
+      maxCredits: maxCreditsVal,
       billingModel: settingsBillingModel,
       monthlyTuitionFee: settingsMonthlyFee.trim()
         ? Math.max(0, Number(settingsMonthlyFee))
@@ -415,12 +476,16 @@ export function DepartmentModals({
       perCreditRate: settingsPerCreditRate.trim()
         ? Math.max(0, Number(settingsPerCreditRate))
         : null,
+      baseTermFee: settingsBaseTermFee.trim()
+        ? Math.max(0, Number(settingsBaseTermFee))
+        : null,
       hodName: settingsHod.trim() || selectedSettingsDept.hodName,
       headTeacherId: settingsHodId || selectedSettingsDept.headTeacherId || null,
       office: settingsOffice.trim() || selectedSettingsDept.office,
       status: settingsStatus,
-      totalStudents:
-        parseInt(settingsStudents, 10) || selectedSettingsDept.totalStudents,
+      totalStudents: Number.isNaN(parsedStudents)
+        ? selectedSettingsDept.totalStudents
+        : Math.max(0, parsedStudents),
       totalSemesters: clampProgramSemesters(
         parseInt(settingsSemesterCount, 10)
       ),
@@ -925,7 +990,7 @@ export function DepartmentModals({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteTerm(activeSemester)}
-                              className="min-h-[38px] px-3 rounded-xl bg-surface-2 text-fg-muted hover:text-danger hover:border-danger/40 hover:bg-danger-light border border-line text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                              className="min-h-[44px] px-3 rounded-xl bg-danger-light/70 text-danger hover:bg-danger-light border border-danger/25 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>Remove {activeSemester}</span>
@@ -1400,7 +1465,7 @@ export function DepartmentModals({
                               }
                               title={`Delete subject ${course.code}`}
                               aria-label={`Delete subject ${course.code}`}
-                              className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center rounded-lg text-fg-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer"
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1452,6 +1517,14 @@ export function DepartmentModals({
       >
             {selectedSettingsDept && (
             <div className="space-y-4">
+              <Collapse open={Boolean(settingsValidationError)} suppressStackMargin>
+                <p
+                  role="alert"
+                  className="p-3 rounded-xl bg-danger-light border border-danger/30 text-xs font-semibold text-danger"
+                >
+                  {settingsValidationError}
+                </p>
+              </Collapse>
               {/* Program, Credit Mode & Billing Overrides */}
               {!isDeptAdmin && programSelectOptions.length > 0 && (
                 <div>
@@ -1516,8 +1589,8 @@ export function DepartmentModals({
 
               <Collapse
                 open={
-                  settingsCreditMode === "open" ||
-                  settingsCreditMode === "hybrid"
+                  effectiveSettingsCreditMode === "open" ||
+                  effectiveSettingsCreditMode === "hybrid"
                 }
               >
                 <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-surface-2 border border-line">
@@ -1560,14 +1633,9 @@ export function DepartmentModals({
                 </div>
               </Collapse>
 
-              <Collapse
-                open={
-                  settingsBillingModel === "monthly" ||
-                  settingsBillingModel === "per_credit"
-                }
-              >
-                <div className="p-3 rounded-xl bg-surface-2 border border-line">
-                  {settingsBillingModel === "monthly" ? (
+              <Collapse open={true}>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-surface-2 border border-line">
+                  {effectiveSettingsBillingModel === "monthly" ? (
                     <div>
                       <label
                         htmlFor="dept-settings-monthly-fee"
@@ -1579,13 +1647,13 @@ export function DepartmentModals({
                         id="dept-settings-monthly-fee"
                         type="number"
                         min="0"
-                        placeholder="e.g. 4800"
+                        placeholder="Inherit"
                         value={settingsMonthlyFee}
                         onChange={(e) => setSettingsMonthlyFee(e.target.value)}
                         className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
                       />
                     </div>
-                  ) : (
+                  ) : effectiveSettingsBillingModel === "per_credit" ? (
                     <div>
                       <label
                         htmlFor="dept-settings-per-credit"
@@ -1597,7 +1665,7 @@ export function DepartmentModals({
                         id="dept-settings-per-credit"
                         type="number"
                         min="0"
-                        placeholder="e.g. 3200"
+                        placeholder="Inherit"
                         value={settingsPerCreditRate}
                         onChange={(e) =>
                           setSettingsPerCreditRate(e.target.value)
@@ -1605,7 +1673,24 @@ export function DepartmentModals({
                         className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
                       />
                     </div>
-                  )}
+                  ) : null}
+                  <div className={effectiveSettingsBillingModel === "fixed_term" ? "sm:col-span-2" : ""}>
+                    <label
+                      htmlFor="dept-settings-base-term-fee"
+                      className="block text-[11px] font-semibold text-fg-muted mb-1"
+                    >
+                      Base / Session Term Fee Override (৳)
+                    </label>
+                    <input
+                      id="dept-settings-base-term-fee"
+                      type="number"
+                      min="0"
+                      placeholder="Inherit"
+                      value={settingsBaseTermFee}
+                      onChange={(e) => setSettingsBaseTermFee(e.target.value)}
+                      className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
+                    />
+                  </div>
                 </div>
               </Collapse>
 
@@ -1738,9 +1823,11 @@ export function DepartmentModals({
                 />
               </div>
 
-              {selectedSettingsDept.programTier !== "primary" &&
-                selectedSettingsDept.programTier !== "secondary" &&
-                selectedSettingsDept.programTier !== "higher_secondary" && (
+              {(selectedSettingsProgram
+                ? selectedSettingsProgram.term_type === "semester"
+                : selectedSettingsDept.programTier !== "primary" &&
+                  selectedSettingsDept.programTier !== "secondary" &&
+                  selectedSettingsDept.programTier !== "higher_secondary") && (
                   <div>
                     <label
                       htmlFor="dept-settings-semester-count"

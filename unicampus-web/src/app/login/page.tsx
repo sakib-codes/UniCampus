@@ -8,11 +8,10 @@ import {
   AlertCircle,
   Eye, 
   EyeOff, 
-  ArrowRight,
-  Copy,
-  Check
+  ArrowRight
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { resolveLoginPortalFromRoleParam } from "@/lib/routeAccess";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
   hydrateAdminSettingsFromSupabase,
@@ -23,7 +22,6 @@ import {
   getInstitutionBranding,
   type InstitutionBranding,
 } from "@/lib/programTerminology";
-import { CANONICAL_FACULTY, CANONICAL_STUDENT } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import { notifySystem } from "@/lib/systemNotifications";
 import { getSupabaseClient } from "@/lib/supabase/client";
@@ -35,24 +33,6 @@ import { Collapse } from "@/components/ui/Collapse";
 import { Modal } from "@/components/ui/Modal";
 
 type PortalType = "student" | "faculty" | "admin";
-
-const DEMO_CREDENTIALS: Record<PortalType, { id: string; password: string; label: string }> = {
-  student: {
-    id: CANONICAL_STUDENT.studentId,
-    password: "SuperScholar2026!",
-    label: "Student",
-  },
-  faculty: {
-    id: CANONICAL_FACULTY.email,
-    password: "SuperScholar2026!",
-    label: "Faculty",
-  },
-  admin: {
-    id: "admin@unicampus.edu",
-    password: "SuperScholar2026!",
-    label: "Admin",
-  },
-};
 
 function formatAuthError(raw: string): { message: string; isCredentialError: boolean } {
   const lower = raw.toLowerCase();
@@ -97,9 +77,7 @@ export default function LoginPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isCredentialError, setIsCredentialError] = useState(false);
-  const [forgotModalOpen, setForgotModalOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
-  const [copiedEmail, setCopiedEmail] = useState(false);
 
   // Hydrate white-label institution branding (works pre-auth)
   useEffect(() => {
@@ -116,14 +94,18 @@ export default function LoginPage() {
     };
   }, []);
 
-  // Surface status messages returned from /auth/callback (Google OAuth)
+  // Surface ?role= portal selection & status messages returned from /auth/callback
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
+    const rolePortal = resolveLoginPortalFromRoleParam(params.get("role"));
     const oauthStatus = params.get("oauth_status");
     const oauthError = params.get("oauth_error");
     const reason = params.get("reason");
     queueMicrotask(() => {
+      if (rolePortal) {
+        setActivePortal(rolePortal);
+      }
       if (oauthStatus === "pending") {
         setAuthError(
           "Your Google account is registered and pending verification by your Department Admin or Central Admin."
@@ -142,16 +124,8 @@ export default function LoginPage() {
 
   const handlePortalSwitch = (portal: PortalType) => {
     setActivePortal(portal);
-    if (portal === "student") {
-      setEmailOrId(DEMO_CREDENTIALS.student.id);
-      setPassword(DEMO_CREDENTIALS.student.password);
-    } else if (portal === "faculty") {
-      setEmailOrId(DEMO_CREDENTIALS.faculty.id);
-      setPassword(DEMO_CREDENTIALS.faculty.password);
-    } else {
-      setEmailOrId(DEMO_CREDENTIALS.admin.id);
-      setPassword(DEMO_CREDENTIALS.admin.password);
-    }
+    setAuthError(null);
+    setIsCredentialError(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -161,13 +135,7 @@ export default function LoginPage() {
     setIsLoading(true);
 
     const trimmedId = emailOrId.trim();
-    const isDemoCredential =
-      !isLiveMode &&
-      password === "SuperScholar2026!" &&
-      (trimmedId === DEMO_CREDENTIALS.student.id ||
-        trimmedId === DEMO_CREDENTIALS.faculty.id ||
-        trimmedId === "admin@unicampus.edu" ||
-        /^(cse|eee|bba)\.admin@unicampus\.edu$/i.test(trimmedId));
+    const isDemoCredential = false;
 
     // In Live Mode, ALWAYS authenticate credentials against Supabase Auth first
     if (isLiveMode) {
@@ -316,7 +284,7 @@ export default function LoginPage() {
         loginAsStudent();
         notifySystem({
           title: "Signed in to Student Portal",
-          message: `Welcome back, ${CANONICAL_STUDENT.name}.`,
+          message: "Welcome back.",
           tone: "success",
         });
         router.push("/dashboard");
@@ -324,7 +292,7 @@ export default function LoginPage() {
         loginAsFaculty();
         notifySystem({
           title: "Signed in to Faculty Portal",
-          message: `Welcome back, ${CANONICAL_FACULTY.name}.`,
+          message: "Welcome back.",
           tone: "success",
         });
         router.push("/teacher/dashboard");
@@ -470,7 +438,7 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
               <label htmlFor="login-identifier" className="text-xs font-semibold text-fg block">
-                {isLiveMode ? "Institutional Email" : "University ID or Institutional Email"}
+                {isLiveMode ? "Institutional Email" : "Institutional ID or Email"}
               </label>
               <input
                 id="login-identifier"
@@ -487,7 +455,7 @@ export default function LoginPage() {
                     setIsCredentialError(false);
                   }
                 }}
-                placeholder={isLiveMode ? "you@unicampus.com" : "211-15-4424 or name@unicampus.edu"}
+                placeholder="you@institution.edu"
                 className={`w-full h-11 px-3.5 rounded-xl bg-surface border text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:ring-2 transition-colors ${
                   isCredentialError
                     ? "border-danger focus:border-danger focus:ring-danger/15"
@@ -667,58 +635,6 @@ export default function LoginPage() {
           Contact Campus Helpdesk
         </button>
       </footer>
-
-      {/* PASSWORD RESET MODAL */}
-      <Modal
-        open={forgotModalOpen}
-        onClose={() => setForgotModalOpen(false)}
-        title="Credential Recovery Assistance"
-        description="For security, university password resets are mediated by administrative officers."
-        size="md"
-        footer={
-          <div className="flex items-center justify-end gap-2.5 w-full">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                navigator.clipboard.writeText("registrar@unicampus.edu");
-                setCopiedEmail(true);
-                setTimeout(() => setCopiedEmail(false), 2000);
-              }}
-              leftIcon={copiedEmail ? <Check className="w-3.5 h-3.5 text-success" /> : <Copy className="w-3.5 h-3.5" />}
-            >
-              {copiedEmail ? "Email Copied!" : "Copy Support Email"}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => setForgotModalOpen(false)}
-            >
-              Understood
-            </Button>
-          </div>
-        }
-      >
-        <div className="space-y-3 py-2 text-xs text-fg-muted">
-          <p>
-            Please contact the Academic Registrar or visit the IT Desk with your physical student/faculty ID card to request a reset link:
-          </p>
-          <div className="p-4 rounded-xl bg-surface-2 border border-line space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-0.5 sm:gap-2">
-              <span className="font-semibold text-fg">Academic Registrar:</span>
-              <span className="font-sans text-brand font-semibold break-all">registrar@unicampus.edu</span>
-            </div>
-            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-0.5 sm:gap-2">
-              <span className="font-semibold text-fg">IT Support Desk:</span>
-              <span className="font-sans text-brand font-semibold break-all">it-helpdesk@unicampus.edu</span>
-            </div>
-            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-0.5 sm:gap-2 pt-2 border-t border-line text-fg-subtle">
-              <span>Physical Helpdesk:</span>
-              <span className="font-medium text-fg">Room 102, Block A (9 AM – 5 PM)</span>
-            </div>
-          </div>
-        </div>
-      </Modal>
 
       {/* CAMPUS DIRECTORY / IT HELPDESK MODAL */}
       <Modal

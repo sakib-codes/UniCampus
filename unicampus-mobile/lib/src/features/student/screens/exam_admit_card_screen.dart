@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -17,7 +18,7 @@ class _AdmitCourseEntry {
   final String code;
   final String title;
   final double credits;
-  final double attendancePct;
+  final double? attendancePct;
   final String examDate;
   final String room;
 
@@ -31,10 +32,12 @@ class _AdmitCourseEntry {
   });
 
   String get formattedAttendancePct {
-    if (attendancePct == attendancePct.roundToDouble()) {
-      return '${attendancePct.toInt()}%';
+    final pct = attendancePct;
+    if (pct == null) return 'Pending';
+    if (pct == pct.roundToDouble()) {
+      return '${pct.toInt()}%';
     }
-    return '${attendancePct.toStringAsFixed(1)}%';
+    return '${pct.toStringAsFixed(1)}%';
   }
 }
 
@@ -52,6 +55,84 @@ class ExamAdmitCardScreen extends StatefulWidget {
     this.registrationConfirmedOverride,
   });
 
+  @visibleForTesting
+  static ({
+    bool registrationConfirmed,
+    bool minAttendanceMet,
+    bool hasRecordedAttendance,
+  }) evaluateEligibility({
+    required List<Map<String, dynamic>> attendanceRows,
+    required Map<String, dynamic>? approvedOrLatestSub,
+    required String effectiveAdvisingMode,
+    num? minAttendanceOverride,
+    bool? registrationConfirmedOverride,
+  }) {
+    final registrationConfirmed = registrationConfirmedOverride ??
+        (approvedOrLatestSub != null
+            ? approvedOrLatestSub['status'] == 'approved'
+            : effectiveAdvisingMode == 'closed');
+
+    if (minAttendanceOverride != null) {
+      return (
+        registrationConfirmed: registrationConfirmed,
+        minAttendanceMet: minAttendanceOverride.toDouble() >= 75.0,
+        hasRecordedAttendance: true,
+      );
+    }
+
+    if (attendanceRows.isEmpty) {
+      return (
+        registrationConfirmed: registrationConfirmed,
+        minAttendanceMet: false,
+        hasRecordedAttendance: false,
+      );
+    }
+
+    final presentAtt = attendanceRows.where((r) {
+      final st = (r['status'] ?? 'present').toString().trim().toLowerCase();
+      return st == 'present' || st == 'late' || st == 'excused';
+    }).length;
+    final pct = (presentAtt / attendanceRows.length) * 100.0;
+    return (
+      registrationConfirmed: registrationConfirmed,
+      minAttendanceMet: pct >= 75.0,
+      hasRecordedAttendance: true,
+    );
+  }
+
+  @visibleForTesting
+  static double? resolveCourseAttendancePct({
+    required String courseCode,
+    required Map<String, ({int total, int present})> perCourseStats,
+    num? minAttendanceOverride,
+  }) {
+    if (minAttendanceOverride != null) {
+      return minAttendanceOverride.toDouble();
+    }
+    final norm = AdvisingEngine.normalizeCourseCode(courseCode);
+    final stats = perCourseStats[norm] ?? perCourseStats[courseCode];
+    if (stats != null && stats.total > 0) {
+      return (stats.present / stats.total) * 100.0;
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static bool evaluateFinalAttendanceMet({
+    required bool hasRecordedAttendance,
+    required bool overallAttendanceMet,
+    required List<double?> courseAttendancePcts,
+    num? minAttendanceOverride,
+  }) {
+    if (minAttendanceOverride != null) {
+      return minAttendanceOverride.toDouble() >= 75.0;
+    }
+    if (!hasRecordedAttendance) return false;
+    final recordedCourses = courseAttendancePcts.whereType<double>().toList();
+    if (recordedCourses.isEmpty) return overallAttendanceMet;
+    return recordedCourses.every((pct) => pct >= 75.0);
+  }
+
   @override
   State<ExamAdmitCardScreen> createState() => _ExamAdmitCardScreenState();
 }
@@ -62,6 +143,8 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
 
   double _totalDue = 0.0;
   bool _registrationConfirmed = true;
+  bool _hasRecordedAttendance = false;
+  bool _overallAttendanceMet = false;
   List<_AdmitCourseEntry> _courses = const [];
 
   UserProfile get _user => widget.userOverride ?? AuthController.instance.user;
@@ -89,43 +172,14 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
     final user = _user;
 
     if (!supabase.isLiveMode) {
-      final demoInvoices = StudentPaymentRecord.reconcileInvoices(
-        MockData.studentInvoices,
-        MockData.studentPayments,
-      );
-      final demoDue = widget.totalDueOverride ??
-          demoInvoices.fold<double>(0.0, (s, i) => s + i.dueAmount);
-      final attPct = widget.minAttendanceOverride?.toDouble() ?? 94.0;
-
+      final hasAttOverride = widget.minAttendanceOverride != null;
       setState(() {
-        _totalDue = demoDue;
-        _registrationConfirmed = widget.registrationConfirmedOverride ?? true;
-        _courses = [
-          _AdmitCourseEntry(
-            code: 'CSE-3101',
-            title: 'Distributed Systems',
-            credits: 3.0,
-            attendancePct: attPct,
-            examDate: 'Dec 10, 2026 • 10:00 AM',
-            room: 'Hall 502',
-          ),
-          _AdmitCourseEntry(
-            code: 'CSE-3103',
-            title: 'Compiler Design & Automata',
-            credits: 3.0,
-            attendancePct: attPct >= 75.0 ? 92.0 : attPct,
-            examDate: 'Dec 13, 2026 • 10:00 AM',
-            room: 'Hall 604',
-          ),
-          _AdmitCourseEntry(
-            code: 'CSE-3105',
-            title: 'Computer Networks',
-            credits: 3.0,
-            attendancePct: attPct >= 75.0 ? 88.0 : attPct,
-            examDate: 'Dec 16, 2026 • 02:00 PM',
-            room: 'Hall 401',
-          ),
-        ];
+        _totalDue = widget.totalDueOverride ?? 0.0;
+        _registrationConfirmed = widget.registrationConfirmedOverride ?? false;
+        _hasRecordedAttendance = hasAttOverride;
+        _overallAttendanceMet =
+            hasAttOverride && widget.minAttendanceOverride!.toDouble() >= 75.0;
+        _courses = const [];
       });
       return;
     }
@@ -148,7 +202,10 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
           semesterName: user.semesterName,
         ),
         supabase.fetchAttendanceSessions(),
+        supabase.fetchDepartments(),
+        supabase.fetchAcademicPrograms(activeOnly: false),
       ]);
+      await supabase.fetchSystemSettings().catchError((_) => null);
       if (!mounted) return;
 
       final invoices = results[0].map(StudentInvoiceItem.fromSupabase).toList();
@@ -172,6 +229,25 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
       final subjectRows = results[4];
       final routineRows = results[5];
       final sessionRows = results[6];
+      final departments = results[7];
+      final programs = results[8];
+
+      final dept = departments.cast<Map<String, dynamic>?>().firstWhere(
+            (d) =>
+                d?['id']?.toString() == user.departmentId ||
+                d?['code']?.toString() == user.departmentCode,
+            orElse: () => null,
+          );
+      final program = AdvisingEngine.resolveStudentProgram(
+        programs,
+        userProgramId: user.programId,
+        department: dept,
+      );
+      final effectiveState = AdvisingEngine.resolveEffectiveAdvisingState(
+        program: program,
+        department: dept,
+        termSubjects: subjectRows,
+      );
 
       final approvedSub = advisingRows.cast<Map<String, dynamic>?>().firstWhere(
             (r) => r?['status'] == 'approved',
@@ -194,8 +270,8 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
         final sid = r['session_id']?.toString();
         final cCode = sid != null ? sessionCourseById[sid] : null;
         if (cCode == null || cCode.isEmpty) continue;
-        final st = (r['status'] ?? 'present').toString().toLowerCase();
-        final ok = st == 'present' || st == 'late';
+        final st = (r['status'] ?? 'present').toString().trim().toLowerCase();
+        final ok = st == 'present' || st == 'late' || st == 'excused';
         final prev = perCourseStats[cCode] ?? (total: 0, present: 0);
         perCourseStats[cCode] = (
           total: prev.total + 1,
@@ -203,24 +279,12 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
         );
       }
 
-      final totalAtt = attendanceRows.length;
-      final presentAtt = attendanceRows.where((r) {
-        final st = (r['status'] ?? 'present').toString().toLowerCase();
-        return st == 'present' || st == 'late';
-      }).length;
-      final globalAttPct = widget.minAttendanceOverride?.toDouble() ??
-          (totalAtt > 0 ? (presentAtt / totalAtt) * 100.0 : 100.0);
-
-      double attendanceForCourse(String code) {
-        if (widget.minAttendanceOverride != null) {
-          return widget.minAttendanceOverride!.toDouble();
-        }
-        final stats = perCourseStats[code];
-        if (stats != null && stats.total > 0) {
-          return (stats.present / stats.total) * 100.0;
-        }
-        return globalAttPct;
-      }
+      double? attendanceForCourse(String code) =>
+          ExamAdmitCardScreen.resolveCourseAttendancePct(
+            courseCode: code,
+            perCourseStats: perCourseStats,
+            minAttendanceOverride: widget.minAttendanceOverride,
+          );
 
       final courseEntries = <_AdmitCourseEntry>[];
       final selectedCourses = approvedSub?['selected_courses'];
@@ -248,14 +312,14 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                     code,
                 orElse: () => null,
               );
-          final crRaw = subj?['credit'] ?? subj?['credits'];
           courseEntries.add(
             _AdmitCourseEntry(
               code: code,
-              title: (subj?['title'] ?? subj?['name'] ?? code).toString(),
-              credits: crRaw is num
-                  ? crRaw.toDouble()
-                  : double.tryParse(crRaw?.toString() ?? '') ?? 3.0,
+              title: SchemaNormalizer.subjectTitle(
+                subj ?? const {},
+                fallback: code,
+              ),
+              credits: SchemaNormalizer.credit(subj, fallback: 3.0),
               attendancePct: attendanceForCourse(code),
               examDate: 'Exam Routine TBA',
               room: (routine?['room'] ?? 'Main Exam Hall').toString(),
@@ -266,15 +330,25 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
         final seen = <String>{};
         for (final r in routineRows) {
           final code = AdvisingEngine.normalizeCourseCode(
-            (r['subject_code'] ?? r['course_code'] ?? '').toString(),
+            SchemaNormalizer.subjectCode(r, normalize: false),
           );
           if (code.isEmpty || !seen.add(code)) continue;
+          final subj = subjectRows.cast<Map<String, dynamic>?>().firstWhere(
+                (s) =>
+                    AdvisingEngine.normalizeCourseCode(
+                      SchemaNormalizer.subjectCode(
+                        s ?? const {},
+                        normalize: false,
+                      ),
+                    ) ==
+                    code,
+                orElse: () => null,
+              );
           courseEntries.add(
             _AdmitCourseEntry(
               code: code,
-              title: (r['subject_title'] ?? r['course_title'] ?? code)
-                  .toString(),
-              credits: 3.0,
+              title: SchemaNormalizer.subjectTitle(r, fallback: code),
+              credits: SchemaNormalizer.credit(subj ?? r, fallback: 3.0),
               attendancePct: attendanceForCourse(code),
               examDate: 'Exam Routine TBA',
               room: (r['room'] ?? 'Main Exam Hall').toString(),
@@ -283,10 +357,19 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
         }
       }
 
+      final eligibility = ExamAdmitCardScreen.evaluateEligibility(
+        attendanceRows: attendanceRows,
+        approvedOrLatestSub: approvedSub,
+        effectiveAdvisingMode: effectiveState.effectiveMode,
+        minAttendanceOverride: widget.minAttendanceOverride,
+        registrationConfirmedOverride: widget.registrationConfirmedOverride,
+      );
+
       setState(() {
         _totalDue = due;
-        _registrationConfirmed = widget.registrationConfirmedOverride ??
-            (approvedSub == null || approvedSub['status'] == 'approved');
+        _registrationConfirmed = eligibility.registrationConfirmed;
+        _hasRecordedAttendance = eligibility.hasRecordedAttendance;
+        _overallAttendanceMet = eligibility.minAttendanceMet;
         _courses = courseEntries;
       });
     } catch (e) {
@@ -302,7 +385,12 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
   bool get _duesCleared => _totalDue <= 0 && !_user.financialHold;
 
   bool get _minAttendanceMet =>
-      _courses.isEmpty || _courses.every((c) => c.attendancePct >= 75.0);
+      ExamAdmitCardScreen.evaluateFinalAttendanceMet(
+        hasRecordedAttendance: _hasRecordedAttendance,
+        overallAttendanceMet: _overallAttendanceMet,
+        courseAttendancePcts: _courses.map((c) => c.attendancePct).toList(),
+        minAttendanceOverride: widget.minAttendanceOverride,
+      );
 
   bool get _attendanceCleared => _minAttendanceMet && !_user.academicHold;
 
@@ -312,7 +400,7 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
   String get _passCode {
     final raw = _user.campusId.replaceAll(RegExp(r'\s+'), '');
     final last4 = raw.length >= 4 ? raw.substring(raw.length - 4) : raw;
-    return 'DCC-COE-$last4';
+    return '${SupabaseService.instance.institutionShortName}-COE-$last4';
   }
 
   String get _qrPayload =>
@@ -356,7 +444,7 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
       ),
       body: SafeArea(
         child: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? const UcLoadingIndicator()
             : RefreshIndicator(
                 onRefresh: _loadData,
                 child: SingleChildScrollView(
@@ -398,7 +486,9 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                             ? 'All enrolled courses meet 75% attendance requirement'
                             : (user.academicHold
                                 ? 'Blocked by Academic Hold'
-                                : 'One or more courses below 75% attendance'),
+                                : (!_hasRecordedAttendance
+                                    ? 'No attendance sessions recorded yet'
+                                    : 'One or more courses below 75% attendance')),
                         cleared: _attendanceCleared,
                       ),
                       const SizedBox(height: AppSpacing.sm),
@@ -413,7 +503,7 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                             ? UcButton(
                                 label: 'Pay Dues',
                                 height: 44,
-                                variant: UcButtonVariant.danger,
+                                variant: UcButtonVariant.primary,
                                 onPressed: _openPayments,
                               )
                             : null,
@@ -492,7 +582,7 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                               label: 'Copy Pass Summary',
                               width: double.infinity,
                               height: 44,
-                              variant: UcButtonVariant.secondary,
+                              variant: UcButtonVariant.primary,
                               icon: const Icon(Icons.copy_outlined, size: 18),
                               onPressed: _copyPassSummary,
                             ),
@@ -534,11 +624,14 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                                       ),
                                     ),
                                     UcBadge(
-                                      label:
-                                          '${c.formattedAttendancePct} Attendance',
-                                      variant: c.attendancePct >= 75.0
+                                      label: c.attendancePct == null
+                                          ? 'Pending Attendance'
+                                          : '${c.formattedAttendancePct} Attendance',
+                                      variant: (c.attendancePct ?? 0) >= 75.0
                                           ? UcBadgeVariant.success
-                                          : UcBadgeVariant.danger,
+                                          : (c.attendancePct == null
+                                              ? UcBadgeVariant.warning
+                                              : UcBadgeVariant.danger),
                                     ),
                                   ],
                                 ),

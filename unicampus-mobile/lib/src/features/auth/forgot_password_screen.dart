@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
+import '../../widgets/common/uc_button.dart';
 import 'controllers/auth_controller.dart';
 import 'reset_password_screen.dart';
 import 'widgets/auth_header.dart';
@@ -32,7 +33,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     if (email.isEmpty || !email.contains('@')) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('Please enter a valid university email address'),
+          content: const Text('Please enter a valid institutional email address'),
           backgroundColor: const Color(0xFFE5484D),
           behavior: SnackBarBehavior.floating,
           shape:
@@ -68,7 +69,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text(
-            'Password reset instructions sent to your university email.',
+            'Password reset instructions sent to your institutional email.',
           ),
           backgroundColor: const Color(0xFF10B981),
           behavior: SnackBarBehavior.floating,
@@ -159,14 +160,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 22,
-                              fontWeight: FontWeight.w900,
+                              fontWeight: FontWeight.w700,
                               color: colors.fg,
                               letterSpacing: -0.3,
                             ),
                           ),
                           const SizedBox(height: 10),
                           Text(
-                            'No worries! Enter your registered university email below and we will send you instructions to reset it.',
+                            'No worries! Enter your registered institutional email below and we will send you instructions to reset it.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,
@@ -179,47 +180,21 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
                           // Email Field
                           AuthTextField(
-                            label: 'University Email',
-                            hintText: 'e.g. alex.carter@university.edu',
+                            label: 'Institutional Email',
+                            hintText: 'e.g. name@institution.edu',
                             controller: _emailController,
                             keyboardType: TextInputType.emailAddress,
                           ),
                           const SizedBox(height: 24),
 
                           // Send Reset Link Button
-                          SizedBox(
+                          UcButton(
+                            label: 'Send Reset Link',
+                            onPressed: _isSubmitting ? null : _sendResetLink,
+                            isLoading: _isSubmitting,
                             width: double.infinity,
                             height: 52,
-                            child: ElevatedButton(
-                              onPressed: _isSubmitting ? null : _sendResetLink,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF605BFF),
-                                foregroundColor: Colors.white,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                              ),
-                              child: _isSubmitting
-                                  ? const SizedBox(
-                                      width: 22,
-                                      height: 22,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                          Colors.white,
-                                        ),
-                                      ),
-                                    )
-                                  : const Text(
-                                      'Send Reset Link',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                            ),
+                            borderRadius: 18,
                           ),
 
                           if (_linkSentInLiveMode) ...[

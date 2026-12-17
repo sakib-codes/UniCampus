@@ -79,7 +79,7 @@ export function SectionsManagerModal({
   const [versionMedium, setVersionMedium] =
     useState<VersionMedium>("Bangla Version");
   const [classTeacherId, setClassTeacherId] = useState<string>("");
-  const [roomNumber, setRoomNumber] = useState("Room 101");
+  const [roomNumber, setRoomNumber] = useState("");
   const [capacity, setCapacity] = useState("45");
 
   const activeTerm = terms.includes(selectedTerm) ? selectedTerm : terms[0];
@@ -112,7 +112,7 @@ export function SectionsManagerModal({
     setSectionName("");
     setVersionMedium("Bangla Version");
     setClassTeacherId("");
-    setRoomNumber("Room 101");
+    setRoomNumber("");
     setCapacity("45");
     setIsFormOpen(true);
   };
@@ -123,7 +123,7 @@ export function SectionsManagerModal({
     setSectionName(sec.section_name);
     setVersionMedium(sec.version_medium);
     setClassTeacherId(sec.class_teacher_id || "");
-    setRoomNumber(sec.room_number || "Room 101");
+    setRoomNumber(sec.room_number || "");
     setCapacity(String(sec.capacity || 45));
     setIsFormOpen(true);
   };
@@ -148,7 +148,7 @@ export function SectionsManagerModal({
       version_medium: versionMedium,
       class_teacher_id: teacher?.id ?? null,
       class_teacher_name: teacher?.name ?? null,
-      room_number: roomNumber.trim() || "Room 101",
+      room_number: roomNumber.trim() || "TBA",
       capacity: parseInt(capacity, 10) || 45,
     });
     setTick((t) => t + 1);
@@ -458,7 +458,7 @@ export function SectionsManagerModal({
                           type="button"
                           onClick={() => handleDelete(sec)}
                           aria-label={`Remove ${sec.section_name}`}
-                          className="min-h-[40px] min-w-[40px] rounded-xl border border-line bg-surface-2 text-fg-muted hover:text-danger hover:border-danger/40 hover:bg-danger-light flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                          className="min-h-[44px] min-w-[44px] rounded-xl border border-danger/25 bg-danger-light/70 text-danger hover:bg-danger-light flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

@@ -47,6 +47,7 @@ export function ProgramConfigModal({
   const [termLabelsInput, setTermLabelsInput] = useState("");
   const [boardExamName, setBoardExamName] = useState("");
   const [requiredExams, setRequiredExams] = useState<PriorExamRequirement[]>([]);
+  const [validationError, setValidationError] = useState("");
 
   useEffect(() => {
     if (!program) return;
@@ -66,6 +67,7 @@ export function ProgramConfigModal({
       setTermLabelsInput(program.term_labels.join(", "));
       setBoardExamName(program.board_exam_name ?? "");
       setRequiredExams([...(program.required_prior_exams ?? [])]);
+      setValidationError("");
     });
   }, [program]);
 
@@ -84,15 +86,25 @@ export function ProgramConfigModal({
     e.preventDefault();
     if (!program) return;
     const isCreditBased = creditMode !== "closed";
+    const minC = isCreditBased ? Math.max(0, Number(minCredits) || 0) : 0;
+    const maxC = isCreditBased ? Math.max(0, Number(maxCredits) || 0) : 0;
+    const honorC = isCreditBased ? Math.max(0, Number(honorMaxCredits) || 0) : 0;
+
+    if (isCreditBased && (minC > maxC || maxC > honorC)) {
+      setValidationError(
+        "Credit caps must satisfy Min Credits ≤ Max Credits ≤ Honor Max Credits."
+      );
+      return;
+    }
+
+    setValidationError("");
     onSave(program.id, {
       name: name.trim() || program.name,
       short_label: shortLabel.trim() || program.short_label,
       default_credit_mode: creditMode,
-      min_credits: isCreditBased ? Math.max(0, Number(minCredits) || 0) : 0,
-      max_credits: isCreditBased ? Math.max(0, Number(maxCredits) || 0) : 0,
-      honor_max_credits: isCreditBased
-        ? Math.max(0, Number(honorMaxCredits) || 0)
-        : 0,
+      min_credits: minC,
+      max_credits: maxC,
+      honor_max_credits: honorC,
       grading_scale: gradingScale,
       billing_model: billingModel,
       default_tuition_amount: Math.max(0, Number(defaultTuition) || 0),
@@ -136,6 +148,14 @@ export function ProgramConfigModal({
     >
       {program && (
         <form id="program-config-form" onSubmit={handleSubmit} className="space-y-5">
+          <Collapse open={Boolean(validationError)} suppressStackMargin>
+            <p
+              role="alert"
+              className="p-3 rounded-xl bg-danger-light border border-danger/30 text-xs font-semibold text-danger"
+            >
+              {validationError}
+            </p>
+          </Collapse>
           {/* Identity */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">

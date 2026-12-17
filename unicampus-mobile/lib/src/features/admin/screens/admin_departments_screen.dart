@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import '../../../core/models/academic_programs.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -16,65 +17,17 @@ class AdminDepartmentsScreen extends StatefulWidget {
 
 class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
   late List<Map<String, dynamic>> _departments;
-  int _activeProgramsCount = 4;
+  List<AcademicProgramItem> _programs = [];
+  int _activeProgramsCount = 0;
   bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _departments = [
-      {
-        'id': 'dept_cse',
-        'code': 'CSE',
-        'name': 'Computer Science & Engineering',
-        'head': 'Dr. Rafiqul Islam',
-        'faculty': 'Faculty of Science & Engineering',
-        'office': 'Academic Bldg 1, Floor 4',
-        'total_semesters': 8,
-        'students': '1,240',
-        'facultyCount': '42',
-        'status': 'Active',
-      },
-      {
-        'id': 'dept_bba',
-        'code': 'BBA',
-        'name': 'Business Administration',
-        'head': 'Prof. M. A. Jalil',
-        'faculty': 'Faculty of Business Studies',
-        'office': 'Academic Bldg 2, Floor 2',
-        'total_semesters': 8,
-        'students': '980',
-        'facultyCount': '34',
-        'status': 'Active',
-      },
-      {
-        'id': 'dept_eng',
-        'code': 'ENG',
-        'name': 'English Language & Literature',
-        'head': 'Dr. Selina Hossain',
-        'faculty': 'Faculty of Arts & Humanities',
-        'office': 'Academic Bldg 1, Floor 3',
-        'total_semesters': 8,
-        'students': '520',
-        'facultyCount': '20',
-        'status': 'Active',
-      },
-      {
-        'id': 'dept_acc',
-        'code': 'ACC',
-        'name': 'Accounting & Information Systems',
-        'head': 'Dr. K. M. Hasan',
-        'faculty': 'Faculty of Business Studies',
-        'office': 'Academic Bldg 2, Floor 3',
-        'total_semesters': 8,
-        'students': '680',
-        'facultyCount': '26',
-        'status': 'Active',
-      },
-    ];
+    _departments = [];
+    _programs = List<AcademicProgramItem>.from(builtInAcademicPrograms);
 
     if (SupabaseService.instance.isLiveMode) {
-      _departments = [];
       _loadLiveDepartments();
     }
   }
@@ -113,6 +66,7 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
       final mapped = depts.map((d) {
         final id = (d['id'] ?? '').toString();
         return <String, dynamic>{
+          ...d,
           'id': id,
           'code': (d['code'] ?? 'DEPT').toString(),
           'name': (d['name'] ?? 'Department').toString(),
@@ -126,8 +80,23 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
         };
       }).toList();
 
+      final currentUser = AuthController.instance.user;
+      final isDeptAdmin =
+          currentUser.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+              (currentUser.departmentId ?? '').isNotEmpty;
+      final scopedDeptId = currentUser.departmentId ?? '';
+      final filteredMapped = isDeptAdmin
+          ? mapped.where((d) => (d['id'] ?? '').toString() == scopedDeptId).toList()
+          : mapped;
+
+      final loadedPrograms =
+          programs.map(AcademicProgramItem.fromSupabase).toList();
+
       setState(() {
-        _departments = mapped;
+        _departments = filteredMapped;
+        _programs = loadedPrograms.isNotEmpty
+            ? loadedPrograms
+            : List<AcademicProgramItem>.from(builtInAcademicPrograms);
         _activeProgramsCount = programs.length;
       });
     } catch (_) {
@@ -136,10 +105,17 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
     }
   }
 
+  bool get _isDeptAdmin {
+    final u = AuthController.instance.user;
+    return u.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+        (u.departmentId ?? '').isNotEmpty;
+  }
+
   void _openDepartmentEditor(
     AppColors colors, {
     Map<String, dynamic>? existing,
   }) {
+    if (_isDeptAdmin && existing == null) return;
     pushFormScreen<void>(
       context,
       title: existing == null ? 'New Department' : 'Edit Department',
@@ -147,6 +123,8 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
         return _DepartmentEditorSheet(
           colors: colors,
           existing: existing,
+          programs: _programs,
+          isDeptAdmin: _isDeptAdmin,
           onDemoSaved: (dept, isEdit) {
             setState(() {
               if (isEdit) {
@@ -180,6 +158,14 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
   }
 
   Future<void> _deleteDepartment(Map<String, dynamic> dept) async {
+    if (_isDeptAdmin) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Super Admin authority required to delete departments.'),
+        ),
+      );
+      return;
+    }
     final id = (dept['id'] ?? '').toString();
     final code = (dept['code'] ?? 'DEPT').toString();
     final supabase = SupabaseService.instance;
@@ -217,11 +203,19 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final isDeptAdmin = _isDeptAdmin;
+    final visibleDepartments = isDeptAdmin
+        ? _departments
+            .where((d) =>
+                (d['id'] ?? '').toString() ==
+                (AuthController.instance.user.departmentId ?? ''))
+            .toList()
+        : _departments;
 
     return Scaffold(
       backgroundColor: colors.canvas,
       appBar: AppBar(
-        title: const Text('Academic Departments'),
+        title: Text(isDeptAdmin ? 'My Department' : 'Academic Departments'),
       ),
       body: ListView(
         padding: const EdgeInsets.all(AppSpacing.lg),
@@ -244,7 +238,9 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
                       ),
                     ),
                     Text(
-                      '${_departments.length} Departments • $_activeProgramsCount Active Programs',
+                      isDeptAdmin
+                          ? '${AuthController.instance.user.departmentCode ?? 'Department'} • Assigned Department Scope'
+                          : '${visibleDepartments.length} Departments • $_activeProgramsCount Active Programs',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: colors.fgMuted),
@@ -252,12 +248,14 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              UcButton(
-                label: '+ Add Department',
-                height: 44,
-                onPressed: () => _openDepartmentEditor(colors),
-              ),
+              if (!isDeptAdmin) ...[
+                const SizedBox(width: 8),
+                UcButton(
+                  label: '+ Add Department',
+                  height: 44,
+                  onPressed: () => _openDepartmentEditor(colors),
+                ),
+              ],
             ],
           ),
           if (_isLoading) ...[
@@ -265,16 +263,18 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
             const LinearProgressIndicator(minHeight: 2),
           ],
           const SizedBox(height: AppSpacing.md),
-          if (_departments.isEmpty && !_isLoading)
+          if (visibleDepartments.isEmpty && !_isLoading)
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.lg),
               child: Text(
-                'No academic departments found. Tap "+ Add Department" to create one.',
+                isDeptAdmin
+                    ? 'No assigned department found for your account.'
+                    : 'No academic departments found. Tap "+ Add Department" to create one.',
                 style: TextStyle(fontSize: 13, color: colors.fgMuted),
               ),
             )
           else
-            ..._departments.map((d) {
+            ...visibleDepartments.map((d) {
               final status = (d['status'] ?? 'Active').toString();
               return Padding(
                 padding: const EdgeInsets.only(bottom: AppSpacing.md),
@@ -361,18 +361,19 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
                             onPressed: () =>
                                 _openDepartmentEditor(colors, existing: d),
                           ),
-                          IconButton(
-                            tooltip: 'Delete Department',
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
+                          if (!isDeptAdmin)
+                            IconButton(
+                              tooltip: 'Delete Department',
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              icon: Icon(
+                                Icons.delete_outline,
+                                color: colors.danger,
+                              ),
+                              onPressed: () => _deleteDepartment(d),
                             ),
-                            icon: Icon(
-                              Icons.delete_outline,
-                              color: colors.danger,
-                            ),
-                            onPressed: () => _deleteDepartment(d),
-                          ),
                         ],
                       ),
                     ],
@@ -389,12 +390,16 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
 class _DepartmentEditorSheet extends StatefulWidget {
   final AppColors colors;
   final Map<String, dynamic>? existing;
+  final List<AcademicProgramItem> programs;
+  final bool isDeptAdmin;
   final void Function(Map<String, dynamic> dept, bool isEdit) onDemoSaved;
   final Future<void> Function(String msg) onLiveSaved;
 
   const _DepartmentEditorSheet({
     required this.colors,
     this.existing,
+    this.programs = const [],
+    this.isDeptAdmin = false,
     required this.onDemoSaved,
     required this.onLiveSaved,
   });
@@ -410,7 +415,12 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
   late final TextEditingController _officeCtrl;
   late final TextEditingController _headCtrl;
   late final TextEditingController _semestersCtrl;
+  late final TextEditingController _perCreditRateCtrl;
+  late final TextEditingController _monthlyFeeCtrl;
   late String _status;
+  String? _programId;
+  late String _creditMode;
+  late String _billingModel;
   bool _saving = false;
 
   bool get _isEdit => widget.existing != null;
@@ -425,13 +435,42 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
       text: (e?['faculty'] ?? 'Faculty of Science & Engineering').toString(),
     );
     _officeCtrl = TextEditingController(
-      text: (e?['office'] ?? 'Academic Bldg 1').toString(),
+      text: (e?['office'] ?? '').toString(),
     );
     _headCtrl = TextEditingController(text: (e?['head'] ?? '').toString());
     _semestersCtrl = TextEditingController(
       text: (e?['total_semesters'] ?? 8).toString(),
     );
+    _perCreditRateCtrl = TextEditingController(
+      text: (e?['per_credit_rate'] ?? '').toString(),
+    );
+    _monthlyFeeCtrl = TextEditingController(
+      text: (e?['monthly_tuition_fee'] ?? '').toString(),
+    );
     _status = (e?['status'] ?? 'Active').toString();
+
+    final rawPid = e?['program_id']?.toString();
+    final rawSlug = e?['program_slug']?.toString();
+    AcademicProgramItem? matchedProg;
+    for (final p in widget.programs) {
+      if ((rawPid != null && p.id == rawPid) ||
+          (rawSlug != null && p.slug == rawSlug)) {
+        matchedProg = p;
+        break;
+      }
+    }
+    _programId = matchedProg?.id ??
+        (widget.programs.isNotEmpty ? widget.programs.first.id : null);
+    final rawCreditMode = (e?['credit_mode'] ?? 'open').toString();
+    _creditMode = const ['open', 'closed', 'hybrid'].contains(rawCreditMode)
+        ? rawCreditMode
+        : 'open';
+    final rawBilling = (e?['billing_model'] ?? 'inherit').toString();
+    _billingModel =
+        const ['inherit', 'per_credit', 'fixed_term', 'monthly']
+                .contains(rawBilling)
+            ? rawBilling
+            : 'inherit';
   }
 
   @override
@@ -442,7 +481,39 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
     _officeCtrl.dispose();
     _headCtrl.dispose();
     _semestersCtrl.dispose();
+    _perCreditRateCtrl.dispose();
+    _monthlyFeeCtrl.dispose();
     super.dispose();
+  }
+
+  AcademicProgramItem? get _selectedProgram {
+    for (final p in widget.programs) {
+      if (p.id == _programId) return p;
+    }
+    return null;
+  }
+
+  List<String> _buildTermLabels(int count, AcademicProgramItem? prog) {
+    if (prog != null && prog.termLabels.length == count) {
+      return List<String>.from(prog.termLabels);
+    }
+    final termType = prog?.termType ?? 'semester';
+    return List<String>.generate(count, (i) {
+      final n = i + 1;
+      if (termType == 'class') return 'Class $n';
+      if (termType == 'year') return 'Year $n';
+      if (n % 100 >= 11 && n % 100 <= 13) return '${n}th Semester';
+      switch (n % 10) {
+        case 1:
+          return '${n}st Semester';
+        case 2:
+          return '${n}nd Semester';
+        case 3:
+          return '${n}rd Semester';
+        default:
+          return '${n}th Semester';
+      }
+    });
   }
 
   Future<void> _save() async {
@@ -450,16 +521,21 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
     final name = _nameCtrl.text.trim();
     final head = _headCtrl.text.trim();
     final parsedSemesters = int.tryParse(_semestersCtrl.text.trim());
-    if (!_isEdit &&
-        (parsedSemesters == null || parsedSemesters < 2 || parsedSemesters > 12)) {
+    if (parsedSemesters == null || parsedSemesters < 1 || parsedSemesters > 20) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Total semesters must be between 2 and 12.'),
+          content: Text('Total semesters must be between 1 and 20.'),
         ),
       );
       return;
     }
-    final semesters = (parsedSemesters ?? 8).clamp(2, 12);
+    final requestedSemesters = parsedSemesters;
+    final dbClampedSemesters =
+        SupabaseService.clampDepartmentSemesters(requestedSemesters);
+    final prog = _selectedProgram;
+    final termLabels = _buildTermLabels(requestedSemesters, prog);
+    final perCreditRate = double.tryParse(_perCreditRateCtrl.text.trim());
+    final monthlyFee = double.tryParse(_monthlyFeeCtrl.text.trim());
 
     if (code.isEmpty || name.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -481,10 +557,20 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
         'head': head.isEmpty ? 'TBA' : head,
         'faculty': _facultyCtrl.text.trim(),
         'office': _officeCtrl.text.trim(),
-        'total_semesters': semesters.clamp(2, 12),
+        'total_semesters': requestedSemesters,
+        'term_labels': termLabels,
+        if (prog != null) 'program_id': prog.id,
+        if (prog != null) 'program_slug': prog.slug,
+        if (prog != null) 'grading_scale': prog.gradingScale,
+        'credit_mode': _creditMode,
+        'billing_model': _billingModel,
+        if (perCreditRate != null && perCreditRate >= 0)
+          'per_credit_rate': perCreditRate,
+        if (monthlyFee != null && monthlyFee >= 0)
+          'monthly_tuition_fee': monthlyFee,
         'students': base['students'] ?? '0',
         'facultyCount': base['facultyCount'] ?? '0',
-        'status': _status,
+        'status': widget.isDeptAdmin ? (base['status'] ?? 'Active') : _status,
       };
       widget.onDemoSaved(saved, _isEdit);
       if (mounted) Navigator.of(context).pop();
@@ -497,14 +583,27 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
           supabase.currentUser?.id ?? AuthController.instance.user.id;
       if (_isEdit) {
         final id = (widget.existing!['id'] ?? '').toString();
-        await supabase.updateDepartment(id, {
-          'code': code,
+        final updates = <String, dynamic>{
+          if (!widget.isDeptAdmin) 'code': code,
           'name': name,
           'faculty': _facultyCtrl.text.trim(),
           'office': _officeCtrl.text.trim(),
-          'head_teacher_name': head.isEmpty ? null : head,
-          'status': _status,
-        });
+          if (!widget.isDeptAdmin)
+            'head_teacher_name': head.isEmpty ? null : head,
+          if (!widget.isDeptAdmin) 'status': _status,
+          if (!widget.isDeptAdmin &&
+              prog != null &&
+              SupabaseService.isValidUuid(prog.id))
+            'program_id': prog.id,
+          'credit_mode': _creditMode,
+          'billing_model': _billingModel,
+          if (perCreditRate != null && perCreditRate >= 0)
+            'per_credit_rate': perCreditRate,
+          if (monthlyFee != null && monthlyFee >= 0)
+            'monthly_tuition_fee': monthlyFee,
+          'total_semesters': dbClampedSemesters,
+        };
+        await supabase.updateDepartment(id, updates);
         await supabase.insertAuditLog({
           'category': 'Curriculum',
           'title': 'Updated Department',
@@ -522,12 +621,19 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
           faculty: _facultyCtrl.text.trim(),
           office: _officeCtrl.text.trim(),
           headTeacherName: head,
-          totalSemesters: semesters,
+          totalSemesters: requestedSemesters,
+          programId: prog?.id,
+          creditMode: _creditMode,
+          billingModel: _billingModel == 'inherit' ? null : _billingModel,
+          perCreditRate: perCreditRate,
+          monthlyTuitionFee: monthlyFee,
+          termLabels: termLabels,
         );
         await supabase.insertAuditLog({
           'category': 'Curriculum',
           'title': 'Created Department',
-          'description': 'Created $code — $name with $semesters semesters',
+          'description':
+              'Created $code — $name with $requestedSemesters term(s)',
           if (SupabaseService.isValidUuid(adminUid)) 'actor_id': adminUid,
           'actor_name': AuthController.instance.user.name,
         });
@@ -572,6 +678,7 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
               const SizedBox(height: AppSpacing.md),
               TextField(
                 controller: _codeCtrl,
+                enabled: !widget.isDeptAdmin,
                 decoration:
                     const InputDecoration(labelText: 'Department Code (e.g. EEE)'),
               ),
@@ -593,30 +700,143 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
               const SizedBox(height: AppSpacing.sm),
               TextField(
                 controller: _headCtrl,
-                decoration: const InputDecoration(labelText: 'Head of Department'),
-              ),
-              if (!_isEdit) ...[
-                const SizedBox(height: AppSpacing.sm),
-                TextField(
-                  controller: _semestersCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Total Semesters (2–12)',
-                  ),
+                enabled: !widget.isDeptAdmin,
+                decoration: InputDecoration(
+                  labelText: 'Head of Department',
+                  helperText: widget.isDeptAdmin
+                      ? 'HOD reassignment requires Super Admin authority'
+                      : null,
                 ),
-              ] else ...[
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              TextField(
+                controller: _semestersCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Total Semesters / Terms (1–20)',
+                ),
+              ),
+              if (widget.programs.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.sm),
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: widget.programs.any((p) => p.id == _programId)
+                      ? _programId
+                      : null,
+                  decoration: InputDecoration(
+                    labelText: widget.isDeptAdmin
+                        ? 'Academic Program (Locked)'
+                        : 'Academic Program',
+                  ),
+                  items: widget.programs
+                      .map(
+                        (p) => DropdownMenuItem<String>(
+                          value: p.id,
+                          child: Text(
+                            p.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: widget.isDeptAdmin
+                      ? null
+                      : (v) {
+                          if (v == null) return;
+                          setState(() {
+                            _programId = v;
+                            final prog = _selectedProgram;
+                            if (prog != null && !_isEdit) {
+                              _creditMode = prog.defaultCreditMode;
+                              _semestersCtrl.text =
+                                  prog.termLabels.length.toString();
+                            }
+                          });
+                        },
+                ),
+              ],
+              const SizedBox(height: AppSpacing.sm),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _creditMode,
+                decoration: const InputDecoration(labelText: 'Credit Mode'),
+                items: const [
+                  DropdownMenuItem(value: 'open', child: Text('Open Credit')),
+                  DropdownMenuItem(value: 'closed', child: Text('Closed Credit')),
+                  DropdownMenuItem(value: 'hybrid', child: Text('Hybrid')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _creditMode = v);
+                },
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _billingModel,
+                decoration: const InputDecoration(labelText: 'Billing Model'),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'inherit',
+                    child: Text('Inherit from Program'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'per_credit',
+                    child: Text('Per Credit'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'fixed_term',
+                    child: Text('Fixed Term'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'monthly',
+                    child: Text('Monthly Tuition'),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _billingModel = v);
+                },
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _perCreditRateCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Per-Credit Rate (BDT)',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: TextField(
+                      controller: _monthlyFeeCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Monthly Fee (BDT)',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_isEdit) ...[
                 const SizedBox(height: AppSpacing.sm),
                 DropdownButtonFormField<String>(
                   isExpanded: true,
                   initialValue: _status,
-                  decoration: const InputDecoration(labelText: 'Status'),
+                  decoration: InputDecoration(
+                    labelText: widget.isDeptAdmin ? 'Status (Locked)' : 'Status',
+                  ),
                   items: const [
                     DropdownMenuItem(value: 'Active', child: Text('Active')),
                     DropdownMenuItem(value: 'Inactive', child: Text('Inactive')),
                   ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _status = v);
-                  },
+                  onChanged: widget.isDeptAdmin
+                      ? null
+                      : (v) {
+                          if (v != null) setState(() => _status = v);
+                        },
                 ),
               ],
               const SizedBox(height: AppSpacing.lg),

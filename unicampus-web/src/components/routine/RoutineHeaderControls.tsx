@@ -4,6 +4,7 @@ import { memo } from "react";
 import { motion } from "framer-motion";
 import { Printer, CalendarPlus, LayoutGrid, List } from "lucide-react";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { getActiveWorkingDayFullNames } from "@/lib/adminSettings";
 import { DAYS_LIST, WEEKLY_ROUTINE_DATA } from "./routineData";
 
 export interface RoutineHeaderControlsProps {
@@ -19,6 +20,7 @@ export interface RoutineHeaderControlsProps {
   sectionName?: string;
   semesterLabel?: string;
   dayCounts?: Record<string, number>;
+  activeDays?: readonly string[];
 }
 
 export const RoutineHeaderControls = memo(function RoutineHeaderControls({
@@ -34,7 +36,13 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
   sectionName,
   semesterLabel,
   dayCounts,
+  activeDays,
 }: RoutineHeaderControlsProps) {
+  const displayedDays =
+    activeDays && activeDays.length > 0
+      ? activeDays
+      : getActiveWorkingDayFullNames();
+  const effectiveDays = displayedDays.length > 0 ? displayedDays : DAYS_LIST;
   return (
     <div className="w-full space-y-3.5">
       {/* 1. Top Page Header Row */}
@@ -119,7 +127,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
         <section aria-label="Schedule Filters" className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           {/* Independent UI Track 1: Day Selector */}
           <div className="flex-1 min-w-0 bg-surface-2 border border-line rounded-xl p-1 flex items-center overflow-x-auto gap-1">
-            {DAYS_LIST.map((day) => {
+            {effectiveDays.map((day) => {
               const isActive = selectedDay === day;
               const count = dayCounts
                 ? dayCounts[day] ?? 0

@@ -71,97 +71,9 @@ const STORAGE_KEYS = {
   GRADEBOOK_POLICIES: 'unicampus_admin_gradebook_policies',
 };
 
-const INITIAL_AUDIT_LOGS: AuditLogItem[] = [
-  {
-    id: "log-1",
-    time: "12m ago",
-    timestamp: new Date(Date.now() - 12 * 60000).toISOString(),
-    category: "Access",
-    title: "Role Assignment",
-    description: "Faculty portal role assigned to dr.farhana@unicampus.edu.",
-    actor_name: "Admin",
-    department_id: "dept-cse",
-    department_name: "Computer Science & Engineering",
-    iconBg: "bg-brand-soft",
-    iconColor: "text-brand",
-  },
-  {
-    id: "log-2",
-    time: "24m ago",
-    timestamp: new Date(Date.now() - 24 * 60000).toISOString(),
-    category: "Gradebook",
-    title: "Gradebook Lock",
-    description: "CSE-3101 Sec A marks finalized and locked by Central Registry.",
-    actor_name: "Academic Council",
-    department_id: "dept-cse",
-    department_name: "Computer Science & Engineering",
-    iconBg: "bg-success-light",
-    iconColor: "text-success",
-  },
-  {
-    id: "log-3",
-    time: "48m ago",
-    timestamp: new Date(Date.now() - 48 * 60000).toISOString(),
-    category: "Routine",
-    title: "Master Routine Sync",
-    description: "Room allocation verified for Lab 4A (Wednesday 02:45 PM slot).",
-    actor_name: "Central Registrar",
-    department_id: "dept-cse",
-    department_name: "Computer Science & Engineering",
-    iconBg: "bg-brand-soft",
-    iconColor: "text-brand",
-  },
-  {
-    id: "log-4",
-    time: "1h ago",
-    timestamp: new Date(Date.now() - 60 * 60000).toISOString(),
-    category: "Snapshot",
-    title: "Academic Session Archive",
-    description: "Semester gradebook & student registry records archived for Academic Year 2026.",
-    actor_name: "System Registrar",
-    department_id: null,
-    department_name: "Central University Administration",
-    iconBg: "bg-surface-2",
-    iconColor: "text-fg-muted",
-  },
-];
+const INITIAL_AUDIT_LOGS: AuditLogItem[] = [];
 
-const INITIAL_GRADEBOOK_POLICIES: Record<string, GradebookPolicy> = {
-  "CSE-3101": {
-    course_code: "CSE-3101",
-    course_title: "Design & Analysis of Algorithms",
-    department_id: "dept-cse",
-    is_locked: false,
-    status: "Open",
-    submission_deadline: "2026-11-30",
-  },
-  "CSE-3102": {
-    course_code: "CSE-3102",
-    course_title: "Algorithms Lab & Problem Solving",
-    department_id: "dept-cse",
-    is_locked: true,
-    locked_at: "2026-11-20T10:00:00Z",
-    locked_by: "Central Registry",
-    status: "Locked",
-    submission_deadline: "2026-11-20",
-  },
-  "CSE-3205": {
-    course_code: "CSE-3205",
-    course_title: "Software Engineering & Architecture",
-    department_id: "dept-cse",
-    is_locked: false,
-    status: "Open",
-    submission_deadline: "2026-12-05",
-  },
-  "CSE-4109": {
-    course_code: "CSE-4109",
-    course_title: "Machine Learning & Neural Nets",
-    department_id: "dept-cse",
-    is_locked: false,
-    status: "Open",
-    submission_deadline: "2026-12-10",
-  },
-};
+const INITIAL_GRADEBOOK_POLICIES: Record<string, GradebookPolicy> = {};
 
 let schemaChecked = false;
 
@@ -349,6 +261,7 @@ class AdminService {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'notices' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'class_routines' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_invoices' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'teacher_wages' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'gradebook_policies' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'system_settings' }, scheduleRefresh)

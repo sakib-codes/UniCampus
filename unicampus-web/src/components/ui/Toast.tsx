@@ -68,7 +68,7 @@ export function Toast({
   message,
   tone = "neutral",
   action,
-  durationMs,
+  durationMs = 3500,
   className,
 }: ToastProps) {
   const shouldReduceMotion = useReducedMotion();

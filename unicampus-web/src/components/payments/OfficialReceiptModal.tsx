@@ -98,10 +98,14 @@ Authorized Signatory: Office of the Controller of Accounts & Finance
   };
 
   const lineItems = invoice?.line_items || [
-    { id: "1", label: "Tuition Fee", category: "Tuition", amount: 32000 },
-    { id: "2", label: "Lab & Sessional Fee", category: "Lab", amount: 9000 },
-    { id: "3", label: "Examination Fee", category: "Exam", amount: 4500 },
-    { id: "4", label: "Library & ICT Resource Fee", category: "Library", amount: 3000 },
+    {
+      id: "1",
+      label: transaction.semester_name
+        ? `Tuition & Fees (${transaction.semester_name})`
+        : "Institutional Fee Payment",
+      category: "Tuition",
+      amount: transaction.amount,
+    },
   ];
 
   return (

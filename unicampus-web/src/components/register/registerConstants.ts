@@ -156,6 +156,63 @@ export function getProgramsForDepartment(
   return base;
 }
 
+export interface HydratedDeptSelection {
+  deptId: string;
+  programName: string;
+}
+
+export function resolveHydratedDeptSelection(params: {
+  matchingDepartments: readonly { id: string; code?: string; name?: string }[];
+  currentDeptId: string;
+  currentProgramName?: string;
+  programName?: string;
+  programTier?: ProgramTierCategory | null;
+  isSchoolOrCollege?: boolean;
+}): HydratedDeptSelection {
+  const {
+    matchingDepartments,
+    currentDeptId,
+    currentProgramName = "",
+    programName = "",
+    programTier = null,
+    isSchoolOrCollege = false,
+  } = params;
+
+  if (matchingDepartments.length === 0) {
+    return {
+      deptId: "",
+      programName: isSchoolOrCollege
+        ? programName || currentProgramName
+        : currentProgramName || programName,
+    };
+  }
+
+  const matched = matchingDepartments.find((d) => d.id === currentDeptId);
+  const activeDept = matched ?? matchingDepartments[0];
+
+  let nextProgramName: string;
+  if (isSchoolOrCollege) {
+    nextProgramName = programName || currentProgramName;
+  } else {
+    const validPrograms = getProgramsForDepartment(
+      activeDept.code,
+      activeDept.name,
+      programTier
+    );
+    nextProgramName =
+      !matched ||
+      !currentProgramName.trim() ||
+      !validPrograms.includes(currentProgramName)
+        ? validPrograms[0] ?? ""
+        : currentProgramName;
+  }
+
+  return {
+    deptId: activeDept.id,
+    programName: nextProgramName,
+  };
+}
+
 export const ADMISSION_PAYMENT_METHODS = [
   "bKash",
   "Nagad",
@@ -283,8 +340,8 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   presentAddress: "",
   permanentAddress: "",
   programId: "",
-  deptId: "dept-cse",
-  programName: "B.Sc. in Computer Science & Engineering",
+  deptId: "",
+  programName: "",
   academicGroup: "Science",
   semesterName: "1st Semester",
   previousSchoolName: "",
@@ -339,13 +396,13 @@ export const INITIAL_TEACHER_FORM: TeacherRegistrationForm = {
   presentAddress: "",
   permanentAddress: "",
   programId: "",
-  deptId: "dept-cse",
+  deptId: "",
   designation: "Lecturer",
   employmentType: "Full-Time",
   experienceYears: "2",
   specialization: "",
   highestDegree: "M.Sc. / M.A. / MBA",
-  undergradDegree: "B.Sc. in Computer Science & Engineering",
+  undergradDegree: "",
   undergradUniversity: "",
   undergradYear: "",
   undergradCgpa: "",

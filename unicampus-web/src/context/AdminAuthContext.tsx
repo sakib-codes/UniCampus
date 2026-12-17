@@ -6,6 +6,7 @@ import { INITIAL_PROFILES } from '@/lib/mockData';
 import { adminService } from '@/lib/services/adminService';
 import { notifySystem } from '@/lib/systemNotifications';
 import { supabaseSyncBridge } from '@/lib/supabase/syncBridge';
+import { ROLE_PREVIEW_COOKIE_NAME } from '@/lib/routeAccess';
 
 interface AdminAuthContextType {
   currentUser: Profile | null;
@@ -48,37 +49,217 @@ const AUTH_STORAGE_KEY = 'unicampus_auth_current_user';
 const PREVIEW_STORAGE_KEY = 'unicampus_role_preview_profile';
 const SCOPE_STORAGE_KEY = 'unicampus_admin_scope_dept';
 const AUTH_SCHEMA_VERSION_KEY = 'unicampus_auth_schema_version';
-const AUTH_SCHEMA_VERSION = 'v3-live';
+const AUTH_SCHEMA_VERSION = 'v4-sandbox';
+const SANDBOX_CREATED_AT = '2026-01-01T00:00:00.000Z';
+
+function isValidStoredProfile(value: unknown): value is Profile {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<Profile>;
+  return (
+    typeof candidate.id === 'string' &&
+    candidate.id.trim().length > 0 &&
+    typeof candidate.full_name === 'string' &&
+    typeof candidate.email === 'string' &&
+    (candidate.role === 'student' ||
+      candidate.role === 'teacher' ||
+      candidate.role === 'admin') &&
+    typeof candidate.is_approved === 'boolean'
+  );
+}
+
+function syncRolePreviewCookie(role: UserRoleType | null) {
+  if (typeof document === 'undefined') return;
+  if (role) {
+    document.cookie = `${ROLE_PREVIEW_COOKIE_NAME}=${encodeURIComponent(role)}; path=/; SameSite=Lax`;
+  } else {
+    document.cookie = `${ROLE_PREVIEW_COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`;
+  }
+}
+
+function clearStoredPreviewStorage() {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(PREVIEW_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  syncRolePreviewCookie(null);
+}
+
+function readStoredPreviewProfile(): Profile | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const storedPreview = sessionStorage.getItem(PREVIEW_STORAGE_KEY);
+    if (!storedPreview) return null;
+    const parsedPreview = JSON.parse(storedPreview);
+    if (isValidStoredProfile(parsedPreview)) {
+      return parsedPreview;
+    }
+    clearStoredPreviewStorage();
+    return null;
+  } catch {
+    clearStoredPreviewStorage();
+    return null;
+  }
+}
+
+export function buildSandboxProfile(
+  role: UserRoleType,
+  options?: {
+    approved?: boolean;
+    adminRole?: AdminRoleLevel;
+    deptId?: string;
+    deptName?: string;
+  }
+): Profile {
+  const approved = options?.approved ?? true;
+  const accountStatus: 'active' | 'pending' = approved ? 'active' : 'pending';
+
+  if (role === 'admin') {
+    if (options?.adminRole === 'dept_admin' && options.deptId) {
+      const existingDeptAdmin = INITIAL_PROFILES.find(
+        (p) =>
+          p.role === 'admin' &&
+          p.admin_role === 'dept_admin' &&
+          p.department_id === options.deptId
+      );
+      if (existingDeptAdmin) {
+        return {
+          ...existingDeptAdmin,
+          is_approved: approved,
+          account_status: accountStatus,
+        };
+      }
+      const cleanDeptCode = options.deptId
+        .replace(/^dept-/i, '')
+        .trim()
+        .toUpperCase();
+      const cleanSlug =
+        options.deptId
+          .replace(/^dept-/i, '')
+          .trim()
+          .toLowerCase() || 'dept';
+      const deptLabel = options.deptName || cleanDeptCode || 'Department';
+      return {
+        id: `sandbox-admin-${options.deptId}`,
+        full_name: `${deptLabel} Admin`,
+        email: `${cleanSlug}.admin@institution.edu`,
+        role: 'admin',
+        admin_role: 'dept_admin',
+        department_id: options.deptId,
+        department_name: deptLabel,
+        semester_id: null,
+        semester_name: null,
+        teacher_code: null,
+        student_id: null,
+        avatar_url: '',
+        is_approved: approved,
+        account_status: accountStatus,
+        created_at: SANDBOX_CREATED_AT,
+      };
+    }
+
+    const existingSuperAdmin =
+      INITIAL_PROFILES.find((p) => p.id === 'user-admin-1') ||
+      INITIAL_PROFILES.find(
+        (p) => p.role === 'admin' && p.admin_role === 'super_admin'
+      );
+    if (existingSuperAdmin) {
+      return {
+        ...existingSuperAdmin,
+        is_approved: approved,
+        account_status: accountStatus,
+      };
+    }
+
+    return {
+      id: 'sandbox-admin',
+      full_name: 'Demo Administrator',
+      email: 'admin@institution.edu',
+      role: 'admin',
+      admin_role: 'super_admin',
+      department_id: '',
+      department_name: 'Administration',
+      semester_id: null,
+      semester_name: null,
+      teacher_code: null,
+      student_id: null,
+      avatar_url: '',
+      is_approved: approved,
+      account_status: accountStatus,
+      created_at: SANDBOX_CREATED_AT,
+    };
+  }
+
+  if (role === 'teacher') {
+    const existingTeacher =
+      INITIAL_PROFILES.find((p) => p.id === 'user-teach-1') ||
+      INITIAL_PROFILES.find((p) => p.role === 'teacher');
+    if (existingTeacher) {
+      return {
+        ...existingTeacher,
+        is_approved: approved,
+        account_status: accountStatus,
+      };
+    }
+
+    return {
+      id: 'sandbox-faculty',
+      full_name: 'Demo Faculty',
+      email: 'faculty@institution.edu',
+      role: 'teacher',
+      department_id: options?.deptId ?? '',
+      department_name: options?.deptName ?? 'Academic Department',
+      semester_id: null,
+      semester_name: null,
+      teacher_code: null,
+      student_id: null,
+      avatar_url: '',
+      is_approved: approved,
+      account_status: accountStatus,
+      created_at: SANDBOX_CREATED_AT,
+    };
+  }
+
+  const existingStudent =
+    INITIAL_PROFILES.find((p) => p.id === 'user-stud-1') ||
+    INITIAL_PROFILES.find((p) => p.role === 'student');
+  if (existingStudent) {
+    return {
+      ...existingStudent,
+      is_approved: approved,
+      account_status: accountStatus,
+    };
+  }
+
+  return {
+    id: 'sandbox-student',
+    full_name: 'Demo Student',
+    email: 'student@institution.edu',
+    role: 'student',
+    department_id: options?.deptId ?? '',
+    department_name: options?.deptName ?? 'Academic Department',
+    semester_id: null,
+    semester_name: '1st Semester',
+    teacher_code: null,
+    student_id: null,
+    avatar_url: '',
+    is_approved: approved,
+    account_status: accountStatus,
+    created_at: SANDBOX_CREATED_AT,
+  };
+}
 
 function findStudentProfile(): Profile {
-  return (
-    INITIAL_PROFILES.find((p) => p.id === 'user-stud-1') ||
-    INITIAL_PROFILES.find((p) => p.role === 'student') ||
-    INITIAL_PROFILES[0]
-  );
+  return buildSandboxProfile('student');
 }
 
 function findFacultyProfile(): Profile {
-  return (
-    INITIAL_PROFILES.find((p) => p.id === 'user-teach-1') ||
-    INITIAL_PROFILES.find((p) => p.role === 'teacher') ||
-    INITIAL_PROFILES[0]
-  );
+  return buildSandboxProfile('teacher');
 }
 
 function findSuperAdminProfile(): Profile {
-  return (
-    INITIAL_PROFILES.find((p) => p.id === 'user-admin-1') ||
-    INITIAL_PROFILES.find((p) => p.role === 'admin' && p.admin_role === 'super_admin') ||
-    INITIAL_PROFILES[0]
-  );
-}
-
-function findDeptAdminTemplate(): Profile {
-  return (
-    INITIAL_PROFILES.find((p) => p.role === 'admin' && p.admin_role === 'dept_admin') ||
-    findSuperAdminProfile()
-  );
+  return buildSandboxProfile('admin', { adminRole: 'super_admin' });
 }
 
 export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
@@ -107,16 +288,8 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
       if (storedScope) {
         setActiveScopeDeptIdState(storedScope);
       }
-      try {
-        const storedPreview = sessionStorage.getItem(PREVIEW_STORAGE_KEY);
-        if (storedPreview) {
-          setPreviewProfile(JSON.parse(storedPreview) as Profile);
-        }
-      } catch {
-        // ignore sessionStorage parse errors
-      }
 
-      // Live Supabase mode: NEVER trust raw localStorage role JSON before verifying session
+      // Live Supabase mode: NEVER trust raw localStorage role JSON or preview storage before verifying session
       if (supabaseSyncBridge.isLive()) {
         void supabaseSyncBridge
           .getCurrentSessionProfile()
@@ -126,12 +299,27 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
               setCurrentUser(liveProfile);
               setHasExplicitSession(true);
               localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(liveProfile));
+              if (liveProfile.role === 'admin') {
+                const validPreview = readStoredPreviewProfile();
+                if (validPreview) {
+                  setPreviewProfile(validPreview);
+                  syncRolePreviewCookie(validPreview.role);
+                } else {
+                  setPreviewProfile(null);
+                  clearStoredPreviewStorage();
+                }
+              } else {
+                setPreviewProfile(null);
+                clearStoredPreviewStorage();
+              }
               void adminService.hydrateFromSupabase();
               adminService.subscribeRealtime();
             } else {
               localStorage.removeItem(AUTH_STORAGE_KEY);
               setCurrentUser(null);
               setHasExplicitSession(false);
+              setPreviewProfile(null);
+              clearStoredPreviewStorage();
             }
           })
           .catch(() => {
@@ -139,6 +327,8 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
             localStorage.removeItem(AUTH_STORAGE_KEY);
             setCurrentUser(null);
             setHasExplicitSession(false);
+            setPreviewProfile(null);
+            clearStoredPreviewStorage();
           })
           .finally(() => {
             if (!cancelled) setIsLoaded(true);
@@ -152,23 +342,49 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
         localStorage.removeItem(AUTH_STORAGE_KEY);
         localStorage.removeItem(SCOPE_STORAGE_KEY);
         localStorage.setItem(AUTH_SCHEMA_VERSION_KEY, AUTH_SCHEMA_VERSION);
+        setPreviewProfile(null);
+        clearStoredPreviewStorage();
         setCurrentUser(findStudentProfile());
         setActiveScopeDeptIdState('all');
         setHasExplicitSession(false);
         setIsLoaded(true);
       } else {
         const stored = localStorage.getItem(AUTH_STORAGE_KEY);
+        let resolvedUser: Profile = findStudentProfile();
         if (stored) {
           try {
-            const parsed = JSON.parse(stored);
-            setCurrentUser(parsed);
-            setHasExplicitSession(true);
+            const parsed: unknown = JSON.parse(stored);
+            if (isValidStoredProfile(parsed)) {
+              resolvedUser = parsed;
+              setCurrentUser(parsed);
+              setHasExplicitSession(true);
+            } else {
+              localStorage.removeItem(AUTH_STORAGE_KEY);
+              setCurrentUser(resolvedUser);
+              setHasExplicitSession(false);
+            }
           } catch (e) {
             console.error('Failed to parse stored auth user', e);
+            localStorage.removeItem(AUTH_STORAGE_KEY);
+            setCurrentUser(resolvedUser);
             setHasExplicitSession(false);
           }
         } else {
+          setCurrentUser(resolvedUser);
           setHasExplicitSession(false);
+        }
+        if (resolvedUser.role === 'admin') {
+          const validPreview = readStoredPreviewProfile();
+          if (validPreview) {
+            setPreviewProfile(validPreview);
+            syncRolePreviewCookie(validPreview.role);
+          } else {
+            setPreviewProfile(null);
+            clearStoredPreviewStorage();
+          }
+        } else {
+          setPreviewProfile(null);
+          clearStoredPreviewStorage();
         }
         setIsLoaded(true);
       }
@@ -228,74 +444,80 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const clearPreviewState = () => {
+    setPreviewProfile(null);
+    clearStoredPreviewStorage();
+  };
+
   const switchUserRole = (
-    role: UserRoleType, 
-    approved: boolean = true, 
-    adminRole?: AdminRoleLevel, 
+    role: UserRoleType,
+    approved: boolean = true,
+    adminRole?: AdminRoleLevel,
     deptId?: string
   ) => {
     if (!isDemoMode) return;
+    clearPreviewState();
     if (role === 'admin') {
-      if (adminRole === 'dept_admin' && deptId) {
-        const deptAdmin = INITIAL_PROFILES.find(
-          (p) => p.role === 'admin' && p.admin_role === 'dept_admin' && p.department_id === deptId
-        ) || {
-          ...findDeptAdminTemplate(),
-          id: `user-admin-${deptId}`,
-          full_name: `${deptId.toUpperCase().replace('DEPT-', '')} Dept Admin`,
-          email: `${deptId.replace('dept-', '')}.admin@unicampus.edu`,
-          role: 'admin' as const,
-          admin_role: 'dept_admin' as const,
-          department_id: deptId,
-          department_name: deptId.toUpperCase(),
-          is_approved: approved,
-        };
+      const normalizedDeptId = deptId?.trim();
+      if (adminRole === 'dept_admin' && normalizedDeptId) {
+        const deptAdmin = buildSandboxProfile('admin', {
+          approved,
+          adminRole: 'dept_admin',
+          deptId: normalizedDeptId,
+        });
         saveUser(deptAdmin);
-        setActiveScopeDeptId(deptId);
+        setActiveScopeDeptId(normalizedDeptId);
       } else {
-        // Super Admin
-        const superAdmin = { ...findSuperAdminProfile(), is_approved: approved };
+        const superAdmin = buildSandboxProfile('admin', {
+          approved,
+          adminRole: 'super_admin',
+        });
         saveUser(superAdmin);
+        setActiveScopeDeptId('all');
       }
     } else if (role === 'teacher') {
-      const teacher = { ...findFacultyProfile(), is_approved: approved };
+      const teacher = buildSandboxProfile('teacher', { approved });
       saveUser(teacher);
     } else {
-      const student = { ...findStudentProfile(), is_approved: approved };
+      const student = buildSandboxProfile('student', { approved });
       saveUser(student);
     }
   };
 
   const loginAsStudent = () => {
     if (!isDemoMode) return;
+    clearPreviewState();
     saveUser(findStudentProfile());
   };
 
   const loginAsFaculty = () => {
     if (!isDemoMode) return;
+    clearPreviewState();
     saveUser(findFacultyProfile());
   };
 
   const loginAsAdmin = () => {
     if (!isDemoMode) return;
+    clearPreviewState();
     saveUser(findSuperAdminProfile());
     setActiveScopeDeptId('all');
   };
 
   const loginAsDeptAdmin = (deptId: string) => {
     if (!isDemoMode) return;
-    const deptAdmin = INITIAL_PROFILES.find(
-      (p) => p.role === 'admin' && p.admin_role === 'dept_admin' && p.department_id === deptId
-    );
-    if (deptAdmin) {
-      saveUser(deptAdmin);
-      setActiveScopeDeptId(deptId);
-    } else {
-      switchUserRole('admin', true, 'dept_admin', deptId);
-    }
+    clearPreviewState();
+    const normalizedDeptId = deptId.trim();
+    const deptAdmin = buildSandboxProfile('admin', {
+      approved: true,
+      adminRole: 'dept_admin',
+      deptId: normalizedDeptId,
+    });
+    saveUser(deptAdmin);
+    setActiveScopeDeptId(normalizedDeptId || 'all');
   };
 
   const loginWithSupabaseProfile = (profile: Profile) => {
+    clearPreviewState();
     saveUser(profile);
     if (profile.role === 'admin' && profile.admin_role === 'dept_admin' && profile.department_id) {
       setActiveScopeDeptId(profile.department_id);
@@ -307,6 +529,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const startPreviewAs = (profile: Profile) => {
+    if (!isDemoMode && baseUser?.role !== 'admin') return;
     setPreviewProfile(profile);
     if (typeof window !== 'undefined') {
       try {
@@ -314,6 +537,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
+      syncRolePreviewCookie(profile.role);
     }
     notifySystem({
       title: 'Role Preview Active',
@@ -324,14 +548,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const exitPreview = () => {
-    setPreviewProfile(null);
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.removeItem(PREVIEW_STORAGE_KEY);
-      } catch {
-        // ignore
-      }
-    }
+    clearPreviewState();
     notifySystem({
       title: 'Returned to Admin Console',
       message: 'Role preview ended. Your administrator session is active.',
@@ -341,14 +558,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = () => {
-    setPreviewProfile(null);
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.removeItem(PREVIEW_STORAGE_KEY);
-      } catch {
-        // ignore
-      }
-    }
+    clearPreviewState();
     saveUser(null);
     void supabaseSyncBridge.signOut();
     notifySystem({
@@ -378,13 +588,18 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const canManageUser = (target: Profile): boolean => {
-    if (!currentUser || currentUser.role !== 'admin') return false;
+    if (!currentUser || currentUser.role !== 'admin' || !isApproved || isSuspended) {
+      return false;
+    }
     if (isSuperAdmin) {
       return true;
     }
     if (isDeptAdmin) {
       if (target.role === 'admin') return false;
-      return target.department_id === currentUser.department_id;
+      return (
+        Boolean(currentUser.department_id && target.department_id) &&
+        target.department_id === currentUser.department_id
+      );
     }
     return false;
   };

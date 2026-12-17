@@ -9,6 +9,7 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_form_screen.dart';
 import '../../../widgets/common/uc_search_input.dart';
@@ -46,18 +47,67 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
 
   StreamSubscription<List<Map<String, dynamic>>>? _certsSub;
 
+  bool get _isDeptAdmin {
+    final u = AuthController.instance.user;
+    return u.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+        ((u.departmentId ?? '').isNotEmpty ||
+            (u.departmentCode ?? '').trim().isNotEmpty ||
+            u.department.trim().isNotEmpty);
+  }
+
+  bool _matchesDeptStudent(UserProfile s) {
+    if (!_isDeptAdmin) return true;
+    final u = AuthController.instance.user;
+    final scopedId = (u.departmentId ?? '').trim();
+    final scopedCode = (u.departmentCode ?? '').trim().toLowerCase();
+    final scopedName = u.department.trim().toLowerCase();
+    if (scopedId.isNotEmpty && (s.departmentId ?? '').trim().isNotEmpty) {
+      return s.departmentId!.trim() == scopedId;
+    }
+    if (scopedCode.isNotEmpty &&
+        (s.departmentCode ?? '').trim().toLowerCase() == scopedCode) {
+      return true;
+    }
+    if (scopedName.isNotEmpty &&
+        s.department.trim().toLowerCase() == scopedName) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _isCertInDeptScope(
+    IssuedCertificateItem cert,
+    List<UserProfile> scopedStudents,
+  ) {
+    if (!_isDeptAdmin) return true;
+    final pid = (cert.studentProfileId ?? '').trim();
+    final sid = cert.studentId.trim();
+    return scopedStudents.any(
+      (s) =>
+          (pid.isNotEmpty && s.id == pid) ||
+          (sid.isNotEmpty && (s.studentId ?? s.campusId) == sid),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     final supabase = SupabaseService.instance;
     if (widget.initialStudentsOverride != null ||
         widget.initialCertificatesOverride != null) {
-      _students = widget.initialStudentsOverride ?? const [];
-      _certificates = widget.initialCertificatesOverride ?? const [];
-    } else if (!supabase.isLiveMode) {
-      _students = List<UserProfile>.from(MockData.adminStudentsDemo);
+      final rawStudents = widget.initialStudentsOverride ?? const [];
+      _students = rawStudents.where(_matchesDeptStudent).toList();
+      final rawCerts = widget.initialCertificatesOverride ?? const [];
       _certificates =
-          List<IssuedCertificateItem>.from(MockData.issuedCertificatesDemo);
+          rawCerts.where((c) => _isCertInDeptScope(c, _students)).toList();
+    } else if (!supabase.isLiveMode) {
+      _students = List<UserProfile>.from(MockData.adminStudentsDemo)
+          .where(_matchesDeptStudent)
+          .toList();
+      _certificates =
+          List<IssuedCertificateItem>.from(MockData.issuedCertificatesDemo)
+              .where((c) => _isCertInDeptScope(c, _students))
+              .toList();
     } else {
       _students = [];
       _certificates = [];
@@ -76,8 +126,10 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
     _certsSub?.cancel();
     _certsSub = supabase.streamIssuedCertificates().listen((rows) {
       if (!mounted) return;
+      final parsed = rows.map(IssuedCertificateItem.fromSupabase).toList();
       setState(() {
-        _certificates = rows.map(IssuedCertificateItem.fromSupabase).toList();
+        _certificates =
+            parsed.where((c) => _isCertInDeptScope(c, _students)).toList();
       });
     }, onError: (_) {});
 
@@ -96,9 +148,17 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
       if (!mounted) return;
       final students = results[0]
           .map(UserProfile.fromSupabase)
-          .where((u) => u.role == UserRole.student && u.isApproved)
+          .where(
+            (u) =>
+                u.role == UserRole.student &&
+                u.isApproved &&
+                _matchesDeptStudent(u),
+          )
           .toList();
-      final certs = results[1].map(IssuedCertificateItem.fromSupabase).toList();
+      final certs = results[1]
+          .map(IssuedCertificateItem.fromSupabase)
+          .where((c) => _isCertInDeptScope(c, students))
+          .toList();
       setState(() {
         _students = students;
         _certificates = certs;
@@ -107,7 +167,12 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
           _selectedStudentId = _students.first.id;
         }
       });
-    } catch (_) {
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load certificates: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
@@ -130,7 +195,7 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
 
   Future<void> _issueCertificate() async {
     final student = _selectedStudent;
-    if (student == null) return;
+    if (student == null || !_matchesDeptStudent(student)) return;
     final year = DateTime.now().year;
     final yearToken = '-$year-';
     var maxSeq = 0;
@@ -237,6 +302,7 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
   }
 
   Future<void> _confirmRevoke(IssuedCertificateItem cert) async {
+    if (!_isCertInDeptScope(cert, _students)) return;
     final colors = context.appColors;
     final confirmed = await showModalBottomSheet<bool>(
       context: context,
@@ -502,6 +568,10 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
     pushFormScreen<void>(
       context,
       title: 'Edit Board Registration',
+      onDispose: () {
+        rollCtrl.dispose();
+        regCtrl.dispose();
+      },
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
@@ -586,6 +656,7 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
     required String boardRegNo,
     required bool eligible,
   }) async {
+    if (!_matchesDeptStudent(student)) return;
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) {
       setState(() {
@@ -674,35 +745,19 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
                 AppSpacing.lg,
                 AppSpacing.sm,
               ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: UcButton(
-                      label: 'Official Certificates',
-                      height: 44,
-                      variant: _activeTab == 0
-                          ? UcButtonVariant.primary
-                          : UcButtonVariant.outline,
-                      onPressed: () => setState(() => _activeTab = 0),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Expanded(
-                    child: UcButton(
-                      label: 'Board Form Fill-Up',
-                      height: 44,
-                      variant: _activeTab == 1
-                          ? UcButtonVariant.primary
-                          : UcButtonVariant.outline,
-                      onPressed: () => setState(() => _activeTab = 1),
-                    ),
-                  ),
-                ],
+              child: UcSegmentedTabs(
+                tabs: const ['Official Certificates', 'Board Form Fill-Up'],
+                selectedIndex: _activeTab,
+                onSelected: (idx) => setState(() => _activeTab = idx),
               ),
             ),
             Expanded(
-              child: _activeTab == 0
-                  ? ListView(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: _activeTab == 0
+                    ? ListView(
                       key: const ValueKey('certs_tab'),
                       padding: const EdgeInsets.all(AppSpacing.lg),
                       children: [
@@ -1027,6 +1082,7 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
                           ),
                       ],
                     ),
+              ),
             ),
           ],
         ),

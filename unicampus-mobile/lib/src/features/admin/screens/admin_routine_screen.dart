@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import '../../../core/models/bd_calendar.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -109,18 +110,7 @@ class AdminRoutineScreen extends StatefulWidget {
   }
 
   static int _normalizeDayOfWeek(dynamic raw) {
-    if (raw is int) return raw.clamp(0, 6);
-    final str = (raw ?? '').toString().trim().toLowerCase();
-    final parsed = int.tryParse(str);
-    if (parsed != null) return parsed.clamp(0, 6);
-    if (str.startsWith('sun')) return 0;
-    if (str.startsWith('mon')) return 1;
-    if (str.startsWith('tue')) return 2;
-    if (str.startsWith('wed')) return 3;
-    if (str.startsWith('thu')) return 4;
-    if (str.startsWith('fri')) return 5;
-    if (str.startsWith('sat')) return 6;
-    return 4;
+    return BdCalendar.normalizeDayIndex(raw, fallback: 4);
   }
 
   @override
@@ -128,15 +118,7 @@ class AdminRoutineScreen extends StatefulWidget {
 }
 
 class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
-  static const List<String> _dayNames = [
-    'Sunday',
-    'Monday',
-    'Tuesday',
-    'Wednesday',
-    'Thursday',
-    'Friday',
-    'Saturday',
-  ];
+  static const List<String> _dayNames = BdCalendar.fullDayNames;
 
   late List<Map<String, dynamic>> _slots;
   late List<Map<String, dynamic>> _swapRequests;
@@ -152,79 +134,42 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
   @override
   void initState() {
     super.initState();
-    _slots = [
-      {
-        'id': 'demo_r1',
-        'subject_code': 'CSE-3201',
-        'subject_title': 'Operating Systems',
-        'room': 'Room 402 (CSE)',
-        'day_of_week': 4,
-        'start_time': '09:00 AM',
-        'end_time': '10:30 AM',
-        'teacher_name': 'Dr. Rafiqul Islam',
-        'department_name': 'Computer Science & Engineering',
-        'semester_name': 'Semester 6',
-        'section': 'Section A',
-      },
-      {
-        'id': 'demo_r2',
-        'subject_code': 'FAC-501',
-        'subject_title': 'Faculty Consultation Hour',
-        'room': 'Room 501 (Faculty Office)',
-        'day_of_week': 4,
-        'start_time': '10:45 AM',
-        'end_time': '12:15 PM',
-        'teacher_name': 'Tanvir Ahmed',
-        'department_name': 'Computer Science & Engineering',
-        'semester_name': 'Semester 6',
-        'section': 'Office',
-      },
-      {
-        'id': 'demo_r3',
-        'subject_code': 'CSE-3101',
-        'subject_title': 'Distributed Systems',
-        'room': 'Room 502 (CSE-3101)',
-        'day_of_week': 4,
-        'start_time': '12:30 PM',
-        'end_time': '02:00 PM',
-        'teacher_name': 'Dr. Rafiqul Islam',
-        'department_name': 'Computer Science & Engineering',
-        'semester_name': 'Semester 6',
-        'section': 'Section A',
-      },
-      {
-        'id': 'demo_r4',
-        'subject_code': 'CSE-3102',
-        'subject_title': 'Distributed Systems Lab',
-        'room': 'Software Lab 3',
-        'day_of_week': 4,
-        'start_time': '02:15 PM',
-        'end_time': '04:30 PM',
-        'teacher_name': 'Dr. Rafiqul Islam',
-        'department_name': 'Computer Science & Engineering',
-        'semester_name': 'Semester 6',
-        'section': 'Section A',
-      },
-    ];
-    _swapRequests = [
-      {
-        'id': 'swap_adm_1',
-        'student_name': 'Sadia Afrin',
-        'student_id': '2023-1-60-015',
-        'course_code': 'CSE-3101',
-        'current_section': 'Section A',
-        'requested_slot': 'Section B • 10:45 AM',
-        'reason': 'Schedule clash with elective lab',
-        'status': 'pending',
-      },
-    ];
+    _slots = [];
+    _swapRequests = [];
+    _departments = const [];
 
     if (SupabaseService.instance.isLiveMode) {
-      _slots = [];
-      _swapRequests = [];
-      _departments = const [];
       _initLiveRoutine();
     }
+  }
+
+  bool get _isDeptAdmin {
+    final u = AuthController.instance.user;
+    return u.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+        (u.departmentId ?? '').isNotEmpty;
+  }
+
+  bool _matchesDeptSlot(Map<String, dynamic> row) {
+    if (!_isDeptAdmin) return true;
+    final u = AuthController.instance.user;
+    final scopedId = u.departmentId ?? '';
+    final scopedCode = (u.departmentCode ?? '').trim().toLowerCase();
+    final scopedName = u.department.trim().toLowerCase();
+    final rowId = (row['department_id'] ?? '').toString();
+    if (rowId.isNotEmpty) return rowId == scopedId;
+    final rowDept = (row['department_name'] ?? '').toString().trim().toLowerCase();
+    if (rowDept.isNotEmpty) {
+      return (scopedName.isNotEmpty && rowDept == scopedName) ||
+          (scopedCode.isNotEmpty && rowDept == scopedCode);
+    }
+    final subj = (row['subject_code'] ?? row['course_code'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (scopedCode.isNotEmpty && subj.contains('-')) {
+      return subj.startsWith('$scopedCode-');
+    }
+    return false;
   }
 
   Future<void> _initLiveRoutine() async {
@@ -234,7 +179,7 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
     _swapsSub?.cancel();
     _swapsSub = supabase.streamSectionSwapRequests().listen((rows) {
       if (!mounted) return;
-      setState(() => _swapRequests = rows);
+      setState(() => _swapRequests = rows.where(_matchesDeptSlot).toList());
     }, onError: (_) {});
 
     await _loadLiveRoutine();
@@ -253,13 +198,25 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
         supabase.fetchAllProfiles(),
       ]);
       if (!mounted) return;
+      final isDeptAdmin = _isDeptAdmin;
+      final scopedDeptId = AuthController.instance.user.departmentId ?? '';
       setState(() {
-        _slots = results[0];
-        _swapRequests = results[1];
-        if (results[2].isNotEmpty) _departments = results[2];
+        _slots = results[0].where(_matchesDeptSlot).toList();
+        _swapRequests = results[1].where(_matchesDeptSlot).toList();
+        if (results[2].isNotEmpty) {
+          _departments = isDeptAdmin
+              ? results[2]
+                  .where((d) => (d['id'] ?? '').toString() == scopedDeptId)
+                  .toList()
+              : results[2];
+        }
         _facultyProfiles = results[3].where((p) {
           final role = (p['role'] ?? '').toString().toLowerCase();
-          return role == 'teacher' || role == 'faculty';
+          if (role != 'teacher' && role != 'faculty') return false;
+          if (isDeptAdmin) {
+            return (p['department_id'] ?? '').toString() == scopedDeptId;
+          }
+          return true;
         }).toList();
       });
     } catch (_) {
@@ -291,6 +248,7 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
           colors: colors,
           departments: _departments,
           facultyProfiles: _facultyProfiles,
+          isDeptAdmin: _isDeptAdmin,
           onDemoSaved: (slot) {
             setState(() => _slots.insert(0, slot));
             ScaffoldMessenger.of(context).showSnackBar(
@@ -310,6 +268,7 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
   }
 
   Future<void> _deleteSlot(Map<String, dynamic> slot) async {
+    if (!_matchesDeptSlot(slot)) return;
     final id = (slot['id'] ?? '').toString();
     final supabase = SupabaseService.instance;
     if (supabase.isLiveMode && supabase.client != null) {
@@ -341,6 +300,7 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
 
   Future<void> _handleSwapDecision(int index, String status) async {
     final req = _swapRequests[index];
+    if (!_matchesDeptSlot(req)) return;
     final id = (req['id'] ?? '').toString();
     final supabase = SupabaseService.instance;
     final adminUid =
@@ -506,6 +466,10 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
             final dayIdx =
                 AdminRoutineScreen._normalizeDayOfWeek(slot['day_of_week']);
             final dayLabel = _dayNames[dayIdx];
+            final isHoliday = BdCalendar.isHoliday(
+              dayIdx,
+              SupabaseService.instance.weeklyHolidays,
+            );
             final room = (slot['room'] ?? 'TBA').toString();
             final code = (slot['subject_code'] ?? 'COURSE').toString();
             final time =
@@ -546,8 +510,10 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
                     ),
                     const SizedBox(width: 8),
                     UcBadge(
-                      label: 'OCCUPIED',
-                      variant: UcBadgeVariant.success,
+                      label: isHoliday ? 'HOLIDAY' : 'OCCUPIED',
+                      variant: isHoliday
+                          ? UcBadgeVariant.warning
+                          : UcBadgeVariant.success,
                     ),
                     IconButton(
                       tooltip: 'Delete Slot',
@@ -627,13 +593,12 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
                         Wrap(
                           spacing: 8,
                           children: [
-                            OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(44, 44),
-                              ),
+                            UcButton(
+                              label: 'Approve',
+                              variant: UcButtonVariant.outline,
+                              height: 44,
                               onPressed: () =>
                                   _handleSwapDecision(idx, 'approved'),
-                              child: const Text('Approve'),
                             ),
                             TextButton(
                               style: TextButton.styleFrom(
@@ -664,6 +629,7 @@ class _AddRoutineSlotSheet extends StatefulWidget {
   final AppColors colors;
   final List<Map<String, dynamic>> departments;
   final List<Map<String, dynamic>> facultyProfiles;
+  final bool isDeptAdmin;
   final ValueChanged<Map<String, dynamic>> onDemoSaved;
   final Future<void> Function() onLiveSaved;
 
@@ -671,6 +637,7 @@ class _AddRoutineSlotSheet extends StatefulWidget {
     required this.colors,
     required this.departments,
     this.facultyProfiles = const [],
+    this.isDeptAdmin = false,
     required this.onDemoSaved,
     required this.onLiveSaved,
   });
@@ -680,42 +647,37 @@ class _AddRoutineSlotSheet extends StatefulWidget {
 }
 
 class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
-  final TextEditingController _codeCtrl =
-      TextEditingController(text: 'CSE-3205');
-  final TextEditingController _titleCtrl =
-      TextEditingController(text: 'Computer Networks');
-  final TextEditingController _roomCtrl =
-      TextEditingController(text: 'Room 408');
-  final TextEditingController _startCtrl =
-      TextEditingController(text: '10:30 AM');
-  final TextEditingController _endCtrl =
-      TextEditingController(text: '12:00 PM');
-  final TextEditingController _teacherCtrl =
-      TextEditingController(text: 'Dr. Rafiqul Islam');
-  final TextEditingController _sectionCtrl =
-      TextEditingController(text: 'Section A');
+  final TextEditingController _codeCtrl = TextEditingController();
+  final TextEditingController _titleCtrl = TextEditingController();
+  final TextEditingController _roomCtrl = TextEditingController();
+  final TextEditingController _startCtrl = TextEditingController();
+  final TextEditingController _endCtrl = TextEditingController();
+  final TextEditingController _teacherCtrl = TextEditingController();
+  final TextEditingController _semesterCtrl = TextEditingController(text: '1st Semester');
+  final TextEditingController _sectionCtrl = TextEditingController();
   final TextEditingController _meetingUrlCtrl = TextEditingController();
-  int _dayOfWeek = 4;
+  late int _dayOfWeek;
   late String _departmentName;
   bool _saving = false;
 
-  static const _dayLabels = [
-    'Sunday',
-    'Monday',
-    'Tuesday',
-    'Wednesday',
-    'Thursday',
-    'Friday',
-    'Saturday',
-  ];
+  static const _dayLabels = BdCalendar.fullDayNames;
 
   @override
   void initState() {
     super.initState();
-    _departmentName = widget.departments.isNotEmpty
-        ? (widget.departments.first['name'] ?? 'Computer Science & Engineering')
-            .toString()
-        : 'Computer Science & Engineering';
+    final activeDays = BdCalendar.getActiveWorkingDayIndices(
+      SupabaseService.instance.weeklyHolidays,
+    );
+    _dayOfWeek = activeDays.isNotEmpty ? activeDays.first : 0;
+    final u = AuthController.instance.user;
+    final fallbackDept = u.department;
+    _departmentName = widget.isDeptAdmin
+        ? (fallbackDept.trim().isNotEmpty
+            ? fallbackDept
+            : (u.departmentCode ?? 'Department'))
+        : (widget.departments.isNotEmpty
+            ? (widget.departments.first['name'] ?? fallbackDept).toString()
+            : fallbackDept);
   }
 
   @override
@@ -726,6 +688,7 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
     _startCtrl.dispose();
     _endCtrl.dispose();
     _teacherCtrl.dispose();
+    _semesterCtrl.dispose();
     _sectionCtrl.dispose();
     _meetingUrlCtrl.dispose();
     super.dispose();
@@ -756,6 +719,17 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
       }
     }
 
+    String? matchedDeptId;
+    for (final d in widget.departments) {
+      if ((d['name'] ?? '').toString().trim().toLowerCase() ==
+          _departmentName.trim().toLowerCase()) {
+        final did = (d['id'] ?? '').toString();
+        if (SupabaseService.isValidUuid(did)) matchedDeptId = did;
+        break;
+      }
+    }
+    matchedDeptId ??= AuthController.instance.user.departmentId;
+
     final payload = <String, dynamic>{
       'subject_code': code,
       'subject_title': _titleCtrl.text.trim().isEmpty
@@ -767,8 +741,11 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
       'room': room,
       'teacher_id': ?matchedTeacherId,
       'teacher_name': teacherName,
+      if (SupabaseService.isValidUuid(matchedDeptId)) 'department_id': matchedDeptId,
       'department_name': _departmentName,
-      'semester_name': 'Semester 6',
+      'semester_name': _semesterCtrl.text.trim().isEmpty
+          ? '1st Semester'
+          : _semesterCtrl.text.trim(),
       'section': _sectionCtrl.text.trim(),
       if (_meetingUrlCtrl.text.trim().isNotEmpty)
         'meeting_url': _meetingUrlCtrl.text.trim(),
@@ -850,12 +827,34 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
                 decoration: const InputDecoration(labelText: 'Day of Week'),
                 items: List.generate(
                   _dayLabels.length,
-                  (i) => DropdownMenuItem(value: i, child: Text(_dayLabels[i])),
+                  (i) {
+                    final isHol = BdCalendar.isHoliday(
+                      i,
+                      SupabaseService.instance.weeklyHolidays,
+                    );
+                    return DropdownMenuItem(
+                      value: i,
+                      child: Text(
+                        isHol ? '${_dayLabels[i]} (Weekly Holiday)' : _dayLabels[i],
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  },
                 ),
                 onChanged: (v) {
                   if (v != null) setState(() => _dayOfWeek = v);
                 },
               ),
+              if (BdCalendar.isHoliday(
+                _dayOfWeek,
+                SupabaseService.instance.weeklyHolidays,
+              )) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Warning: ${_dayLabels[_dayOfWeek]} is configured as a weekly holiday.',
+                  style: TextStyle(fontSize: 12, color: colors.warning),
+                ),
+              ],
               const SizedBox(height: AppSpacing.sm),
               Row(
                 children: [
@@ -885,9 +884,22 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
                 decoration: const InputDecoration(labelText: 'Instructor Name'),
               ),
               const SizedBox(height: AppSpacing.sm),
-              TextField(
-                controller: _sectionCtrl,
-                decoration: const InputDecoration(labelText: 'Section'),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _semesterCtrl,
+                      decoration: const InputDecoration(labelText: 'Semester / Term'),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: TextField(
+                      controller: _sectionCtrl,
+                      decoration: const InputDecoration(labelText: 'Section'),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: AppSpacing.sm),
               TextField(

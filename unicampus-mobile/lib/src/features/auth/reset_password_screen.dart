@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme.dart';
+import '../../widgets/common/uc_button.dart';
 import 'controllers/auth_controller.dart';
 import 'widgets/auth_header.dart';
 import 'widgets/auth_text_field.dart';
@@ -180,10 +181,10 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
                     // Titles
                     Text(
-                      'Reset Password',
+                      'Create New Password',
                       style: TextStyle(
                         fontSize: 30,
-                        fontWeight: FontWeight.w900,
+                        fontWeight: FontWeight.w700,
                         color: colors.fg,
                         letterSpacing: -0.5,
                       ),
@@ -234,7 +235,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Flexible(
+                              Flexible(
                                 child: Text(
                                   'Password Strength',
                                   maxLines: 1,
@@ -242,7 +243,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.bold,
-                                    color: Color(0xFF64748B),
+                                    color: colors.fgMuted,
                                   ),
                                 ),
                               ),
@@ -255,7 +256,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                                   textAlign: TextAlign.end,
                                   style: TextStyle(
                                     fontSize: 12,
-                                    fontWeight: FontWeight.w800,
+                                    fontWeight: FontWeight.w700,
                                     color: _strengthColor,
                                   ),
                                 ),
@@ -304,39 +305,13 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                           const SizedBox(height: 26),
 
                           // Reset Password Button
-                          SizedBox(
+                          UcButton(
+                            label: 'Reset Password',
+                            onPressed: _isSubmitting ? null : _handleReset,
+                            isLoading: _isSubmitting,
                             width: double.infinity,
                             height: 52,
-                            child: ElevatedButton(
-                              onPressed: _isSubmitting ? null : _handleReset,
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF605BFF),
-                                foregroundColor: Colors.white,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                              ),
-                              child: _isSubmitting
-                                  ? const SizedBox(
-                                      width: 22,
-                                      height: 22,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.5,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                          Colors.white,
-                                        ),
-                                      ),
-                                    )
-                                  : const Text(
-                                      'Reset Password',
-                                      style: TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                            ),
+                            borderRadius: 18,
                           ),
                         ],
                       ),

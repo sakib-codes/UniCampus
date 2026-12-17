@@ -3,17 +3,37 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
+import '../../auth/controllers/auth_controller.dart';
+import '../utils/external_link_helper.dart';
 import 'notice_detail_screen.dart';
 
 class NoticesScreen extends StatefulWidget {
   const NoticesScreen({super.key});
+
+  @visibleForTesting
+  static List<NoticeItem> filterTargetedNotices(
+    List<Map<String, dynamic>> rows,
+    UserProfile user,
+  ) {
+    return rows
+        .where((r) {
+          final st = (r['status'] ?? 'published').toString().trim().toLowerCase();
+          if (st == 'draft' || st == 'archived') return false;
+          if (r['is_published'] == false) return false;
+          return SupabaseService.isNoticeTargetedToUser(r, user);
+        })
+        .map(NoticeItem.fromSupabase)
+        .toList();
+  }
 
   @override
   State<NoticesScreen> createState() => _NoticesScreenState();
@@ -50,18 +70,22 @@ class _NoticesScreenState extends State<NoticesScreen> {
     if (!supabase.isLiveMode || supabase.client == null) return;
 
     setState(() => _isLoading = true);
+    final user = AuthController.instance.user;
     try {
       final rows = await supabase.fetchNotices();
       if (!mounted) return;
       setState(() {
-        _notices = rows.map(NoticeItem.fromSupabase).toList();
+        _notices = NoticesScreen.filterTargetedNotices(rows, user);
       });
 
       _noticesSub?.cancel();
       _noticesSub = supabase.streamNotices().listen((rows) {
         if (!mounted) return;
         setState(() {
-          _notices = rows.map(NoticeItem.fromSupabase).toList();
+          _notices = NoticesScreen.filterTargetedNotices(
+            rows,
+            AuthController.instance.user,
+          );
         });
       }, onError: (_) {});
     } catch (_) {
@@ -110,9 +134,11 @@ class _NoticesScreenState extends State<NoticesScreen> {
         ? filteredNotices.where((n) => n.id != pinnedNotice.id).toList()
         : filteredNotices;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      body: CustomScrollView(
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        body: CustomScrollView(
         slivers: [
           SliverToBoxAdapter(
             child: Column(
@@ -184,12 +210,7 @@ class _NoticesScreenState extends State<NoticesScreen> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
             sliver: _isLoading && _notices.isEmpty
-                ? const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                  )
+                ? const UcSliverLoadingIndicator()
                 : filteredNotices.isEmpty
                     ? SliverToBoxAdapter(
                         child: Padding(
@@ -235,6 +256,7 @@ class _NoticesScreenState extends State<NoticesScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -641,21 +663,24 @@ class _NoticesScreenState extends State<NoticesScreen> {
                       child: UcButton(
                         label: 'Download PDF',
                         icon: const Icon(Icons.download, size: 18),
-                        onPressed: () {
+                        onPressed: () async {
                           AppHaptics.success();
                           if (SupabaseService.instance.isLiveMode &&
-                              notice.attachmentUrl != null) {
-                            Clipboard.setData(
-                                ClipboardData(text: notice.attachmentUrl!));
+                              notice.attachmentUrl != null &&
+                              notice.attachmentUrl!.trim().isNotEmpty) {
+                            Navigator.pop(ctx);
+                            await openExternalUrlOrCopy(
+                              context,
+                              rawUrl: notice.attachmentUrl!,
+                              label: notice.attachmentName ?? 'Attachment',
+                            );
+                            return;
                           }
                           Navigator.pop(ctx);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                SupabaseService.instance.isLiveMode &&
-                                        notice.attachmentUrl != null
-                                    ? 'Attachment URL copied: ${notice.attachmentName}'
-                                    : 'Downloading ${notice.attachmentName}...',
+                                'Downloading ${notice.attachmentName}...',
                               ),
                             ),
                           );

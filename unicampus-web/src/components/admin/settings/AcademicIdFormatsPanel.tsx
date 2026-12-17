@@ -27,12 +27,16 @@ import { notifySystem } from "@/lib/systemNotifications";
 interface AcademicIdFormatsPanelProps {
   settings: AdminSettingsData;
   onChange: (updater: (prev: AdminSettingsData) => AdminSettingsData) => void;
+  actorName?: string;
+  onSettingsPersisted?: (normalized: AdminSettingsData) => void;
   onNotify?: (message: string) => void;
 }
 
 export function AcademicIdFormatsPanel({
   settings,
   onChange,
+  actorName = "Admin",
+  onSettingsPersisted,
   onNotify,
 }: AcademicIdFormatsPanelProps) {
   const [roleTab, setRoleTab] = useState<"student" | "teacher">("student");
@@ -100,12 +104,13 @@ export function AcademicIdFormatsPanel({
     if (!activeFormat || isApplyingBulk) return;
     setIsApplyingBulk(true);
     try {
-      saveAdminSettings(settings, "Admin");
+      const normalized = saveAdminSettings(settings, actorName);
+      onSettingsPersisted?.(normalized);
       const { updatedCount, syncedCount, failedCount, sampleId } =
         await adminService.reformatExistingAcademicIds(
           roleTab,
           activeFormat,
-          "Admin"
+          actorName
         );
       if (updatedCount > 0) {
         if (failedCount > 0) {
@@ -440,7 +445,7 @@ export function AcademicIdFormatsPanel({
                     onClick={() => handleDeleteFormat(fmt)}
                     aria-label={`Delete ${fmt.name} format`}
                     title="Delete format"
-                    className="min-w-[36px] min-h-[36px] rounded-xl inline-flex items-center justify-center text-fg-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer shrink-0"
+                    className="min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

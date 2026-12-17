@@ -12,6 +12,7 @@ import type { GradeScale, SimCourse } from "./progressData";
 interface SimCourseRowProps {
   course: SimCourse;
   index: number;
+  isGpa5?: boolean;
   gradeOptions: { value: string; label: string }[];
   onUpdateGrade: (index: number, grade: GradeScale) => void;
 }
@@ -19,6 +20,7 @@ interface SimCourseRowProps {
 export const SimCourseRow = memo(function SimCourseRow({
   course,
   index,
+  isGpa5 = false,
   gradeOptions,
   onUpdateGrade,
 }: SimCourseRowProps) {
@@ -32,7 +34,13 @@ export const SimCourseRow = memo(function SimCourseRow({
           {course.name}
         </div>
         <div className="text-xs text-fg-muted font-sans tabular-nums">
-          {course.credits} Credits
+          {course.isOptionalSubject
+            ? "Optional (4th Subject)"
+            : course.credits === 0
+            ? isGpa5
+              ? "Compulsory"
+              : "Non-Credit"
+            : `${course.credits} Credits`}
         </div>
       </div>
 
@@ -74,9 +82,9 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
   isOpen,
   simCourses,
   simulationResults,
-  baseCredits = 96,
-  currentCgpa = 3.78,
-  termLabel = "3rd Year · 6th Semester",
+  baseCredits = 0,
+  currentCgpa = 0,
+  termLabel = "Current Term",
   gradingScale = "cgpa_4",
   onClose,
   onUpdateGrade,
@@ -177,6 +185,7 @@ export const GpaSimulatorModal = memo(function GpaSimulatorModal({
                     key={`${course.code}-${idx}`}
                     course={course}
                     index={idx}
+                    isGpa5={isGpa5}
                     gradeOptions={gradeOptions}
                     onUpdateGrade={onUpdateGrade}
                   />

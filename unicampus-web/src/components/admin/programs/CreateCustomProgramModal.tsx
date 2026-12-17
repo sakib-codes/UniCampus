@@ -40,11 +40,15 @@ export function CreateCustomProgramModal({
   const [creditMode, setCreditMode] = useState<CreditMode>("closed");
   const [minCredits, setMinCredits] = useState("9");
   const [maxCredits, setMaxCredits] = useState("18");
+  const [honorMaxCredits, setHonorMaxCredits] = useState("21");
   const [gradingScale, setGradingScale] = useState<GradingScale>("cgpa_4");
   const [billingModel, setBillingModel] = useState<BillingModel>("fixed_term");
   const [defaultTuition, setDefaultTuition] = useState("25000");
+  const [perCreditRate, setPerCreditRate] = useState("2500");
+  const [baseTermFee, setBaseTermFee] = useState("2500");
   const [requiredExams, setRequiredExams] = useState<PriorExamRequirement[]>(["SSC"]);
   const [isEnabled, setIsEnabled] = useState(true);
+  const [validationError, setValidationError] = useState("");
 
   const toggleExam = (exam: PriorExamRequirement) => {
     setRequiredExams((prev) =>
@@ -60,11 +64,15 @@ export function CreateCustomProgramModal({
     setCreditMode("closed");
     setMinCredits("9");
     setMaxCredits("18");
+    setHonorMaxCredits("21");
     setGradingScale("cgpa_4");
     setBillingModel("fixed_term");
     setDefaultTuition("25000");
+    setPerCreditRate("2500");
+    setBaseTermFee("2500");
     setRequiredExams(["SSC"]);
     setIsEnabled(true);
+    setValidationError("");
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -83,6 +91,18 @@ export function CreateCustomProgramModal({
       .replace(/^_+|_+$/g, "");
 
     const isCreditBased = creditMode !== "closed";
+    const minC = isCreditBased ? Math.max(0, Number(minCredits) || 0) : 0;
+    const maxC = isCreditBased ? Math.max(0, Number(maxCredits) || 0) : 0;
+    const honorC = isCreditBased ? Math.max(0, Number(honorMaxCredits) || 0) : 0;
+
+    if (isCreditBased && (minC > maxC || maxC > honorC)) {
+      setValidationError(
+        "Credit caps must satisfy Min Credits ≤ Max Credits ≤ Honor Max Credits."
+      );
+      return;
+    }
+
+    setValidationError("");
     onCreate({
       slug: slug || `custom_${Date.now()}`,
       name: name.trim(),
@@ -93,18 +113,19 @@ export function CreateCustomProgramModal({
       term_labels:
         terms.length > 0 ? terms : ["1st Semester", "2nd Semester"],
       default_credit_mode: creditMode,
-      min_credits: isCreditBased ? Math.max(0, Number(minCredits) || 0) : 0,
-      max_credits: isCreditBased ? Math.max(0, Number(maxCredits) || 0) : 0,
-      honor_max_credits: isCreditBased
-        ? Math.max(0, (Number(maxCredits) || 18) + 3)
-        : 0,
+      min_credits: minC,
+      max_credits: maxC,
+      honor_max_credits: honorC,
       grading_scale: gradingScale,
       board_exam_name: null,
       required_prior_exams: requiredExams,
       billing_model: billingModel,
       default_tuition_amount: Math.max(0, Number(defaultTuition) || 0),
-      per_credit_rate: billingModel === "per_credit" ? 2500 : 0,
-      base_term_fee: 2500,
+      per_credit_rate:
+        billingModel === "per_credit"
+          ? Math.max(0, Number(perCreditRate) || 0)
+          : 0,
+      base_term_fee: Math.max(0, Number(baseTermFee) || 0),
       terminology:
         termType === "class" ? SCHOOL_TERMINOLOGY : UNIVERSITY_TERMINOLOGY,
       sort_order: 20,
@@ -143,6 +164,14 @@ export function CreateCustomProgramModal({
         onSubmit={handleSubmit}
         className="space-y-4"
       >
+        <Collapse open={Boolean(validationError)} suppressStackMargin>
+          <p
+            role="alert"
+            className="p-3 rounded-xl bg-danger-light border border-danger/30 text-xs font-semibold text-danger"
+          >
+            {validationError}
+          </p>
+        </Collapse>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-2">
             <label
@@ -226,7 +255,7 @@ export function CreateCustomProgramModal({
         </div>
 
         <Collapse open={creditMode !== "closed"}>
-          <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-surface-2 border border-line">
+          <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-surface-2 border border-line">
             <div>
               <label
                 htmlFor="custom-prog-min-cr"
@@ -258,6 +287,23 @@ export function CreateCustomProgramModal({
                 max="36"
                 value={maxCredits}
                 onChange={(e) => setMaxCredits(e.target.value)}
+                className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="custom-prog-honor-cr"
+                className="block text-[11px] font-semibold text-fg-muted mb-1"
+              >
+                Honor Max
+              </label>
+              <input
+                id="custom-prog-honor-cr"
+                type="number"
+                min="0"
+                max="40"
+                value={honorMaxCredits}
+                onChange={(e) => setHonorMaxCredits(e.target.value)}
                 className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
               />
             </div>
@@ -328,7 +374,7 @@ export function CreateCustomProgramModal({
               htmlFor="custom-prog-tuition"
               className="block text-xs font-semibold text-fg-muted mb-1.5"
             >
-              Default Tuition (৳)
+              {billingModel === "monthly" ? "Monthly Tuition (৳)" : "Default Tuition (৳)"}
             </label>
             <input
               id="custom-prog-tuition"
@@ -337,6 +383,45 @@ export function CreateCustomProgramModal({
               value={defaultTuition}
               onChange={(e) => setDefaultTuition(e.target.value)}
               className={cn(INPUT_CLASS, "font-mono tabular-nums")}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="custom-prog-base-fee"
+              className="block text-xs font-semibold text-fg-muted mb-1.5"
+            >
+              Base / Session Fee (৳)
+            </label>
+            <input
+              id="custom-prog-base-fee"
+              type="number"
+              min="0"
+              value={baseTermFee}
+              onChange={(e) => setBaseTermFee(e.target.value)}
+              className={cn(INPUT_CLASS, "font-mono tabular-nums")}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="custom-prog-credit-rate"
+              className="block text-xs font-semibold text-fg-muted mb-1.5"
+            >
+              Per-Credit Rate (৳)
+            </label>
+            <input
+              id="custom-prog-credit-rate"
+              type="number"
+              min="0"
+              disabled={billingModel !== "per_credit"}
+              value={perCreditRate}
+              onChange={(e) => setPerCreditRate(e.target.value)}
+              className={cn(
+                INPUT_CLASS,
+                "font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
+              )}
             />
           </div>
         </div>

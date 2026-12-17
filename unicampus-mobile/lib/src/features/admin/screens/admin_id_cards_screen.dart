@@ -43,6 +43,26 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
   bool _isUpdating = false;
   StreamSubscription<List<Map<String, dynamic>>>? _sub;
 
+  bool get _isDeptAdmin {
+    final u = AuthController.instance.user;
+    return u.adminRole?.trim().toLowerCase() == 'dept_admin' &&
+        ((u.departmentId ?? '').isNotEmpty ||
+            (u.departmentCode ?? '').trim().isNotEmpty ||
+            u.department.trim().isNotEmpty);
+  }
+
+  bool _matchesDeptRequest(IdCardRequestItem r) {
+    if (!_isDeptAdmin) return true;
+    final u = AuthController.instance.user;
+    final scopedCode = (u.departmentCode ?? '').trim().toLowerCase();
+    final scopedName = u.department.trim().toLowerCase();
+    final rCode = r.departmentCode.trim().toLowerCase();
+    final rName = r.departmentName.trim().toLowerCase();
+    final matchesCode = scopedCode.isNotEmpty && rCode == scopedCode;
+    final matchesName = scopedName.isNotEmpty && rName == scopedName;
+    return matchesCode || matchesName;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -64,8 +84,11 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
     _sub?.cancel();
     _sub = supabase.streamIdCardRequests().listen((rows) {
       if (!mounted) return;
+      final parsed = rows.map(IdCardRequestItem.fromSupabase).toList();
       setState(() {
-        _requests = rows.map(IdCardRequestItem.fromSupabase).toList();
+        _requests = _isDeptAdmin
+            ? parsed.where(_matchesDeptRequest).toList()
+            : parsed;
       });
     }, onError: (_) {});
 
@@ -77,10 +100,17 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
     if (!supabase.isLiveMode || supabase.client == null) return;
     if (mounted) setState(() => _isLoading = true);
     try {
-      final rows = await supabase.fetchIdCardRequests();
+      final rows = await supabase.fetchIdCardRequests(
+        departmentCode: _isDeptAdmin
+            ? AuthController.instance.user.departmentCode
+            : null,
+      );
       if (!mounted) return;
+      final parsed = rows.map(IdCardRequestItem.fromSupabase).toList();
       setState(() {
-        _requests = rows.map(IdCardRequestItem.fromSupabase).toList();
+        _requests = _isDeptAdmin
+            ? parsed.where(_matchesDeptRequest).toList()
+            : parsed;
       });
     } catch (_) {
     } finally {
@@ -97,6 +127,7 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
 
   Future<void> _updateStatus(IdCardRequestItem req, String nextStatus) async {
     if (!IdCardRequestItem.allowedStatuses.contains(nextStatus)) return;
+    if (!_matchesDeptRequest(req)) return;
     final actorName = AuthController.instance.user.name;
     final supabase = SupabaseService.instance;
 
@@ -378,6 +409,7 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
     final q = _search.trim().toLowerCase();
 
     final filtered = _requests.where((r) {
+      if (!_matchesDeptRequest(r)) return false;
       if (activeFilter != 'all' && r.status != activeFilter) return false;
       if (q.isEmpty) return true;
       return r.fullName.toLowerCase().contains(q) ||

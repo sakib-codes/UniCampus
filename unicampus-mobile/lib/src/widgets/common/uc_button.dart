@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme.dart';
 
-enum UcButtonVariant { primary, secondary, outline, ghost, danger }
+enum UcButtonVariant { primary, secondary, outline, ghost, danger, dangerTonal }
 
 class UcButton extends StatelessWidget {
   final String label;
@@ -54,6 +54,14 @@ class UcButton extends StatelessWidget {
       case UcButtonVariant.danger:
         bg = colors.danger;
         fg = Colors.white;
+        break;
+      case UcButtonVariant.dangerTonal:
+        bg = colors.danger.withValues(alpha: 0.10);
+        fg = colors.danger;
+        border = BorderSide(
+          color: colors.danger.withValues(alpha: 0.28),
+          width: 1.0,
+        );
         break;
     }
 
@@ -128,7 +136,10 @@ class UcButton extends StatelessWidget {
               : colors.brandSoft,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-            child: Center(child: content),
+            child: Center(
+              widthFactor: width == null ? 1.0 : null,
+              child: content,
+            ),
           ),
         ),
       ),

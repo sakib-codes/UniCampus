@@ -19,19 +19,6 @@ export interface PayoutPreferences {
   sslLinkedCard: string;
 }
 
-const DEMO_DEFAULT_PREFERENCES: PayoutPreferences = {
-  channel: "bank",
-  bankName: "Dutch-Bangla Bank PLC (DBBL)",
-  accountHolder: "Dr. Asif Rahman",
-  accountNumber: "115.120.••••4821",
-  branchName: "Dhanmondi Branch, Dhaka",
-  routingNumber: "090271345",
-  bkashNumber: "+880 1712-••••78",
-  bkashWalletType: "Faculty Payroll Direct",
-  sslPayoutId: "SSL-PAY-FAC-1042",
-  sslLinkedCard: "Visa Debit •••• 9942",
-};
-
 const EMPTY_PREFERENCES: PayoutPreferences = {
   channel: "bank",
   bankName: "",
@@ -45,7 +32,9 @@ const EMPTY_PREFERENCES: PayoutPreferences = {
   sslLinkedCard: "",
 };
 
-const LEGACY_DEMO_STORAGE_KEY = "unicampus_faculty_payout_pref_FAC-1042";
+const DEMO_DEFAULT_PREFERENCES: PayoutPreferences = EMPTY_PREFERENCES;
+
+const LEGACY_DEMO_STORAGE_KEY = "unicampus_faculty_payout_pref_default";
 
 interface PayoutPreferencesFormProps {
   onSaved: (prefs: PayoutPreferences) => void;
@@ -60,11 +49,8 @@ export function PayoutPreferencesForm({
 }: PayoutPreferencesFormProps) {
   const { currentUser, isDemoMode } = useAdminAuth();
   const storageKey = useMemo(
-    () =>
-      `unicampus_faculty_payout_pref_${
-        currentUser?.id || (isDemoMode ? "FAC-1042" : "default")
-      }`,
-    [currentUser?.id, isDemoMode]
+    () => `unicampus_faculty_payout_pref_${currentUser?.id || "default"}`,
+    [currentUser?.id]
   );
   const baseDefaults = useMemo<PayoutPreferences>(() => {
     const seededBase = isDemoMode ? DEMO_DEFAULT_PREFERENCES : EMPTY_PREFERENCES;
@@ -284,7 +270,7 @@ export function PayoutPreferencesForm({
               <p className="text-xs text-fg-muted mt-0.5">
                 Institutional salary account registered under{" "}
                 {currentUser?.teacher_code ||
-                  (isDemoMode ? "faculty code FAC-1042" : "your faculty profile")}
+                  "your faculty profile"}
                 .
               </p>
             </div>

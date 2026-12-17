@@ -1,23 +1,30 @@
 # UniCampus Mobile — Screen Inventory, Architecture & Theme Context
 
-> **Framework:** Flutter 3.50.1 • Dart 3.14.0 (`sdk: ^3.12.2`)  
-> **Directives:** [`AGENTS.md`](file:///home/sakib360/Documents/GitHub/UniCampus/unicampus-mobile/AGENTS.md) • **Master Router:** [`../AGENTS.md`](file:///home/sakib360/Documents/GitHub/UniCampus/AGENTS.md)
+> **Framework:** Flutter 3.50.3 • Dart 3.14.3 (`sdk: ^3.12.2`)  
+> **Directives:** [`AGENTS.md`](./AGENTS.md) • **Master Router:** [`../AGENTS.md`](../AGENTS.md)
 
 ---
 
 ## 1. Architecture, Routing & Live Supabase Integration
 
-- **Entry & Routes (`lib/main.dart`)**: Initializes `SupabaseService.initializeFromEnvironment()` and `AuthController.instance.restoreSession()`. Named routes: `/`, `/splash`, `/splash-dark`, `/onboarding`, `/login`, `/register`, `/forgot-password`, `/reset-password`, `/guardian`, `/portal` (`AdaptivePortalShell`). Starts at `/portal` in Demo Mode or `/login` when Live Mode is unauthenticated.
+- **Entry & Routes (`lib/main.dart`)**: Initializes `SupabaseService.initializeFromEnvironment()`, `await AppLocale.init()` (`AppLocale.localeNotifier`), `AppTheme.themeModeNotifier`, and `AuthController.instance.restoreSession()`. Named routes: `/`, `/splash`, `/splash-dark`, `/onboarding`, `/login`, `/register`, `/forgot-password`, `/reset-password`, `/guardian`, `/portal` (`AdaptivePortalShell`). Starts at `/portal` in Demo Mode or `/login` when Live Mode is unauthenticated.
 - **Live Mode & Demo Fallback (`lib/src/core/services/supabase_service.dart`)**: Reads `--dart-define=SUPABASE_URL`, `--dart-define=SUPABASE_ANON_KEY` (or `SUPABASE_PUBLISHABLE_KEY`), and `--dart-define=UNICAMPUS_API_BASE_URL`. Persists sessions in `FlutterSecureStorage` (`sb_unicampus_session`), invokes RPCs (`get_campus_directory`, `submit_attendance_checkin`, `increment_material_download`, `generate_academic_id`), subscribes to Realtime (`notices`, `direct_messages`, `attendance_sessions`, `student_grades`), uploads via `FilePicker`, and falls back to offline Demo Mode when `--dart-define` keys are omitted.
-- **Core Models & Engines (`lib/src/core/models/`)**: `academic_programs.dart`, `advising_engine.dart`, `grading_engine.dart`, `mock_data.dart`, `user_role.dart`.
+- **Core Modules & Engines (`lib/src/core/`)**: `i18n.dart` (`AppLocale`), `models/{academic_programs,advising_engine,bd_calendar,grading_engine,mock_data,schema_normalizer,system_config,user_role}.dart`, `services/{push_notification_service,supabase_service}.dart`, `utils/external_link_helper.dart`.
 - **Shell & Shared Primitives (`lib/src/widgets/`)**:
-  - `shell/`: `AdaptivePortalShell` (5-tab `BottomNavBar` <600dp, compact/extended `NavigationRail` >=600dp, Realtime badge stream), `TopAppBar`, `MoreSheet` (Bento 2-col overflow + Demo role switcher + theme toggle).
-  - `common/` & `brand_logo.dart`: `BrandLogo`, `UcAnimatedCounter`, `UcAvatar`, `UcBadge`, `UcButton`, `UcCard`, `UcChipBar`, `UcEmptyState`, `UcSearchInput`, `UcViewfinderScanner`.
-- **Dependencies (`pubspec.yaml`)**: `supabase_flutter: ^2.18.3`, `flutter_secure_storage: ^11.2.0`, `mobile_scanner: ^7.5.0`, `qr_flutter: ^4.1.0`, `file_picker: ^13.4.1`, `material_ui: ^1.11.1`, `lottie: ^3.5.1`, `animations: ^3.0.0`, `google_fonts: ^8.2.1`, `cupertino_icons: ^1.0.8`.
+  - `shell/`: `AdaptivePortalShell` (5-tab `BottomNavBar` <600dp, compact/extended `NavigationRail` >=600dp, `maintenance_mode` lockdown for all non-`super_admin` roles, dept-scoped `pending_users` badge, category-routed push badges), `TopAppBar`, `MoreSheet` (Bento 2-col overflow + Demo role switcher + theme toggle).
+  - `common/` & `brand_logo.dart`: `BrandLogo`, `UcAnimatedCounter`, `UcAvatar`, `UcBadge`, `UcButton`, `UcCard`, `UcChipBar`, `UcEmptyState`, `UcFormScreen` (`pushFormScreen` / `_FormDisposeHost`), `UcLoadingIndicator`, `UcSearchInput`, `UcSegmentedTabs`, `UcViewfinderScanner`.
+- **Dependencies (`pubspec.yaml`)**: `supabase_flutter: ^2.18.3`, `flutter_secure_storage: ^11.2.0`, `flutter_dotenv: ^6.0.2`, `flutter_local_notifications: ^23.0.4`, `flutter_webrtc: ^1.7.0`, `mobile_scanner: ^7.5.0`, `qr_flutter: ^4.1.0`, `file_picker: ^13.4.1`, `url_launcher: ^6.3.3`, `material_ui: ^1.11.1`, `lottie: ^3.5.1`, `animations: ^3.0.0`, `google_fonts: ^8.2.1`, `cupertino_icons: ^1.0.8`.
 
 ---
 
-## 2. Complete Screen Inventory (`47` `*_screen.dart` Screens)
+## 2. Complete Screen Inventory (`50` `*_screen.dart` Files: `49` Feature Screens + `uc_form_screen.dart`)
+
+### Common / Shared (`2` screens + `1` form scaffold)
+| Screen / Utility | File Path | Key Features | Status |
+|---|---|---|---|
+| **Campus Search** | `lib/src/features/common/screens/campus_search_screen.dart` | Role & dept-scoped search across subjects, `isNoticeTargetedToUser` notices & directory | `[x]` |
+| **Notifications** | `lib/src/features/common/screens/notifications_screen.dart` | `isNoticeTargetedToUser`-scoped alerts & push notification feed | `[x]` |
+| **Form Scaffold** | `lib/src/widgets/common/uc_form_screen.dart` | `pushFormScreen` / `_FormDisposeHost` safe `TextEditingController` disposal | `[x]` |
 
 ### Public, Auth & Guardian (`7` screens)
 | Screen | File Path | Key Features | Status |
@@ -42,12 +49,12 @@
 | **Students Directory** | `lib/src/features/student/screens/students_screen.dart` | Peer cards, dept/batch search, presence & chat CTA | `[x]` |
 | **Teachers Directory** | `lib/src/features/student/screens/teachers_screen.dart` | Faculty cards, office status pills, consultation sheet | `[x]` |
 | **Profile & Digital ID** | `lib/src/features/student/screens/profile_screen.dart` | Academic ID QR/barcode card, edit sheet & dossier | `[x]` |
-| **Settings** | `lib/src/features/student/screens/settings_screen.dart` | Theme mode, notifications, password & session controls | `[x]` |
-| **Payments** | `lib/src/features/student/screens/student_payments_screen.dart` | Invoices, dues settlement, receipt modal & hold status | `[x]` |
-| **Advising** | `lib/src/features/student/screens/student_advising_screen.dart` | Course advising with clash, prerequisite, hold & credit limits | `[x]` |
+| **Settings** | `lib/src/features/student/screens/settings_screen.dart` | Theme mode, EN/বাংলা (`AppLocale`) toggle, persisted biometric lock, notifications & password | `[x]` |
+| **Payments** | `lib/src/features/student/screens/student_payments_screen.dart` | Invoices, billing badge, Demo sandbox settlement (Live gated), receipt modal & hold status | `[x]` |
+| **Advising** | `lib/src/features/student/screens/student_advising_screen.dart` | Course advising with `gpa_5` scale, live seat counts, clash, prereq, hold & credit limits | `[x]` |
 | **Assignments** | `lib/src/features/student/screens/student_assignments_screen.dart` | Assignment list, `FilePicker` upload & grading status | `[x]` |
-| **Exam Admit Card** | `lib/src/features/student/screens/exam_admit_card_screen.dart` | Dues & >=75% attendance eligibility gate + QR admit card | `[x]` |
-| **ID Card Request** | `lib/src/features/student/screens/id_card_request_screen.dart` | New/replacement student ID request & status tracking | `[x]` |
+| **Exam Admit Card** | `lib/src/features/student/screens/exam_admit_card_screen.dart` | Dues & >=75% attendance (`Pending` on 0-session, `excused` counted, closed-mode confirm) | `[x]` |
+| **ID Card Request** | `lib/src/features/student/screens/id_card_request_screen.dart` | New/replacement student ID request & Live tamper-resistant `payment_pending` enforcement | `[x]` |
 
 ### Unified Messaging (`2` screens)
 | Screen | File Path | Key Features | Status |
@@ -59,12 +66,12 @@
 | Screen | File Path | Key Features | Status |
 |---|---|---|---|
 | **Teacher Dashboard** | `lib/src/features/teacher/screens/teacher_dashboard_screen.dart` | Active lecture card, KPIs, inquiries & quick actions | `[x]` |
-| **Attendance Hub** | `lib/src/features/teacher/screens/attendance_hub_screen.dart` | `QrImageView`, `MobileScanner` (`UcViewfinderScanner`), roster | `[x]` |
-| **Gradebook** | `lib/src/features/teacher/screens/gradebook_screen.dart` | Marks entry, BD separate pass & publish grades | `[x]` |
+| **Attendance Hub** | `lib/src/features/teacher/screens/attendance_hub_screen.dart` | `QrImageView`, `MobileScanner`, scoped roster, `excused` preservation & `absent_alerts` | `[x]` |
+| **Gradebook** | `lib/src/features/teacher/screens/gradebook_screen.dart` | `exam_term_id` selector, `academic_programs` scale, `resolveBdComponentLimits` & publish | `[x]` |
 | **Teacher Routine** | `lib/src/features/teacher/screens/teacher_routine_screen.dart` | Weekly teaching schedule & classroom allocations | `[x]` |
 | **Teacher Materials** | `lib/src/features/teacher/screens/teacher_materials_screen.dart` | `FilePicker` resource upload, edit & delete handlers | `[x]` |
 | **Teacher Notices** | `lib/src/features/teacher/screens/teacher_notices_screen.dart` | Faculty broadcast composer & circular feed | `[x]` |
-| **Teacher Advising** | `lib/src/features/teacher/screens/teacher_advising_screen.dart` | Student advising approval/rejection queue | `[x]` |
+| **Teacher Advising** | `lib/src/features/teacher/screens/teacher_advising_screen.dart` | Student advising queue with `gpa_5`, live seat counts & missing-prereq approval block | `[x]` |
 | **Teacher Assignments** | `lib/src/features/teacher/screens/teacher_assignments_screen.dart` | Assignment publisher & student submission grader | `[x]` |
 | **Teacher Payroll** | `lib/src/features/teacher/screens/teacher_payroll_screen.dart` | Monthly salary slips, `teacher_wages` & payout preferences | `[x]` |
 | **Teacher Profile** | `lib/src/features/teacher/screens/teacher_profile_screen.dart` | Faculty dossier, live availability & academic ID card | `[x]` |
@@ -114,12 +121,13 @@ class AppColors extends ThemeExtension<AppColors> {
 ---
 
 ## 4. Mobile Verification & Hygiene Baseline
-- **Verified Disk Metrics:** `47` `*_screen.dart` screens, `199/199` tests passing across `10` `test/*_test.dart` files (including `24/24` in `m5_admin_viewport_test.dart` at `320x568`/`640x360`), `0` `flutter analyze` issues, `0` empty `onPressed`/`onTap` callbacks, `0` `package:flutter/material.dart` imports (all use `package:material_ui/material_ui.dart`).
+- **Verified Disk Metrics:** `50` `*_screen.dart` files (`49` feature screens + `uc_form_screen.dart`), `258/258` non-E2E tests passing across `15` `test/*_test.dart` files (incl. `24/24` in `m5_admin_viewport_test.dart` at `320x568`/`640x360`) + `75/75` E2E tests across `8` `test/e2e/*_test.dart` files (`333` total tests), `0` `flutter analyze` issues, `0` empty `onPressed`/`onTap` callbacks, `0` `package:flutter/material.dart` imports (all use `package:material_ui/material_ui.dart`).
 ```bash
 cd unicampus-mobile
 flutter pub get
 flutter analyze                                # Must report: No issues found!
-flutter test                                   # Offline Demo + unit/widget suite (199/199)
+flutter test test/*.dart                       # Offline unit/widget/viewport suite (15 files, 258/258)
+flutter test test/e2e/                         # Opaque-box E2E suite (8 files, 75/75; note M6 label update on f9)
 flutter test test/m5_admin_viewport_test.dart  # Admin/Portal viewport sweep (24/24)
 # Optional Live Mode run:
 flutter run --dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=... --dart-define=UNICAMPUS_API_BASE_URL=...

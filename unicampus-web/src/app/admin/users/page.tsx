@@ -43,7 +43,7 @@ import { RegistrationReviewModal } from "@/components/admin/users/RegistrationRe
 
 export default function AdminUsersPage() {
   const router = useRouter();
-  const { currentUser, isDeptAdmin, startPreviewAs } = useAdminAuth();
+  const { currentUser, isDeptAdmin, isSuperAdmin, canManageUser, startPreviewAs } = useAdminAuth();
 
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
@@ -152,11 +152,20 @@ export default function AdminUsersPage() {
   }, [isDeptAdmin, currentUser, liveDepartments]);
 
   // Keep ID card print queue badge count synced (department-scoped)
+  const lockedDeptKey = useMemo(() => {
+    if (!isDeptAdmin) return selectedDept;
+    if (!currentUser?.department_id) return "__none__";
+    return resolveDeptKey(currentUser, liveDepartments);
+  }, [isDeptAdmin, currentUser, liveDepartments, selectedDept]);
+
   useEffect(() => {
     const syncQueueCount = () => {
-      const deptScope = isDeptAdmin ? selectedDept : selectedDept;
+      if (lockedDeptKey === "__none__") {
+        setIdCardQueueCount(0);
+        return;
+      }
       const openReqs = idCardService
-        .getAllRequests(deptScope)
+        .getAllRequests(lockedDeptKey)
         .filter((r) => r.status !== "collected");
       setIdCardQueueCount(openReqs.length);
     };
@@ -167,7 +176,7 @@ export default function AdminUsersPage() {
       window.removeEventListener(ID_CARD_REQUESTS_EVENT, syncQueueCount);
       window.removeEventListener("storage", syncQueueCount);
     };
-  }, [isDeptAdmin, selectedDept]);
+  }, [lockedDeptKey]);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -196,11 +205,28 @@ export default function AdminUsersPage() {
     setToastMessage(msg);
   }, []);
 
+  const ensureCanManage = useCallback(
+    (target: UserRecord | null | undefined, actionLabel = "modify this account"): boolean => {
+      if (!target) return false;
+      if (!canManageUser(target.profile)) {
+        triggerToast(`Permission denied: you cannot ${actionLabel}.`);
+        setOpenPopoverId(null);
+        return false;
+      }
+      return true;
+    },
+    [canManageUser, triggerToast]
+  );
+
   const deptScopedUsers = useMemo(() => {
-    if (!isDeptAdmin || !currentUser?.department_id) return users;
+    if (!isDeptAdmin) return users;
+    if (!currentUser?.department_id) return [];
     const myDeptKey = resolveDeptKey(currentUser, liveDepartments);
     return users.filter(
-      (u) => u.departmentId === currentUser.department_id || u.deptKey === myDeptKey
+      (u) =>
+        u.role !== "admin" &&
+        (u.departmentId === currentUser.department_id ||
+          (myDeptKey !== "all" && u.deptKey === myDeptKey))
     );
   }, [users, isDeptAdmin, currentUser, liveDepartments]);
 
@@ -262,22 +288,26 @@ export default function AdminUsersPage() {
     setOpenPopoverId((prev) => (prev === userId ? null : userId));
   }, []);
 
-  const handleEditRole = useCallback((user: UserRecord) => {
-    setEditingUser(user);
-    setEditRole(user.role);
-    setEditDeptKey(user.deptKey);
-    setEditSemester(user.semesterName || "1st Semester");
-    setEditAcademicId(
-      user.role === "student"
-        ? user.studentId || (user.id !== "Pending" ? user.id : "")
-        : user.teacherCode || (user.id !== "Pending" ? user.id : "")
-    );
-    setEditBaseSalary(
-      user.profile.base_salary != null ? String(user.profile.base_salary) : ""
-    );
-    setEditIdError("");
-    setOpenPopoverId(null);
-  }, []);
+  const handleEditRole = useCallback(
+    (user: UserRecord) => {
+      if (!ensureCanManage(user, "edit this user's role")) return;
+      setEditingUser(user);
+      setEditRole(user.role);
+      setEditDeptKey(user.deptKey);
+      setEditSemester(user.semesterName || "1st Semester");
+      setEditAcademicId(
+        user.role === "student"
+          ? user.studentId || (user.id !== "Pending" ? user.id : "")
+          : user.teacherCode || (user.id !== "Pending" ? user.id : "")
+      );
+      setEditBaseSalary(
+        user.profile.base_salary != null ? String(user.profile.base_salary) : ""
+      );
+      setEditIdError("");
+      setOpenPopoverId(null);
+    },
+    [ensureCanManage]
+  );
 
   const handleAutoGenerateEditId = useCallback(() => {
     const deptRecord = resolveDepartmentRecord(editDeptKey, liveDepartments);
@@ -292,6 +322,14 @@ export default function AdminUsersPage() {
 
   const handleSaveRoleChanges = useCallback(() => {
     if (!editingUser) return;
+    if (!ensureCanManage(editingUser, "save role changes for this user")) {
+      setEditingUser(null);
+      return;
+    }
+    if (!isSuperAdmin && editRole === "admin") {
+      setEditIdError("Only super administrators can assign the Admin role.");
+      return;
+    }
     const trimmedId = editAcademicId.trim();
     if (trimmedId) {
       const normalized = trimmedId.toUpperCase();
@@ -325,7 +363,15 @@ export default function AdminUsersPage() {
       }
     }
 
-    const deptRecord = resolveDepartmentRecord(editDeptKey, liveDepartments);
+    const effectiveEditDeptKey =
+      isDeptAdmin && currentUser
+        ? resolveDeptKey(currentUser, liveDepartments)
+        : editDeptKey;
+    const deptRecord = resolveDepartmentRecord(effectiveEditDeptKey, liveDepartments);
+    const nextAdminRole =
+      editRole === "admin"
+        ? editingUser.profile.admin_role || "dept_admin"
+        : undefined;
     const nextRoleLabel =
       editRole === "admin" ? "Admin" : editRole === "teacher" ? "Teacher" : "Student";
 
@@ -337,7 +383,7 @@ export default function AdminUsersPage() {
               id: trimmedId || u.id,
               role: editRole,
               roleLabel: nextRoleLabel,
-              deptKey: editDeptKey,
+              deptKey: effectiveEditDeptKey,
               departmentId: deptRecord.id,
               department: deptRecord.fullName,
               semesterName: editRole === "student" ? editSemester : null,
@@ -345,6 +391,8 @@ export default function AdminUsersPage() {
               teacherCode: editRole !== "student" ? trimmedId || null : null,
               profile: {
                 ...u.profile,
+                role: editRole,
+                admin_role: nextAdminRole,
                 ...(parsedBaseSalary !== undefined ? { base_salary: parsedBaseSalary } : {}),
               },
             }
@@ -356,6 +404,7 @@ export default function AdminUsersPage() {
       editingUser.profileId,
       {
         role: editRole,
+        admin_role: nextAdminRole,
         department_id: deptRecord.id,
         department_name: deptRecord.fullName,
         ...(editRole === "student"
@@ -375,14 +424,16 @@ export default function AdminUsersPage() {
         : `Saved live role & department assignment for ${targetName}.`
     );
   }, [
-    currentUser?.full_name,
+    currentUser,
     editAcademicId,
     editBaseSalary,
     editDeptKey,
     editRole,
     editSemester,
     editingUser,
+    ensureCanManage,
     isDeptAdmin,
+    isSuperAdmin,
     liveDepartments,
     triggerToast,
     users,
@@ -399,6 +450,7 @@ export default function AdminUsersPage() {
 
   const handleResetPassword = useCallback(
     (user: UserRecord) => {
+      if (!ensureCanManage(user, "reset password for this user")) return;
       setOpenPopoverId(null);
       setResetMode("email");
       setTempPasswordInput(generateTempPassword());
@@ -406,11 +458,15 @@ export default function AdminUsersPage() {
       setResetErrorMsg("");
       setResetTarget(user);
     },
-    [generateTempPassword]
+    [ensureCanManage, generateTempPassword]
   );
 
   const handleConfirmResetPassword = useCallback(async () => {
     if (!resetTarget || isSendingReset) return;
+    if (!ensureCanManage(resetTarget, "reset password for this user")) {
+      setResetTarget(null);
+      return;
+    }
     setResetErrorMsg("");
     setIsSendingReset(true);
     try {
@@ -458,10 +514,11 @@ export default function AdminUsersPage() {
     } finally {
       setIsSendingReset(false);
     }
-  }, [currentUser?.full_name, isSendingReset, resetMode, resetTarget, tempPasswordInput]);
+  }, [currentUser?.full_name, ensureCanManage, isSendingReset, resetMode, resetTarget, tempPasswordInput]);
 
   const handleImpersonate = useCallback(
     (user: UserRecord) => {
+      if (!ensureCanManage(user, "preview this user's role")) return;
       setOpenPopoverId(null);
       const liveProfile = adminService
         .getProfiles()
@@ -485,11 +542,12 @@ export default function AdminUsersPage() {
         router.push("/dashboard");
       }
     },
-    [router, startPreviewAs]
+    [ensureCanManage, router, startPreviewAs]
   );
 
   const handleSuspendToggle = useCallback(
     (user: UserRecord) => {
+      if (!ensureCanManage(user, "suspend or restore this user")) return;
       setOpenPopoverId(null);
       if (user.email.toLowerCase() === (currentUser?.email || "").toLowerCase()) {
         notifySystem({
@@ -510,11 +568,15 @@ export default function AdminUsersPage() {
         setSuspendTarget(user);
       }
     },
-    [currentUser?.email]
+    [currentUser?.email, ensureCanManage]
   );
 
   const handleConfirmSuspend = useCallback(() => {
     if (!suspendTarget) return;
+    if (!ensureCanManage(suspendTarget, "suspend this user")) {
+      setSuspendTarget(null);
+      return;
+    }
     adminService.suspendProfile(suspendTarget.profileId);
     notifySystem({
       title: "Account Suspended",
@@ -522,15 +584,16 @@ export default function AdminUsersPage() {
       tone: "warning",
     });
     setSuspendTarget(null);
-  }, [suspendTarget]);
+  }, [ensureCanManage, suspendTarget]);
 
   const handleApproveUser = useCallback(
     (user: UserRecord) => {
+      if (!ensureCanManage(user, "approve this user")) return;
       adminService.approveProfile(user.profileId, currentUser?.full_name || "Academic Administration");
       triggerToast(`Approved and activated account for ${user.name}.`);
       setOpenPopoverId(null);
     },
-    [currentUser, triggerToast]
+    [currentUser, ensureCanManage, triggerToast]
   );
 
   const handleOpenReview = useCallback((user: UserRecord) => {
@@ -539,14 +602,19 @@ export default function AdminUsersPage() {
     setOpenPopoverId(null);
   }, []);
 
-  const handleOpenRejectWithReason = useCallback((user: UserRecord) => {
-    setReviewRejectMode(true);
-    setReviewingUser(user);
-    setOpenPopoverId(null);
-  }, []);
+  const handleOpenRejectWithReason = useCallback(
+    (user: UserRecord) => {
+      if (!ensureCanManage(user, "reject this user")) return;
+      setReviewRejectMode(true);
+      setReviewingUser(user);
+      setOpenPopoverId(null);
+    },
+    [ensureCanManage]
+  );
 
   const handleConfirmRejectWithReason = useCallback(
     (user: UserRecord, reason: string) => {
+      if (!ensureCanManage(user, "reject this user")) return;
       adminService.rejectProfile(
         user.profileId,
         reason,
@@ -555,11 +623,12 @@ export default function AdminUsersPage() {
       triggerToast(`Rejected ${user.name}'s application with correction note.`);
       setOpenPopoverId(null);
     },
-    [currentUser, triggerToast]
+    [currentUser, ensureCanManage, triggerToast]
   );
 
   const handleToggleHold = useCallback(
     (user: UserRecord, holdType: "academic" | "financial") => {
+      if (!ensureCanManage(user, "manage holds for this user")) return;
       setOpenPopoverId(null);
       const isCurrentlyHeld =
         holdType === "academic" ? Boolean(user.academic_hold) : Boolean(user.financial_hold);
@@ -581,12 +650,16 @@ export default function AdminUsersPage() {
         setHoldTarget({ user, holdType });
       }
     },
-    [currentUser?.full_name]
+    [currentUser?.full_name, ensureCanManage]
   );
 
   const handleConfirmPlaceHold = useCallback(() => {
     if (!holdTarget) return;
     const { user, holdType } = holdTarget;
+    if (!ensureCanManage(user, "place a hold on this user")) {
+      setHoldTarget(null);
+      return;
+    }
     const finalReason =
       holdReason.trim() ||
       (holdType === "academic"
@@ -600,7 +673,7 @@ export default function AdminUsersPage() {
     });
     setHoldTarget(null);
     setHoldReason("");
-  }, [holdReason, holdTarget]);
+  }, [ensureCanManage, holdReason, holdTarget]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -608,7 +681,7 @@ export default function AdminUsersPage() {
 
     setIsInviting(true);
     try {
-      const finalRole = isDeptAdmin && inviteRole === "admin" ? "student" : inviteRole;
+      const finalRole = !isSuperAdmin && inviteRole === "admin" ? "student" : inviteRole;
       const finalDeptKey =
         isDeptAdmin && currentUser ? resolveDeptKey(currentUser, liveDepartments) : inviteDept;
       const deptRecord = resolveDepartmentRecord(finalDeptKey, liveDepartments);
@@ -681,8 +754,8 @@ export default function AdminUsersPage() {
   const handleDownloadCsvTemplate = useCallback(() => {
     const sample = [
       "full_name,email,role,department_code,semester_name,academic_id",
-      "Tanvir Mahmud,tanvir.mahmud@unicampus.edu,student,CSE,1st Semester,",
-      "Dr. Sabrina Noor,sabrina.noor@unicampus.edu,teacher,EEE,,",
+      "Student Full Name,student@institution.edu,student,CSE,1st Semester,",
+      "Faculty Full Name,faculty@institution.edu,teacher,EEE,,",
     ].join("\r\n");
     const blob = new Blob([sample], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -716,7 +789,7 @@ export default function AdminUsersPage() {
             const role: "student" | "teacher" | "admin" =
               rawRole === "teacher" || rawRole === "faculty"
                 ? "teacher"
-                : rawRole === "admin" && !isDeptAdmin
+                : rawRole === "admin" && isSuperAdmin
                 ? "admin"
                 : "student";
             return {
@@ -735,7 +808,7 @@ export default function AdminUsersPage() {
         triggerToast("Could not read CSV file.");
       }
     },
-    [inviteDept, isDeptAdmin, triggerToast]
+    [inviteDept, isSuperAdmin, triggerToast]
   );
 
   const handleProcessCsvImport = useCallback(async () => {
@@ -745,6 +818,8 @@ export default function AdminUsersPage() {
     }
     const provisionedCreds: Array<{ email: string; tempPassword: string }> = [];
     for (const row of csvParsedRows) {
+      const effectiveRole: "student" | "teacher" | "admin" =
+        !isSuperAdmin && row.role === "admin" ? "student" : row.role;
       const deptKey =
         isDeptAdmin && currentUser
           ? resolveDeptKey(currentUser, liveDepartments)
@@ -755,13 +830,14 @@ export default function AdminUsersPage() {
         {
           full_name: row.full_name,
           email: row.email,
-          role: row.role,
+          role: effectiveRole,
+          admin_role: effectiveRole === "admin" ? "dept_admin" : undefined,
           department_id: deptRecord.id,
           department_name: deptRecord.fullName,
           semester_id: null,
-          semester_name: row.role === "student" ? row.semester_name : null,
-          student_id: row.role === "student" && row.academic_id ? row.academic_id : null,
-          teacher_code: row.role !== "student" && row.academic_id ? row.academic_id : null,
+          semester_name: effectiveRole === "student" ? row.semester_name : null,
+          student_id: effectiveRole === "student" && row.academic_id ? row.academic_id : null,
+          teacher_code: effectiveRole !== "student" && row.academic_id ? row.academic_id : null,
           avatar_url: "",
           is_approved: true,
         },
@@ -798,20 +874,28 @@ export default function AdminUsersPage() {
         provisionedCreds.length === 1 ? "account" : "accounts"
       } • Temp passwords: ${preview}${overflow}`
     );
-  }, [csvParsedRows, currentUser, generateTempPassword, isDeptAdmin, liveDepartments, triggerToast]);
+  }, [csvParsedRows, currentUser, generateTempPassword, isDeptAdmin, isSuperAdmin, liveDepartments, triggerToast]);
 
-  const handleRequestDeleteUser = useCallback((user: UserRecord) => {
-    setDeletingUser(user);
-    setOpenPopoverId(null);
-  }, []);
+  const handleRequestDeleteUser = useCallback(
+    (user: UserRecord) => {
+      if (!ensureCanManage(user, "delete this user")) return;
+      setDeletingUser(user);
+      setOpenPopoverId(null);
+    },
+    [ensureCanManage]
+  );
 
   const handleConfirmDeleteUser = useCallback(() => {
     if (!deletingUser) return;
+    if (!ensureCanManage(deletingUser, "delete this user")) {
+      setDeletingUser(null);
+      return;
+    }
     adminService.deleteProfile(deletingUser.profileId, currentUser?.full_name || "Admin");
     setUsers((prev) => prev.filter((u) => u.profileId !== deletingUser.profileId));
     triggerToast(`Permanently removed ${deletingUser.name} (${deletingUser.email}).`);
     setDeletingUser(null);
-  }, [deletingUser, currentUser?.full_name, triggerToast]);
+  }, [deletingUser, currentUser?.full_name, ensureCanManage, triggerToast]);
 
   const handleClearFilters = useCallback(() => {
     setSearchQuery("");
@@ -890,7 +974,7 @@ export default function AdminUsersPage() {
       <TabPanel tabKey={adminView} className="space-y-4">
         {adminView === "id_cards" ? (
           <IdCardPrintQueue
-            deptFilter={selectedDept}
+            deptFilter={lockedDeptKey}
             adminName={currentUser?.full_name || "Academic Administration"}
             onNotify={triggerToast}
           />
@@ -948,6 +1032,7 @@ export default function AdminUsersPage() {
             onReject={handleOpenRejectWithReason}
             onReview={handleOpenReview}
             onDelete={handleRequestDeleteUser}
+            canManageUser={canManageUser}
             currentUserEmail={currentUser?.email}
             statusSummary={`${directoryCounts.active} Active · ${directoryCounts.pending} Pending · ${directoryCounts.rejected} Rejected · ${directoryCounts.suspended} Suspended`}
           />
@@ -961,6 +1046,7 @@ export default function AdminUsersPage() {
         key={reviewingUser ? `${reviewingUser.profileId}-${reviewRejectMode}` : "closed"}
         user={reviewingUser}
         initialRejectMode={reviewRejectMode}
+        canManage={reviewingUser ? canManageUser(reviewingUser.profile) : false}
         onClose={() => setReviewingUser(null)}
         onApprove={handleApproveUser}
         onReject={handleConfirmRejectWithReason}
@@ -988,7 +1074,7 @@ export default function AdminUsersPage() {
               )}
               <div className="min-w-0">
                 <div className="font-semibold text-fg truncate">{holdTarget.user.name}</div>
-                <div className="font-mono text-[11px] text-fg-muted">{holdTarget.user.id}</div>
+                <div className="font-mono text-xs text-fg-muted">{holdTarget.user.id}</div>
               </div>
             </div>
 
@@ -1009,7 +1095,7 @@ export default function AdminUsersPage() {
                   key={preset}
                   type="button"
                   onClick={() => setHoldReason(preset)}
-                  className="px-2.5 py-1 rounded-lg bg-surface-2 border border-line hover:border-brand/50 text-[11px] text-fg-muted hover:text-fg text-left cursor-pointer transition-colors"
+                  className="px-2.5 py-1 rounded-lg bg-surface-2 border border-line hover:border-brand/50 text-xs text-fg-muted hover:text-fg text-left cursor-pointer transition-colors"
                 >
                   + {preset}
                 </button>
@@ -1055,7 +1141,7 @@ export default function AdminUsersPage() {
             <div className="p-3.5 rounded-xl bg-warning-light/60 border border-warning/30 space-y-1 text-xs">
               <div className="font-semibold text-fg">{suspendTarget.name}</div>
               <div className="text-fg-muted">{suspendTarget.email}</div>
-              <div className="font-mono text-warning text-[11px]">
+              <div className="font-mono text-warning text-xs">
                 {suspendTarget.roleLabel} • ID: {suspendTarget.id}
               </div>
             </div>
@@ -1240,7 +1326,7 @@ export default function AdminUsersPage() {
             <div className="p-3.5 rounded-xl bg-danger-light/60 border border-danger/25 space-y-1 text-xs">
               <div className="font-semibold text-fg">{deletingUser.name}</div>
               <div className="text-fg-muted">{deletingUser.email}</div>
-              <div className="font-mono text-danger text-[11px]">
+              <div className="font-mono text-danger text-xs">
                 {deletingUser.roleLabel} • ID: {deletingUser.id}
               </div>
             </div>

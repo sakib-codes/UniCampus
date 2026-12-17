@@ -154,7 +154,7 @@ export const GeneralTab = memo(function GeneralTab({
               htmlFor="settings-email"
               className="block text-xs font-medium text-fg"
             >
-              University Email
+              Institutional Email
             </label>
             <div className="relative">
               <input
@@ -170,7 +170,7 @@ export const GeneralTab = memo(function GeneralTab({
               />
             </div>
             <p className="text-[12px] text-fg-muted">
-              Managed by University Registrar
+              Managed by Institutional Administration
             </p>
           </div>
 

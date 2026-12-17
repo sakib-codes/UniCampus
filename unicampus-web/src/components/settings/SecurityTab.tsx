@@ -212,7 +212,7 @@ export const SecurityTab = memo(function SecurityTab({
             <p className="text-xs text-fg-muted">
               {isLiveMfa
                 ? "Protect your account using any TOTP authenticator app (Google Authenticator, 1Password, Authy)."
-                : "Secure your university portal with authenticator OTP verification."}
+                : "Secure your institutional portal with authenticator OTP verification."}
             </p>
           </div>
           <Switch

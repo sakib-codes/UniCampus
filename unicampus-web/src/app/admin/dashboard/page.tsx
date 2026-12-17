@@ -18,8 +18,11 @@ import {
   Building2,
   Plus,
   AlertTriangle,
+  Megaphone,
+  Send,
+  Pin,
 } from "lucide-react";
-import { Badge, Button, Collapse, MotionItem, MotionSection, MotionStagger, PageHeader, Toast } from "@/components/ui";
+import { Badge, Button, Collapse, Modal, MotionItem, MotionSection, MotionStagger, PageHeader, Select, Toast } from "@/components/ui";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
@@ -28,10 +31,10 @@ import {
   type AttendanceAlertItem,
 } from "@/lib/attendanceService";
 import { adminService } from "@/lib/services/adminService";
-import type { AuditLogItem, Department, PaymentTransaction, Profile } from "@/types/admin";
+import type { AuditLogItem, Department, NoticeTargetRole, PaymentTransaction, Profile } from "@/types/admin";
 
 export default function AdminDashboardPage() {
-  const { effectiveDeptId } = useAdminAuth();
+  const { currentUser, isDeptAdmin, adminDepartmentName, effectiveDeptId } = useAdminAuth();
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isHydrating, setIsHydrating] = useState(true);
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -39,20 +42,33 @@ export default function AdminDashboardPage() {
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [activityLogs, setActivityLogs] = useState<AuditLogItem[]>([]);
   const [attendanceAlerts, setAttendanceAlerts] = useState<AttendanceAlertItem[]>([]);
+  const [isNoticeOpen, setIsNoticeOpen] = useState(false);
+  const [noticeTitle, setNoticeTitle] = useState("");
+  const [noticeBody, setNoticeBody] = useState("");
+  const [noticeCategory, setNoticeCategory] = useState("Academics");
+  const [noticeTargetRole, setNoticeTargetRole] = useState<NoticeTargetRole>("all");
+  const [noticePinned, setNoticePinned] = useState(false);
+
+  const lockedDeptId = isDeptAdmin
+    ? currentUser?.department_id || null
+    : effectiveDeptId !== "all"
+      ? effectiveDeptId
+      : null;
 
   const syncLiveData = useCallback(() => {
     setProfiles(adminService.getProfiles());
     setDepartments(adminService.getDepartments());
     setTransactions(adminService.getTransactions());
-    setActivityLogs(
-      adminService.getAuditLogs(effectiveDeptId !== "all" ? effectiveDeptId : undefined)
-    );
-    void fetchAttendanceAlerts(
-      effectiveDeptId !== "all" ? effectiveDeptId : undefined
-    ).then((alerts) => {
+    if (isDeptAdmin && !lockedDeptId) {
+      setActivityLogs([]);
+      setAttendanceAlerts([]);
+      return;
+    }
+    setActivityLogs(adminService.getAuditLogs(lockedDeptId || undefined));
+    void fetchAttendanceAlerts(lockedDeptId || undefined).then((alerts) => {
       setAttendanceAlerts(alerts);
     });
-  }, [effectiveDeptId]);
+  }, [isDeptAdmin, lockedDeptId]);
 
   useEffect(() => {
     queueMicrotask(syncLiveData);
@@ -83,14 +99,18 @@ export default function AdminDashboardPage() {
   }, [syncLiveData]);
 
   const activeDept = useMemo(
-    () => departments.find((d) => d.id === effectiveDeptId),
-    [departments, effectiveDeptId]
+    () => (lockedDeptId ? departments.find((d) => d.id === lockedDeptId) : undefined),
+    [departments, lockedDeptId]
   );
 
   const scopedProfiles = useMemo(() => {
+    if (isDeptAdmin) {
+      if (!lockedDeptId || !activeDept) return [];
+      return profiles.filter((p) => p.department_id === activeDept.id);
+    }
     if (!activeDept) return profiles;
     return profiles.filter((p) => p.department_id === activeDept.id);
-  }, [profiles, activeDept]);
+  }, [profiles, activeDept, isDeptAdmin, lockedDeptId]);
 
   const metrics = useMemo(() => {
     const students = scopedProfiles.filter((p) => p.role === "student").length;
@@ -98,15 +118,24 @@ export default function AdminDashboardPage() {
     const pending = scopedProfiles.filter(
       (p) => !p.is_approved && p.account_status !== "rejected" && p.account_status !== "suspended"
     ).length;
-    const active = scopedProfiles.filter((p) => p.is_approved && p.account_status !== "suspended").length;
+    const active = scopedProfiles.filter(
+      (p) =>
+        p.is_approved &&
+        p.account_status !== "suspended" &&
+        p.account_status !== "rejected" &&
+        p.account_status !== "pending"
+    ).length;
 
-    const scopedTxns = activeDept
-      ? transactions.filter(
-          (t) =>
-            t.department_name === activeDept.name ||
-            t.department_name?.toLowerCase().includes(activeDept.code.toLowerCase())
-        )
-      : transactions;
+    const scopedTxns =
+      isDeptAdmin && !activeDept
+        ? []
+        : activeDept
+          ? transactions.filter(
+              (t) =>
+                t.department_name?.trim().toLowerCase() ===
+                activeDept.name.trim().toLowerCase()
+            )
+          : transactions;
 
     const paidInflow = scopedTxns
       .filter((t) => (t.type === "student_fee" || t.type === "late_fine") && t.status === "Paid")
@@ -132,10 +161,16 @@ export default function AdminDashboardPage() {
       pendingDues,
       totalWages,
     };
-  }, [scopedProfiles, transactions, activeDept]);
+  }, [scopedProfiles, transactions, activeDept, isDeptAdmin]);
 
   const departmentDistribution = useMemo(() => {
-    const list = activeDept ? [activeDept] : departments;
+    const list = isDeptAdmin
+      ? activeDept
+        ? [activeDept]
+        : []
+      : activeDept
+        ? [activeDept]
+        : departments;
     const totalStudents = Math.max(
       1,
       list.reduce(
@@ -154,9 +189,39 @@ export default function AdminDashboardPage() {
         pct: Math.round((count / totalStudents) * 100),
       };
     });
-  }, [departments, activeDept, profiles]);
+  }, [departments, activeDept, profiles, isDeptAdmin]);
 
   const showColdSkeleton = isHydrating && profiles.length === 0 && departments.length === 0;
+  const scopedDeptCount = activeDept ? 1 : departments.length;
+
+  const handleDispatchExpressNotice = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noticeTitle.trim() || !noticeBody.trim()) return;
+    const deptId = activeDept?.id ?? (isDeptAdmin ? currentUser?.department_id ?? null : null);
+    const deptName =
+      activeDept?.name ??
+      (isDeptAdmin ? adminDepartmentName || "Department" : "Campus Wide");
+
+    adminService.createNotice({
+      title: noticeTitle.trim(),
+      body: noticeBody.trim(),
+      category: noticeCategory,
+      target_role: noticeTargetRole,
+      department_id: deptId,
+      department_name: deptName,
+      attachments: [],
+      pinned: noticePinned,
+      author_id: currentUser?.id ?? null,
+      author_name:
+        currentUser?.full_name ||
+        (isDeptAdmin ? `${deptName} Admin Office` : "Central Executive Registrar"),
+    });
+    setNoticeTitle("");
+    setNoticeBody("");
+    setNoticePinned(false);
+    setIsNoticeOpen(false);
+    setToastMessage(`Published express notice (${deptName}).`);
+  };
 
   return (
     <div className="w-full space-y-6 pb-8">
@@ -170,17 +235,31 @@ export default function AdminDashboardPage() {
 
       <PageHeader
         title={activeDept ? `${activeDept.name} Overview` : "Campus Overview"}
-        description={`Live summary across ${departments.length} academic ${
-          departments.length === 1 ? "department" : "departments"
-        } and ${metrics.totalUsers.toLocaleString()} portal ${
-          metrics.totalUsers === 1 ? "account" : "accounts"
-        }.`}
+        description={
+          activeDept
+            ? `Live summary for ${activeDept.name} (${activeDept.code}) and ${metrics.totalUsers.toLocaleString()} portal ${
+                metrics.totalUsers === 1 ? "account" : "accounts"
+              }.`
+            : `Live summary across ${scopedDeptCount} academic ${
+                scopedDeptCount === 1 ? "department" : "departments"
+              } and ${metrics.totalUsers.toLocaleString()} portal ${
+                metrics.totalUsers === 1 ? "account" : "accounts"
+              }.`
+        }
         actions={
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-surface border border-line text-xs font-medium text-fg-muted">
               <CalendarClock className="w-3.5 h-3.5 text-brand" />
               <span>{ACTIVE_TERM}</span>
             </span>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<Megaphone className="w-3.5 h-3.5" />}
+              onClick={() => setIsNoticeOpen(true)}
+            >
+              Express Notice
+            </Button>
             {departments.length > 0 && (
               <Button
                 variant="secondary"
@@ -268,7 +347,9 @@ export default function AdminDashboardPage() {
             </div>
           )}
           <div className="text-xs text-fg-muted">
-            Across {departments.length} academic {departments.length === 1 ? "department" : "departments"}
+            {activeDept
+              ? `In ${activeDept.name}`
+              : `Across ${scopedDeptCount} academic ${scopedDeptCount === 1 ? "department" : "departments"}`}
           </div>
         </div>
         </MotionItem>
@@ -409,7 +490,8 @@ export default function AdminDashboardPage() {
 
           <div className="pt-3 border-t border-line flex items-center justify-between text-xs text-fg-muted">
             <span>
-              {departments.length} active {departments.length === 1 ? "department" : "departments"}
+              {departmentDistribution.length} active{" "}
+              {departmentDistribution.length === 1 ? "department" : "departments"}
             </span>
             <span className="inline-flex items-center gap-1 text-success font-medium">
               <CheckCircle2 className="w-3.5 h-3.5" />
@@ -554,6 +636,125 @@ export default function AdminDashboardPage() {
           )}
         </div>
       </MotionSection>
+
+      <Modal
+        open={isNoticeOpen}
+        onClose={() => setIsNoticeOpen(false)}
+        size="md"
+        title="Express Notice Broadcast"
+        description={
+          activeDept
+            ? `Publish a live circular to ${activeDept.name} (${activeDept.code})`
+            : isDeptAdmin
+            ? `Publish a live circular to ${adminDepartmentName || "your department"}`
+            : "Publish a live institutional circular across campus portals"
+        }
+        footer={
+          <div className="flex items-center justify-end gap-2.5 w-full">
+            <Button variant="secondary" size="sm" onClick={() => setIsNoticeOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form="admin-express-notice-form" variant="primary" size="sm" leftIcon={<Send className="w-3.5 h-3.5" />}>
+              Publish Notice
+            </Button>
+          </div>
+        }
+      >
+        <form id="admin-express-notice-form" onSubmit={handleDispatchExpressNotice} className="space-y-4">
+          <div>
+            <label htmlFor="dash-notice-title" className="block text-xs font-semibold text-fg-muted mb-1">
+              Notice Headline
+            </label>
+            <input
+              id="dash-notice-title"
+              type="text"
+              required
+              value={noticeTitle}
+              onChange={(e) => setNoticeTitle(e.target.value)}
+              placeholder="e.g. Semester Advising Deadline Extended"
+              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-xs focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="dash-notice-category" className="block text-xs font-semibold text-fg-muted mb-1">
+                Category
+              </label>
+              <Select
+                id="dash-notice-category"
+                ariaLabel="Notice category"
+                value={noticeCategory}
+                onChange={setNoticeCategory}
+                options={[
+                  { value: "Academics", label: "Academics" },
+                  { value: "Exams", label: "Exams" },
+                  { value: "Administrative", label: "Administrative" },
+                  { value: "Events", label: "Events" },
+                  { value: "Emergency", label: "Emergency" },
+                ]}
+                variant="surface2"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="dash-notice-audience" className="block text-xs font-semibold text-fg-muted mb-1">
+                Target Audience
+              </label>
+              <Select
+                id="dash-notice-audience"
+                ariaLabel="Target audience"
+                value={noticeTargetRole}
+                onChange={(v) => setNoticeTargetRole(v as NoticeTargetRole)}
+                options={[
+                  {
+                    value: "all",
+                    label: activeDept
+                      ? `Everyone (${activeDept.code})`
+                      : isDeptAdmin
+                      ? `Everyone (${adminDepartmentName || "Department"})`
+                      : "Everyone (All Campus)",
+                  },
+                  { value: "student", label: "Students Only" },
+                  { value: "teacher", label: "Faculty Only" },
+                ]}
+                variant="surface2"
+              />
+            </div>
+          </div>
+
+          <label
+            htmlFor="dash-notice-pinned"
+            className="flex items-center gap-2 min-h-[44px] p-2.5 rounded-xl bg-canvas border border-line cursor-pointer"
+          >
+            <input
+              id="dash-notice-pinned"
+              type="checkbox"
+              checked={noticePinned}
+              onChange={(e) => setNoticePinned(e.target.checked)}
+              className="rounded border-line bg-canvas text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            />
+            <span className="text-xs font-semibold text-fg flex items-center gap-1.5">
+              <Pin className="w-3.5 h-3.5 text-warning" /> Pin announcement to top
+            </span>
+          </label>
+
+          <div>
+            <label htmlFor="dash-notice-body" className="block text-xs font-semibold text-fg-muted mb-1">
+              Message Body
+            </label>
+            <textarea
+              id="dash-notice-body"
+              rows={4}
+              required
+              value={noticeBody}
+              onChange={(e) => setNoticeBody(e.target.value)}
+              placeholder="Enter notice announcement details..."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-xs focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 resize-none"
+            />
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

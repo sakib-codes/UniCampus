@@ -292,7 +292,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
                 {activeConv.email && (
                   <div>
                     <div className="text-xs uppercase font-bold text-fg-muted">
-                      University Email
+                      Institutional Email
                     </div>
                     <a
                       href={`mailto:${activeConv.email}`}

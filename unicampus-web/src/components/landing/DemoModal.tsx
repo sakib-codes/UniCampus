@@ -4,7 +4,6 @@ import React from "react";
 import { useRouter } from "next/navigation";
 import { GraduationCap, Building2, ShieldCheck, ArrowRight } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
-import { useAdminAuth } from "@/context/AdminAuthContext";
 
 export interface DemoModalProps {
   open: boolean;
@@ -13,19 +12,15 @@ export interface DemoModalProps {
 
 export function DemoModal({ open, onClose }: DemoModalProps) {
   const router = useRouter();
-  const { loginAsStudent, loginAsFaculty, loginAsAdmin } = useAdminAuth();
 
   const handleSelectRole = (role: "student" | "faculty" | "admin") => {
     onClose();
     if (role === "student") {
-      loginAsStudent();
-      router.push("/dashboard");
+      router.push("/login?role=student");
     } else if (role === "faculty") {
-      loginAsFaculty();
-      router.push("/teacher/dashboard");
+      router.push("/login?role=teacher");
     } else {
-      loginAsAdmin();
-      router.push("/admin/dashboard");
+      router.push("/login?role=admin");
     }
   };
 
@@ -33,8 +28,8 @@ export function DemoModal({ open, onClose }: DemoModalProps) {
     <Modal
       open={open}
       onClose={onClose}
-      title="Experience UniCampus"
-      description="Choose a role to test the live workspace. No credentials required."
+      title="Sign in to UniCampus"
+      description="Choose your campus portal to continue to secure sign-in."
       size="md"
     >
       <div className="space-y-3 py-1">

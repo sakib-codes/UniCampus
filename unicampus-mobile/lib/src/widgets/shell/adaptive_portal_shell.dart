@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:animations/animations.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/i18n.dart';
 import '../../core/models/user_role.dart';
 import '../../core/services/supabase_service.dart';
+import '../../core/services/push_notification_service.dart';
 import '../../core/theme.dart';
 import '../../features/admin/screens/admin_analytics_screen.dart';
 import '../../features/admin/screens/admin_certificates_screen.dart';
@@ -20,6 +23,7 @@ import '../../features/admin/screens/admin_routine_screen.dart';
 import '../../features/admin/screens/admin_settings_screen.dart';
 import '../../features/admin/screens/admin_users_screen.dart';
 import '../../features/auth/controllers/auth_controller.dart';
+import '../../features/auth/login_screen.dart';
 import '../../features/messages/services/call_signaling_service.dart';
 import '../../features/messages/widgets/active_call_sheet.dart';
 import '../../features/dashboard/screens/student_dashboard_screen.dart';
@@ -48,6 +52,8 @@ import '../../features/teacher/screens/teacher_payroll_screen.dart';
 import '../../features/teacher/screens/teacher_profile_screen.dart';
 import '../../features/teacher/screens/teacher_routine_screen.dart';
 import '../brand_logo.dart';
+import '../common/uc_button.dart';
+import '../common/uc_card.dart';
 import 'bottom_nav_bar.dart';
 import 'more_sheet.dart';
 import 'top_app_bar.dart';
@@ -64,11 +70,62 @@ class AdaptivePortalShell extends StatefulWidget {
   /// Global notification badge counts for real-time shell indicators.
   static final ValueNotifier<Map<String, int>> notificationBadges =
       ValueNotifier<Map<String, int>>({
-    'notices': 3,
-    'messages': 2,
-    'pending_users': 7,
-    'live_attendance': 1,
+    'notices': 0,
+    'messages': 0,
+    'pending_users': 0,
+    'live_attendance': 0,
   });
+
+  /// Maps an incoming push notification category to the matching shell badge key.
+  @visibleForTesting
+  static String resolvePushBadgeKey(
+    Map<String, dynamic> notification,
+    UserRole role,
+  ) {
+    final category =
+        (notification['category'] ?? '').toString().trim().toLowerCase();
+    if (category == 'message' ||
+        category == 'messages' ||
+        category == 'chat' ||
+        category == 'dm') {
+      return 'messages';
+    }
+    if (category == 'attendance' || category == 'live_attendance') {
+      return 'live_attendance';
+    }
+    if (role == UserRole.admin &&
+        (category == 'pending_user' ||
+            category == 'pending_users' ||
+            category == 'registration')) {
+      return 'pending_users';
+    }
+    return 'notices';
+  }
+
+  /// Counts pending user accounts visible to [currentUser] (`dept_admin` is
+  /// strictly scoped to their own department and excludes `admin` accounts).
+  @visibleForTesting
+  static int countScopedPendingUsers(
+    List<Map<String, dynamic>> rows,
+    UserProfile currentUser,
+  ) {
+    final isDeptAdmin =
+        currentUser.adminRole?.trim().toLowerCase() == 'dept_admin';
+    final scopedDeptId = (currentUser.departmentId ?? '').trim();
+    if (isDeptAdmin && scopedDeptId.isEmpty) {
+      return 0;
+    }
+    return rows.where((r) {
+      if ((r['account_status'] ?? '').toString().trim().toLowerCase() !=
+          'pending') {
+        return false;
+      }
+      if (!isDeptAdmin) return true;
+      final roleStr = (r['role'] ?? '').toString().trim().toLowerCase();
+      if (roleStr == 'admin') return false;
+      return (r['department_id'] ?? '').toString().trim() == scopedDeptId;
+    }).length;
+  }
 
   @override
   State<AdaptivePortalShell> createState() => _AdaptivePortalShellState();
@@ -83,6 +140,10 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
   StreamSubscription<List<Map<String, dynamic>>>? _messagesSub;
   StreamSubscription<List<Map<String, dynamic>>>? _attendanceSub;
   StreamSubscription<List<Map<String, dynamic>>>? _profilesSub;
+  StreamSubscription<Map<String, dynamic>?>? _settingsSub;
+  RealtimeChannel? _presenceChannel;
+  final Set<String> _seenNoticeIds = <String>{};
+  bool _noticesHydrated = false;
 
   @override
   void initState() {
@@ -94,10 +155,35 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode) return;
 
+    unawaited(supabase.fetchSystemSettings().catchError((_) => null));
+    _settingsSub = supabase.streamSystemSettings().listen((_) {}, onError: (_) {});
+
     final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
 
     _noticesSub = supabase.streamNotices().listen((rows) {
-      _updateBadge('notices', rows.length);
+      final currentUser = AuthController.instance.user;
+      final targeted = rows
+          .where((r) => SupabaseService.isNoticeTargetedToUser(r, currentUser))
+          .toList();
+      _updateBadge('notices', targeted.length);
+
+      if (!_noticesHydrated) {
+        for (final r in rows) {
+          final id = (r['id'] ?? '').toString();
+          if (id.isNotEmpty) _seenNoticeIds.add(id);
+        }
+        _noticesHydrated = true;
+        return;
+      }
+
+      for (final r in targeted) {
+        final id = (r['id'] ?? '').toString();
+        if (id.isEmpty || _seenNoticeIds.contains(id)) continue;
+        _seenNoticeIds.add(id);
+        final authorId = (r['author_id'] ?? '').toString();
+        if (authorId.isNotEmpty && authorId == uid) continue;
+        _showLiveNoticeToast(r);
+      }
     }, onError: (_) {});
 
     if (uid.isNotEmpty) {
@@ -105,6 +191,29 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
         uid,
         AuthController.instance.user.name,
       );
+      PushNotificationService.instance.start(
+        user: AuthController.instance.user,
+        onNotificationReceived: (notification) {
+          final badgeKey = AdaptivePortalShell.resolvePushBadgeKey(
+            notification,
+            AuthController.instance.currentRole,
+          );
+          final current =
+              AdaptivePortalShell.notificationBadges.value[badgeKey] ?? 0;
+          _updateBadge(badgeKey, current + 1);
+        },
+      );
+      // Track real online presence on the shared `unicampus-presence` channel
+      final presence = supabase.client?.channel('unicampus-presence');
+      _presenceChannel = presence;
+      presence?.subscribe((status, [_]) async {
+        if (status == RealtimeSubscribeStatus.subscribed) {
+          await presence.track({
+            'user_id': uid,
+            'online_at': DateTime.now().toIso8601String(),
+          });
+        }
+      });
       _messagesSub = supabase.streamDirectMessages(uid).listen((rows) {
         final unreadCount = rows
             .where((r) => r['recipient_id'] == uid && r['is_read'] != true)
@@ -120,8 +229,10 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
 
     if (AuthController.instance.currentRole == UserRole.admin) {
       _profilesSub = supabase.streamAllProfiles().listen((rows) {
-        final pendingCount =
-            rows.where((r) => r['account_status'] == 'pending').length;
+        final pendingCount = AdaptivePortalShell.countScopedPendingUsers(
+          rows,
+          AuthController.instance.user,
+        );
         _updateBadge('pending_users', pendingCount);
       }, onError: (_) {});
 
@@ -129,7 +240,13 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
           .fetchAllProfiles(accountStatus: 'pending')
           .then((pending) {
         if (mounted) {
-          _updateBadge('pending_users', pending.length);
+          _updateBadge(
+            'pending_users',
+            AdaptivePortalShell.countScopedPendingUsers(
+              pending,
+              AuthController.instance.user,
+            ),
+          );
         }
       }).catchError((_) {});
     }
@@ -141,12 +258,58 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     AdaptivePortalShell.notificationBadges.value = next;
   }
 
+  void _showLiveNoticeToast(Map<String, dynamic> row) {
+    if (!mounted) return;
+    final title = (row['title'] ?? 'New campus notice published').toString();
+    final author = (row['author_name'] ?? '').toString().trim();
+    final label = author.isNotEmpty ? 'New Notice ($author): $title' : 'New Notice: $title';
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          label,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 5),
+        action: SnackBarAction(
+          label: 'View',
+          onPressed: () {
+            final role = AuthController.instance.currentRole;
+            if (role == UserRole.student) {
+              _onTabSelected(3);
+            } else if (role == UserRole.teacher) {
+              _navigateToRoute('/teacher/notices');
+            } else {
+              _navigateToRoute('/admin/notices');
+            }
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _noticesSub?.cancel();
     _messagesSub?.cancel();
     _attendanceSub?.cancel();
     _profilesSub?.cancel();
+    _settingsSub?.cancel();
+    final presence = _presenceChannel;
+    _presenceChannel = null;
+    if (presence != null) {
+      unawaited(() async {
+        try {
+          await SupabaseService.instance.client?.removeChannel(presence);
+        } catch (_) {}
+      }());
+    }
+    if (SupabaseService.instance.isLiveMode) {
+      unawaited(PushNotificationService.instance.stop());
+      CallSignalingService.instance.stopListeningForIncomingCalls();
+    }
     super.dispose();
   }
 
@@ -262,6 +425,10 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
         return;
       case '/student/notices':
       case '/notices':
+        if (AuthController.instance.currentRole == UserRole.teacher) {
+          target = const TeacherNoticesScreen();
+          break;
+        }
         setState(() => _currentTabIndex = 3);
         return;
       case '/teacher/dashboard':
@@ -381,6 +548,112 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     );
   }
 
+  Widget _buildMaintenanceLockdown(BuildContext context, AppColors colors) {
+    final rawReason = SupabaseService.instance.maintenanceReason.trim();
+    final reason = rawReason.isNotEmpty
+        ? rawReason
+        : AppLocale.tr('settings.maintenanceReason');
+    final instName = SupabaseService.instance.institutionName;
+
+    return Scaffold(
+      backgroundColor: colors.canvas,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(AppSpacing.xl),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: UcCard(
+                padding: const EdgeInsets.all(AppSpacing.xl),
+                borderRadius: AppRadius.xl,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: colors.warningSoft,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.engineering_outlined,
+                        color: colors.warning,
+                        size: 30,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    Text(
+                      instName,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.brand,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      AppLocale.tr('settings.maintenanceActive'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Text(
+                      reason,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        height: 1.5,
+                        color: colors.fgMuted,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.lg),
+                    UcButton(
+                      label: AppLocale.tr('settings.signOut'),
+                      variant: UcButtonVariant.dangerTonal,
+                      width: double.infinity,
+                      height: 48,
+                      icon: const Icon(Icons.logout_rounded, size: 18),
+                      onPressed: () async {
+                        final rootNav =
+                            Navigator.of(context, rootNavigator: true);
+                        final hasLogin = context
+                                .findAncestorWidgetOfExactType<MaterialApp>()
+                                ?.routes
+                                ?.containsKey('/login') ??
+                            false;
+                        await AuthController.instance.logout();
+                        if (!rootNav.mounted) return;
+                        if (hasLogin) {
+                          rootNav.pushNamedAndRemoveUntil(
+                            '/login',
+                            (_) => false,
+                          );
+                        } else {
+                          rootNav.pushAndRemoveUntil(
+                            MaterialPageRoute(
+                              builder: (_) => const LoginScreen(),
+                            ),
+                            (_) => false,
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
@@ -389,21 +662,30 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     final isExtended = screenWidth >= 840;
 
     return ListenableBuilder(
-      listenable: AuthController.instance,
+      listenable: Listenable.merge([
+        AuthController.instance,
+        SupabaseService.instance.systemSettingsNotifier,
+        AppLocale.localeNotifier,
+      ]),
       builder: (context, _) {
         final role = AuthController.instance.currentRole;
+
+        if (SupabaseService.instance.maintenanceMode &&
+            !AdminSettingsScreen.isSuperAdmin(AuthController.instance.user)) {
+          return _buildMaintenanceLockdown(context, colors);
+        }
 
         List<String> tabTitles;
         List<Widget> tabScreens;
 
         switch (role) {
           case UserRole.student:
-            tabTitles = const [
-              'Student Portal',
-              'Class Routine',
-              'Academic Progress',
-              'Campus Notices',
-              'Menu',
+            tabTitles = [
+              AppLocale.pick('Student Portal', 'শিক্ষার্থী পোর্টাল'),
+              AppLocale.pick('Class Routine', 'ক্লাস রুটিন'),
+              AppLocale.pick('Academic Progress', 'একাডেমিক অগ্রগতি'),
+              AppLocale.pick('Campus Notices', 'ক্যাম্পাস নোটিশ'),
+              AppLocale.pick('Menu', 'মেনু'),
             ];
             tabScreens = [
               StudentDashboardScreen(onNavigate: _navigateToRoute),
@@ -415,12 +697,12 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
             break;
 
           case UserRole.teacher:
-            tabTitles = const [
-              'Faculty Portal',
-              'Attendance Hub',
-              'Gradebook',
-              'Teaching Routine',
-              'Menu',
+            tabTitles = [
+              AppLocale.pick('Faculty Portal', 'শিক্ষক পোর্টাল'),
+              AppLocale.pick('Attendance Hub', 'উপস্থিতি কেন্দ্র'),
+              AppLocale.pick('Gradebook', 'গ্রেডবুক'),
+              AppLocale.pick('Teaching Routine', 'পাঠদান রুটিন'),
+              AppLocale.pick('Menu', 'মেনু'),
             ];
             tabScreens = [
               TeacherDashboardScreen(onNavigate: _navigateToRoute),
@@ -432,12 +714,12 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
             break;
 
           case UserRole.admin:
-            tabTitles = const [
-              'Campus Admin Console',
-              'User Accounts',
-              'Master Routine',
-              'Broadcasts',
-              'Menu',
+            tabTitles = [
+              AppLocale.pick('Campus Admin Console', 'ক্যাম্পাস অ্যাডমিন কনসোল'),
+              AppLocale.pick('User Accounts', 'ব্যবহারকারী অ্যাকাউন্ট'),
+              AppLocale.pick('Master Routine', 'মাস্টার রুটিন'),
+              AppLocale.pick('Broadcasts', 'বার্তা ও ঘোষণা'),
+              AppLocale.pick('Menu', 'মেনু'),
             ];
             tabScreens = [
               AdminDashboardScreen(onNavigate: _navigateToRoute),
@@ -484,6 +766,11 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
                       minWidth: 72.0,
                       minExtendedWidth: 228.0,
                       backgroundColor: colors.surface,
+                      useIndicator: true,
+                      indicatorColor: colors.brandSoft,
+                      indicatorShape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                      ),
                       selectedIconTheme: IconThemeData(color: colors.brand),
                       unselectedIconTheme: IconThemeData(color: colors.fgMuted),
                       selectedLabelTextStyle: TextStyle(
@@ -625,20 +912,20 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     switch (role) {
       case UserRole.student:
         return [
-          const NavigationRailDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: Text('Home'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.home_outlined),
+            selectedIcon: const Icon(Icons.home_rounded),
+            label: Text(AppLocale.pick('Home', 'হোম')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.calendar_today_outlined),
-            selectedIcon: Icon(Icons.calendar_today_rounded),
-            label: Text('Routine'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.calendar_today_outlined),
+            selectedIcon: const Icon(Icons.calendar_today_rounded),
+            label: Text(AppLocale.tr('nav.routine')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.leaderboard_outlined),
-            selectedIcon: Icon(Icons.leaderboard_rounded),
-            label: Text('Progress'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.leaderboard_outlined),
+            selectedIcon: const Icon(Icons.leaderboard_rounded),
+            label: Text(AppLocale.tr('nav.progress')),
           ),
           NavigationRailDestination(
             icon: Badge(
@@ -651,21 +938,21 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
               label: Text('${badges['notices'] ?? 0}'),
               child: const Icon(Icons.campaign_rounded),
             ),
-            label: const Text('Notices'),
+            label: Text(AppLocale.tr('nav.notices')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.widgets_outlined),
-            selectedIcon: Icon(Icons.widgets_rounded),
-            label: Text('More'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.widgets_outlined),
+            selectedIcon: const Icon(Icons.widgets_rounded),
+            label: Text(AppLocale.tr('nav.more')),
           ),
         ];
 
       case UserRole.teacher:
         return [
-          const NavigationRailDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: Text('Home'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.home_outlined),
+            selectedIcon: const Icon(Icons.home_rounded),
+            label: Text(AppLocale.pick('Home', 'হোম')),
           ),
           NavigationRailDestination(
             icon: Badge(
@@ -680,31 +967,31 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
               smallSize: 8,
               child: const Icon(Icons.qr_code_scanner),
             ),
-            label: const Text('Attendance'),
+            label: Text(AppLocale.tr('nav.attendance')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.fact_check_outlined),
-            selectedIcon: Icon(Icons.fact_check),
-            label: Text('Grades'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.fact_check_outlined),
+            selectedIcon: const Icon(Icons.fact_check),
+            label: Text(AppLocale.tr('nav.grades')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.schedule_outlined),
-            selectedIcon: Icon(Icons.schedule),
-            label: Text('Routine'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.schedule_outlined),
+            selectedIcon: const Icon(Icons.schedule),
+            label: Text(AppLocale.tr('nav.routine')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.grid_view_outlined),
-            selectedIcon: Icon(Icons.grid_view),
-            label: Text('More'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.grid_view_outlined),
+            selectedIcon: const Icon(Icons.grid_view),
+            label: Text(AppLocale.tr('nav.more')),
           ),
         ];
 
       case UserRole.admin:
         return [
-          const NavigationRailDestination(
-            icon: Icon(Icons.admin_panel_settings_outlined),
-            selectedIcon: Icon(Icons.admin_panel_settings),
-            label: Text('Overview'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.admin_panel_settings_outlined),
+            selectedIcon: const Icon(Icons.admin_panel_settings),
+            label: Text(AppLocale.pick('Overview', 'সারসংক্ষেপ')),
           ),
           NavigationRailDestination(
             icon: Badge(
@@ -719,22 +1006,22 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
               label: Text('${badges['pending_users'] ?? 0}'),
               child: const Icon(Icons.manage_accounts),
             ),
-            label: const Text('Users'),
+            label: Text(AppLocale.tr('nav.users')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.calendar_today_outlined),
-            selectedIcon: Icon(Icons.calendar_today),
-            label: Text('Routine'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.calendar_today_outlined),
+            selectedIcon: const Icon(Icons.calendar_today),
+            label: Text(AppLocale.tr('nav.routine')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.broadcast_on_personal_outlined),
-            selectedIcon: Icon(Icons.broadcast_on_personal),
-            label: Text('Broadcasts'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.broadcast_on_personal_outlined),
+            selectedIcon: const Icon(Icons.broadcast_on_personal),
+            label: Text(AppLocale.pick('Broadcasts', 'ঘোষণা')),
           ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.grid_view_outlined),
-            selectedIcon: Icon(Icons.grid_view),
-            label: Text('More'),
+          NavigationRailDestination(
+            icon: const Icon(Icons.grid_view_outlined),
+            selectedIcon: const Icon(Icons.grid_view),
+            label: Text(AppLocale.tr('nav.more')),
           ),
         ];
     }

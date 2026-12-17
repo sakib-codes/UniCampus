@@ -151,20 +151,27 @@ export interface BdSubjectPassEvaluation {
 export function evaluateBdSubjectPass(
   input: BdSubjectComponentInput
 ): BdSubjectPassEvaluation {
-  const cq = Math.max(0, input.cq || 0);
-  const mcq = Math.max(0, input.mcq || 0);
-  const practical = Math.max(0, input.practical || 0);
-  const classTest = Math.max(0, input.classTest || 0);
+  const safeNum = (v: number | undefined) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0;
+  const cq = safeNum(input.cq);
+  const mcq = safeNum(input.mcq);
+  const practical = safeNum(input.practical);
+  const classTest = safeNum(input.classTest);
   const total = Math.min(100, Number((cq + mcq + practical + classTest).toFixed(2)));
 
-  const cqMax = input.cqMax ?? 50;
-  const mcqMax = input.mcqMax ?? 30;
-  const practicalMax = input.practicalMax ?? 10;
+  const cqMax =
+    typeof input.cqMax === "number" && Number.isFinite(input.cqMax) ? input.cqMax : 50;
+  const mcqMax =
+    typeof input.mcqMax === "number" && Number.isFinite(input.mcqMax) ? input.mcqMax : 30;
+  const practicalMax =
+    typeof input.practicalMax === "number" && Number.isFinite(input.practicalMax)
+      ? input.practicalMax
+      : 10;
 
-  const cqPassed = !input.enforceSeparatePass || cqMax <= 0 || cq >= Math.floor(cqMax * 0.33);
-  const mcqPassed = !input.enforceSeparatePass || mcqMax <= 0 || mcq >= Math.floor(mcqMax * 0.33);
+  const cqPassed = !input.enforceSeparatePass || cqMax <= 0 || cq >= Math.ceil(cqMax * 0.33);
+  const mcqPassed = !input.enforceSeparatePass || mcqMax <= 0 || mcq >= Math.ceil(mcqMax * 0.33);
   const practicalPassed =
-    !input.enforceSeparatePass || practicalMax <= 0 || practical >= Math.floor(practicalMax * 0.33);
+    !input.enforceSeparatePass || practicalMax <= 0 || practical >= Math.ceil(practicalMax * 0.33);
   const passedAllComponents = cqPassed && mcqPassed && practicalPassed;
 
   if (!passedAllComponents) {
@@ -244,8 +251,14 @@ export function calculateBdCombinedGpa(
     };
   }
 
+  const sanitizeGpa = (gpa: number) =>
+    Number.isFinite(gpa) ? Math.min(5.0, Math.max(0.0, gpa)) : 0;
+
   const failedCompulsory = compulsory.filter(
-    (s) => s.gpa <= 0 || s.letterGrade === "F" || s.passedComponents === false
+    (s) =>
+      sanitizeGpa(s.gpa) <= 0 ||
+      s.letterGrade === "F" ||
+      s.passedComponents === false
   );
 
   if (failedCompulsory.length > 0) {
@@ -262,14 +275,18 @@ export function calculateBdCombinedGpa(
     };
   }
 
-  const sumCompulsoryGp = compulsory.reduce((sum, s) => sum + s.gpa, 0);
+  const sumCompulsoryGp = compulsory.reduce((sum, s) => sum + sanitizeGpa(s.gpa), 0);
   const gpaWithoutOptional = Number(
     Math.min(5.0, sumCompulsoryGp / compulsory.length).toFixed(2)
   );
 
+  const optionalGp = optional ? sanitizeGpa(optional.gpa) : 0;
   const optionalBonusPoints =
-    optional && optional.gpa > 2.0 && optional.passedComponents !== false
-      ? Number((optional.gpa - 2.0).toFixed(2))
+    optional &&
+    optionalGp > 2.0 &&
+    optional.passedComponents !== false &&
+    optional.letterGrade !== "F"
+      ? Number((optionalGp - 2.0).toFixed(2))
       : 0;
 
   const finalGpa = Number(

@@ -5,18 +5,26 @@ import {
   Bell,
   BookOpen,
   Check,
+  Languages,
   RotateCcw,
   Save,
   ShieldCheck,
   User,
 } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import { useLanguage } from "@/context/LanguageContext";
+import { getDictionary } from "@/lib/i18n";
+import { BilingualToggle } from "@/components/ui/BilingualToggle";
 import { Button } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
 import { Tabs, TabPanel, TabOption } from "@/components/ui/Tabs";
 import { Toast } from "@/components/ui/Toast";
 import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
-import { adminService } from "@/lib/services/adminService";
+import {
+  adminService,
+  PROGRAMS_UPDATED_EVENT,
+} from "@/lib/services/adminService";
 import { supabaseSyncBridge, type SyncMfaStatus } from "@/lib/supabase/syncBridge";
 import {
   GeneralTab,
@@ -72,18 +80,43 @@ function buildNotificationPrefsPayload(form: SettingsFormState): Record<string, 
 
 export default function SettingsPage() {
   const { currentUser, isDemoMode } = useAdminAuth();
+  const { locale, setLocale, t } = useLanguage();
   const { isLocked: isMaintenanceLocked, reason: maintenanceReason } =
     useMaintenanceLockdown(currentUser?.role);
   const isTeacher = currentUser?.role === "teacher";
   const isAdmin = currentUser?.role === "admin";
-  const departments = useMemo(() => adminService.getDepartments(), []);
+  const [metaTick, setMetaTick] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setMetaTick((v) => v + 1);
+    window.addEventListener(PROGRAMS_UPDATED_EVENT, bump);
+    window.addEventListener("unicampus:departments-updated", bump);
+    return () => {
+      window.removeEventListener(PROGRAMS_UPDATED_EVENT, bump);
+      window.removeEventListener("unicampus:departments-updated", bump);
+    };
+  }, []);
+
+  const departments = useMemo(() => {
+    void metaTick;
+    return adminService.getDepartments();
+  }, [metaTick]);
+  const programs = useMemo(() => {
+    void metaTick;
+    return adminService.getPrograms();
+  }, [metaTick]);
+  const subjects = useMemo(() => {
+    void metaTick;
+    return adminService.getSubjects();
+  }, [metaTick]);
+
   const student = useMemo(
-    () => resolveStudentIdentity(currentUser, isDemoMode, departments),
-    [currentUser, isDemoMode, departments]
+    () => resolveStudentIdentity(currentUser, isDemoMode, departments, programs, subjects),
+    [currentUser, isDemoMode, departments, programs, subjects]
   );
   const faculty = useMemo(
-    () => resolveFacultyIdentity(currentUser, isDemoMode, departments),
-    [currentUser, isDemoMode, departments]
+    () => resolveFacultyIdentity(currentUser, isDemoMode, departments, subjects, programs),
+    [currentUser, isDemoMode, departments, subjects, programs]
   );
 
   const resolvedName = isTeacher
@@ -286,7 +319,7 @@ export default function SettingsPage() {
           setToast({
             open: true,
             tone: "danger",
-            message: "Saved locally, but could not sync profile preferences to Supabase.",
+            message: t.settings.savedLocallyToast,
           });
           return;
         }
@@ -295,13 +328,13 @@ export default function SettingsPage() {
     setToast({
       open: true,
       tone: "success",
-      message: "Preferences saved and synced to your profile.",
+      message: t.settings.savedSyncedToast,
     });
   };
 
   const handleDiscard = () => {
     setForm(savedSnapshot);
-    setToast({ open: true, tone: "success", message: "Unsaved changes discarded" });
+    setToast({ open: true, tone: "success", message: t.settings.discardedToast });
   };
 
   const handleNotifyPhotoSync = useCallback(() => {
@@ -428,33 +461,33 @@ export default function SettingsPage() {
 
   const tabs: TabOption<SettingsTab>[] = isTeacher
     ? [
-        { id: "general", label: "General", icon: <User className="w-3.5 h-3.5" /> },
+        { id: "general", label: t.settings.tabGeneral, icon: <User className="w-3.5 h-3.5" /> },
         {
           id: "teaching",
-          label: "Teaching & Office",
+          label: t.settings.tabTeaching,
           icon: <BookOpen className="w-3.5 h-3.5" />,
         },
         {
           id: "notifications",
-          label: "Notifications",
+          label: t.settings.tabNotifications,
           icon: <Bell className="w-3.5 h-3.5" />,
         },
         {
           id: "security",
-          label: "Security",
+          label: t.settings.tabSecurity,
           icon: <ShieldCheck className="w-3.5 h-3.5" />,
         },
       ]
     : [
-        { id: "general", label: "General", icon: <User className="w-3.5 h-3.5" /> },
+        { id: "general", label: t.settings.tabGeneral, icon: <User className="w-3.5 h-3.5" /> },
         {
           id: "notifications",
-          label: "Notifications",
+          label: t.settings.tabNotifications,
           icon: <Bell className="w-3.5 h-3.5" />,
         },
         {
           id: "security",
-          label: "Security",
+          label: t.settings.tabSecurity,
           icon: <ShieldCheck className="w-3.5 h-3.5" />,
         },
       ];
@@ -465,12 +498,12 @@ export default function SettingsPage() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl md:text-3xl font-semibold text-fg tracking-tight">
-            Portal Settings
+            {t.settings.pageTitle}
           </h1>
           <p className="text-xs sm:text-sm text-fg-muted mt-1 font-sans">
             {isTeacher
-              ? "Manage your faculty profile, teaching defaults, notifications, and account security."
-              : "Manage your account security, notification rules, and preferences."}
+              ? t.settings.teacherSubtitle
+              : t.settings.defaultSubtitle}
           </p>
         </div>
 
@@ -478,12 +511,12 @@ export default function SettingsPage() {
           {!isDirty ? (
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-fg-muted mr-1">
               <Check className="w-3.5 h-3.5 text-success" />
-              <span>All changes saved</span>
+              <span>{t.settings.allChangesSaved}</span>
             </span>
           ) : (
             <Button variant="secondary" size="sm" onClick={handleDiscard}>
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Discard</span>
+              <span>{t.settings.discard}</span>
             </Button>
           )}
 
@@ -499,7 +532,7 @@ export default function SettingsPage() {
             }
           >
             <Save className="w-3.5 h-3.5" />
-            <span>Save Preferences</span>
+            <span>{t.settings.savePreferences}</span>
           </Button>
         </div>
       </div>
@@ -518,24 +551,64 @@ export default function SettingsPage() {
 
       <TabPanel tabKey={activeTab}>
         {activeTab === "general" && (
-          <GeneralTab
-            form={form}
-            isTeacher={isTeacher}
-            isAdmin={isAdmin}
-            isMaintenanceLocked={isMaintenanceLocked}
-            resolvedEmail={resolvedEmail}
-            resolvedDepartment={resolvedDepartment}
-            teacherCode={faculty.facultyCode}
-            studentId={student.studentId}
-            designation={faculty.designation}
-            batch={student.batch}
-            onUpdateField={updateField}
-            onNotifyPhotoSync={handleNotifyPhotoSync}
-          />
+          <div className="space-y-6">
+            <Card className="p-5 sm:p-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-brand-soft text-brand flex items-center justify-center shrink-0">
+                    <Languages className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-semibold text-fg">
+                      {t.settings.languageTitle}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-fg-muted mt-0.5">
+                      {t.settings.languageSubtitle}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 self-start sm:self-center shrink-0">
+                  <span className="text-xs font-medium text-fg-muted">
+                    {t.settings.languageLabel}
+                  </span>
+                  <BilingualToggle
+                    value={locale}
+                    onChange={(next) => {
+                      setLocale(next);
+                      setToast({
+                        open: true,
+                        tone: "success",
+                        message: getDictionary(next).settings.languageSavedToast,
+                      });
+                    }}
+                    layoutId="settings-bilingual-toggle"
+                  />
+                </div>
+              </div>
+            </Card>
+            <GeneralTab
+              form={form}
+              isTeacher={isTeacher}
+              isAdmin={isAdmin}
+              isMaintenanceLocked={isMaintenanceLocked}
+              resolvedEmail={resolvedEmail}
+              resolvedDepartment={resolvedDepartment}
+              teacherCode={faculty.facultyCode}
+              studentId={student.studentId}
+              designation={faculty.designation}
+              batch={student.batch}
+              onUpdateField={updateField}
+              onNotifyPhotoSync={handleNotifyPhotoSync}
+            />
+          </div>
         )}
 
         {activeTab === "teaching" && isTeacher && (
-          <TeachingTab form={form} onUpdateField={updateField} />
+          <TeachingTab
+            form={form}
+            gradingScale={faculty.gradingScale}
+            onUpdateField={updateField}
+          />
         )}
 
         {activeTab === "notifications" && (

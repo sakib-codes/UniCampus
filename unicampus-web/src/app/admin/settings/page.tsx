@@ -167,7 +167,7 @@ export default function AdminSettingsPage() {
 
     setIsUploadingLogo(true);
     try {
-      if (!supabaseSyncBridge.isLive()) {
+      if (isDemoMode || !supabaseSyncBridge.isLive()) {
         const reader = new FileReader();
         reader.onload = () => {
           if (typeof reader.result === "string") {
@@ -354,7 +354,7 @@ export default function AdminSettingsPage() {
                   </div>
                   {tab.statusDot === "danger" && (
                     <span
-                      className="px-1.5 py-0.5 rounded-md bg-danger-light text-danger text-[10px] font-semibold shrink-0"
+                      className="px-1.5 py-0.5 rounded-md bg-danger-light text-danger text-xs font-semibold shrink-0"
                       title="Maintenance lockdown active"
                     >
                       On
@@ -497,7 +497,7 @@ export default function AdminSettingsPage() {
                                   ? "Custom logo active"
                                   : "Using monogram emblem"}
                               </div>
-                              <p className="text-[11px] text-fg-muted">
+                              <p className="text-xs text-fg-muted">
                                 Synced to Supabase Storage &amp; rendered across all portals.
                               </p>
                             </div>
@@ -577,7 +577,7 @@ export default function AdminSettingsPage() {
                                 <div className="text-sm font-semibold text-fg truncate">
                                   {settings.institutionName.trim() || "UniCampus"}
                                 </div>
-                                <div className="text-[11px] text-fg-muted truncate">
+                                <div className="text-xs text-fg-muted truncate">
                                   {settings.institutionTagline.trim() || "Unified Campus ERP"}
                                 </div>
                               </div>
@@ -602,7 +602,7 @@ export default function AdminSettingsPage() {
                                 {INSTITUTION_PRESETS[settings.institutionPreset]?.label || "University"}
                               </span>
                             </div>
-                            <p className="text-[11px] text-fg-muted tabular-nums">
+                            <p className="text-xs text-fg-muted tabular-nums">
                               {enabledProgramCount} active{" "}
                               {enabledProgramCount === 1 ? "program" : "programs"} configured
                             </p>
@@ -625,6 +625,11 @@ export default function AdminSettingsPage() {
                   <AcademicIdFormatsPanel
                     settings={settings}
                     onChange={setSettings}
+                    actorName={currentUser?.full_name || "Admin"}
+                    onSettingsPersisted={(normalized) => {
+                      setSettings(normalized);
+                      setSavedSettings(normalized);
+                    }}
                     onNotify={(msg) =>
                       setToastState({ message: msg, tone: "success" })
                     }
@@ -915,7 +920,7 @@ export default function AdminSettingsPage() {
                               }`}
                             >
                               <span>{day}</span>
-                              <span className="text-[10px] font-medium opacity-80">
+                              <span className="text-xs font-medium opacity-80">
                                 {isHoliday ? "Holiday" : "Active"}
                               </span>
                             </button>
@@ -994,7 +999,7 @@ export default function AdminSettingsPage() {
                               sessionTimeoutMinutes: clampSessionTimeout(prev.sessionTimeoutMinutes),
                             }))
                           }
-                          className="w-full sm:w-48 min-h-[44px] px-3 py-2 font-sans tabular-nums rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
+                          className="w-full sm:w-48 min-h-[44px] px-3 py-2 font-sans tabular-nums rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
                         />
                         <p className="text-xs text-fg-muted mt-1">
                           Administrators will be asked to re-authenticate after continuous inactivity (5–1440 minutes).
@@ -1147,7 +1152,7 @@ export default function AdminSettingsPage() {
                                   {bucket.name}
                                 </span>
                                 <span
-                                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                                  className={`px-2 py-0.5 rounded-full text-xs font-semibold shrink-0 ${
                                     bucket.visibility === "Public"
                                       ? "bg-success-light text-success"
                                       : "bg-brand-soft text-brand"
@@ -1156,7 +1161,7 @@ export default function AdminSettingsPage() {
                                   {bucket.visibility}
                                 </span>
                               </div>
-                              <p className="text-[11px] text-fg-muted">{bucket.purpose}</p>
+                              <p className="text-xs text-fg-muted">{bucket.purpose}</p>
                             </div>
                           ))}
                         </div>
@@ -1177,10 +1182,10 @@ export default function AdminSettingsPage() {
                               key={item.table}
                               className="p-2.5 rounded-xl bg-canvas border border-line flex items-center justify-between gap-2 text-fg"
                             >
-                              <span className="truncate font-mono text-[11px]">{item.table}</span>
+                              <span className="truncate font-mono text-xs">{item.table}</span>
                               <div className="flex items-center gap-1.5 shrink-0">
                                 {item.rows !== null && (
-                                  <span className="text-[11px] text-fg-muted tabular-nums">
+                                  <span className="text-xs text-fg-muted tabular-nums">
                                     {item.rows}
                                   </span>
                                 )}
@@ -1237,7 +1242,7 @@ export default function AdminSettingsPage() {
                               type="text"
                               readOnly
                               value={envSupabaseUrl || "Not configured (Demo Mode active)"}
-                              className="w-full min-h-[44px] px-3.5 pr-24 py-2.5 font-sans rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
+                              className="w-full min-h-[44px] px-3.5 pr-24 py-2.5 font-sans rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
                             />
                             <div className="absolute right-2 flex items-center">
                               <button
@@ -1279,7 +1284,7 @@ export default function AdminSettingsPage() {
                               type="text"
                               readOnly
                               value={maskedAnonKey}
-                              className="w-full min-h-[44px] px-3.5 pr-32 py-2.5 font-sans rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
+                              className="w-full min-h-[44px] px-3.5 pr-32 py-2.5 font-sans rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
                             />
                             <div className="absolute right-2 flex items-center gap-1">
                               <button
@@ -1390,7 +1395,7 @@ export default function AdminSettingsPage() {
                                 maintenanceReason: e.target.value,
                               }))
                             }
-                            className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-canvas border border-danger/40 text-fg placeholder:text-fg-muted text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus:border-brand"
+                            className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-canvas border border-danger/40 text-fg placeholder:text-fg-muted text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
                           />
                         </div>
                       )}
@@ -1410,7 +1415,7 @@ export default function AdminSettingsPage() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 24, scale: 0.95 }}
               transition={{ duration: 0.16, ease: "easeOut" }}
-              className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-xl bg-surface/95 backdrop-blur-md border border-warning/40 shadow-xl rounded-2xl p-3 sm:p-4 flex items-center justify-between gap-3 text-fg"
+              className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-xl bg-surface border border-warning/40 shadow-sm rounded-2xl p-3 sm:p-4 flex items-center justify-between gap-3 text-fg"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-2.5 h-2.5 rounded-full bg-warning animate-pulse shrink-0" />

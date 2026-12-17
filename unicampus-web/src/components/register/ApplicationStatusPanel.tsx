@@ -416,8 +416,13 @@ export function ApplicationStatusPanel({
                   foundProfile.student_id || foundProfile.teacher_code || "PENDING"
                 }
                 fullName={foundProfile.full_name}
-                departmentName={foundProfile.department_name || dept?.name || "CSE"}
-                departmentCode={dept?.code || "CSE"}
+                departmentName={foundProfile.department_name || dept?.name || "Academic Unit"}
+                departmentCode={
+                  dept?.code ||
+                  (foundProfile.department_name
+                    ? foundProfile.department_name.slice(0, 4).toUpperCase()
+                    : "ACAD")
+                }
                 photoUrl={foundProfile.avatar_url || null}
                 semesterName={foundProfile.semester_name}
                 designation={foundProfile.teacher_qualifications?.designation}
@@ -449,8 +454,13 @@ export function ApplicationStatusPanel({
                   foundProfile.student_id || foundProfile.teacher_code || "ACTIVE"
                 }
                 fullName={foundProfile.full_name}
-                departmentName={foundProfile.department_name || dept?.name || "CSE"}
-                departmentCode={dept?.code || "CSE"}
+                departmentName={foundProfile.department_name || dept?.name || "Academic Unit"}
+                departmentCode={
+                  dept?.code ||
+                  (foundProfile.department_name
+                    ? foundProfile.department_name.slice(0, 4).toUpperCase()
+                    : "ACAD")
+                }
                 photoUrl={foundProfile.avatar_url || null}
                 semesterName={foundProfile.semester_name}
                 designation={foundProfile.teacher_qualifications?.designation}

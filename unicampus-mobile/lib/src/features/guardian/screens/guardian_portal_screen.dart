@@ -61,54 +61,27 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
     final supabase = SupabaseService.instance;
     final filterId = _studentIdCtrl.text.trim().toLowerCase();
 
-    if (!supabase.isLiveMode) {
-      final tail10 = digits.substring(digits.length - 10);
-      final matchesDemoPhone = tail10 == '1711223344';
-      if (!matchesDemoPhone) {
-        setState(() {
-          _validationError = null;
-          _apiError = null;
-          _result = const GuardianLookupResult(
-            children: [],
-            absentAlerts: [],
-            gradesByChild: {},
-            attendanceByChild: {},
-            feesByChild: {},
-            notices: [],
-          );
-          _selectedChildIdx = 0;
-        });
-        return;
-      }
-
-      var children = List<GuardianChildInfo>.from(MockData.guardianDemoChildren);
-      if (filterId.isNotEmpty) {
-        children = children
-            .where((c) => c.studentId.toLowerCase().contains(filterId))
-            .toList();
-      }
-      final childIds = children.map((c) => c.id).toSet();
-      final alerts = MockData.guardianDemoAlerts
-          .where((a) => childIds.contains(a.studentProfileId))
-          .toList();
-
+    final customUrl = _serverUrlCtrl.text.trim();
+    if (!supabase.isLiveMode &&
+        !supabase.hasPortalLookupTransport &&
+        customUrl.isEmpty) {
       setState(() {
         _validationError = null;
-        _apiError = null;
         _selectedChildIdx = 0;
-        _result = GuardianLookupResult(
-          children: children,
-          absentAlerts: alerts,
-          gradesByChild: MockData.guardianDemoGradesByChild,
-          attendanceByChild: MockData.guardianDemoAttendanceByChild,
-          feesByChild: MockData.guardianDemoFeesByChild,
-          notices: MockData.notices.take(3).toList(),
+        _result = const GuardianLookupResult(
+          children: [],
+          absentAlerts: [],
+          gradesByChild: {},
+          attendanceByChild: {},
+          feesByChild: {},
+          notices: [],
         );
+        _apiError =
+            'Offline Demo Mode: connect to Supabase and set UNICAMPUS_API_BASE_URL for live guardian lookups.';
       });
       return;
     }
 
-    final customUrl = _serverUrlCtrl.text.trim();
     if (!supabase.hasPortalLookupTransport && customUrl.isEmpty) {
       setState(() {
         _validationError = null;
@@ -237,10 +210,17 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
     final colors = context.appColors;
     final isLive = SupabaseService.instance.isLiveMode;
 
-    return Scaffold(
-      backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Parent / Guardian Portal'),
+    return ValueListenableBuilder<String>(
+      valueListenable: AppLocale.localeNotifier,
+      builder: (context, _, _) => Scaffold(
+        backgroundColor: colors.canvas,
+        appBar: AppBar(
+          title: Text(
+            AppLocale.pick(
+              'Parent / Guardian Portal',
+              'অভিভাবক / গার্ডিয়ান পোর্টাল',
+            ),
+          ),
         actions: [
           IconButton(
             tooltip: 'Portal API Settings',
@@ -296,7 +276,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                       keyboardType: TextInputType.phone,
                       decoration: const InputDecoration(
                         labelText: 'Guardian Mobile Number',
-                        hintText: 'e.g. 01711223344',
+                        hintText: 'Enter registered mobile number',
                         prefixIcon: Icon(Icons.phone_outlined),
                         border: OutlineInputBorder(),
                       ),
@@ -306,7 +286,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                       controller: _studentIdCtrl,
                       decoration: const InputDecoration(
                         labelText: 'Student ID Filter (Optional)',
-                        hintText: 'e.g. 2023-1-60-042',
+                        hintText: 'Enter student academic ID',
                         prefixIcon: Icon(Icons.badge_outlined),
                         border: OutlineInputBorder(),
                       ),
@@ -322,16 +302,6 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                           prefixIcon: Icon(Icons.link_outlined),
                           border: OutlineInputBorder(),
                         ),
-                      ),
-                    ],
-                    if (!isLive) ...[
-                      const SizedBox(height: AppSpacing.sm),
-                      ActionChip(
-                        label: const Text('Use Demo Guardian: 01711223344'),
-                        onPressed: () {
-                          _phoneCtrl.text = '01711223344';
-                          _lookup();
-                        },
                       ),
                     ],
                     if (_validationError != null) ...[
@@ -375,6 +345,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -436,7 +407,8 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                   UcBadge(label: child.departmentCode),
                   if (child.cgpa != null)
                     UcBadge(
-                      label: 'CGPA ${child.cgpa!.toStringAsFixed(2)}',
+                      label:
+                          '${child.cgpa! > 4.0 ? 'GPA' : 'CGPA'} ${child.cgpa!.toStringAsFixed(2)}',
                       variant: UcBadgeVariant.success,
                     ),
                 ],
