@@ -1061,11 +1061,27 @@ export const supabaseSyncBridge = {
       const meta = (user.user_metadata || {}) as Record<string, string | undefined>;
       const fullName = meta.full_name || meta.name || "";
       const parts = fullName.trim().split(/\s+/).filter(Boolean);
+      const rawGiven = (meta.given_name || "").trim();
+      const rawFamily = (meta.family_name || "").trim();
+      const hasSingleWordFamily =
+        Boolean(rawFamily) && rawFamily.split(/\s+/).length === 1;
+      const firstName =
+        hasSingleWordFamily && rawGiven
+          ? rawGiven
+          : parts.length > 1
+            ? parts.slice(0, -1).join(" ")
+            : parts[0] || rawGiven;
+      const lastName =
+        hasSingleWordFamily && rawFamily
+          ? rawFamily
+          : parts.length > 1
+            ? parts[parts.length - 1]
+            : rawFamily;
       return {
         id: user.id,
         email: user.email.trim().toLowerCase(),
-        firstName: meta.given_name || parts[0] || "",
-        lastName: meta.family_name || parts.slice(1).join(" ") || "",
+        firstName,
+        lastName,
         avatarUrl: meta.avatar_url || meta.picture || "",
         provider: user.app_metadata?.provider || "google",
       };

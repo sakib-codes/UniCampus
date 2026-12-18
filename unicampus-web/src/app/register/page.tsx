@@ -303,6 +303,7 @@ export default function RegisterPage() {
   const [agreedPolicy, setAgreedPolicy] = useState(false);
   const [emailVerified, setEmailVerified] = useState(false);
   const [phoneVerified, setPhoneVerified] = useState(false);
+  const [phoneSmsSkipped, setPhoneSmsSkipped] = useState(false);
   const [isGoogleOAuth, setIsGoogleOAuth] = useState(false);
   const [createdProfile, setCreatedProfile] = useState<Profile | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
@@ -699,7 +700,7 @@ export default function RegisterPage() {
 
     // Step 2 is shared OTP verification for both Student and Teacher
     if (step === 2) {
-      if (!emailVerified || !phoneVerified) {
+      if (!emailVerified || (!phoneVerified && !phoneSmsSkipped)) {
         setErrorMsg(
           "Please verify both your email address and mobile number via 6-digit OTP before continuing."
         );
@@ -728,8 +729,8 @@ export default function RegisterPage() {
           setErrorMsg("Please enter a valid email address.");
           return;
         }
-        if (!validateBdPhone(studentForm.phone)) {
-          setErrorMsg("Please enter a valid 11-digit Bangladesh mobile number (e.g. 017XXXXXXXX).");
+        if (!validateBdPhone(studentForm.phone, studentForm.countryCode)) {
+          setErrorMsg("Please enter a valid mobile number.");
           return;
         }
       } else if (innerStep === 2) {
@@ -861,8 +862,8 @@ export default function RegisterPage() {
           setErrorMsg("Please enter a valid email address.");
           return;
         }
-        if (!validateBdPhone(teacherForm.phone)) {
-          setErrorMsg("Please enter a valid 11-digit Bangladesh mobile number.");
+        if (!validateBdPhone(teacherForm.phone, teacherForm.countryCode)) {
+          setErrorMsg("Please enter a valid mobile number.");
           return;
         }
       } else if (innerStep === 2) {
@@ -1586,14 +1587,14 @@ export default function RegisterPage() {
                 {step > 0 ? (
                   <button
                     type="button"
+                    aria-label="Go back"
                     onClick={() => {
                       setErrorMsg("");
                       goToStep(Math.max(0, step - 1));
                     }}
-                    className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg-muted hover:text-fg min-h-[44px] -ml-2 px-2 rounded-xl cursor-pointer transition-colors"
+                    className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-surface-2 border border-line hover:border-brand/50 text-fg inline-flex items-center justify-center transition-colors cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
-                    <span>Back</span>
                   </button>
                 ) : (
                   <span className="text-xs font-semibold tracking-wide text-brand">
@@ -1724,11 +1725,15 @@ export default function RegisterPage() {
                         }
                         phone={
                           role === "student"
-                            ? studentForm.phone
-                            : teacherForm.phone
+                            ? `${studentForm.countryCode}${studentForm.phone.trim()}`
+                            : `${teacherForm.countryCode}${teacherForm.phone.trim()}`
                         }
                         emailVerified={emailVerified}
                         phoneVerified={phoneVerified}
+                        onPhoneSmsUnavailable={() => {
+                          setPhoneSmsSkipped(true);
+                          setErrorMsg("");
+                        }}
                         onEmailVerified={() => {
                           setEmailVerified(true);
                           setErrorMsg("");

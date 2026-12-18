@@ -223,8 +223,22 @@ export const ADMISSION_PAYMENT_METHODS = [
 export const VERSION_MEDIUMS = ["Bangla Version", "English Version"] as const;
 export const SHIFT_OPTIONS = ["Morning", "Day"] as const;
 
-export function validateBdPhone(phone: string): boolean {
+export const COUNTRY_CODES = [
+  { value: "+880", label: "BD +880" },
+  { value: "+91", label: "IN +91" },
+  { value: "+1", label: "US +1" },
+  { value: "+44", label: "UK +44" },
+  { value: "+60", label: "MY +60" },
+  { value: "+61", label: "AU +61" },
+  { value: "+971", label: "AE +971" },
+  { value: "+966", label: "SA +966" },
+] as const;
+
+export function validateBdPhone(phone: string, countryCode: string = "+880"): boolean {
   const digits = phone.replace(/\D/g, "");
+  if (countryCode && countryCode !== "+880") {
+    return digits.length >= 7 && digits.length <= 15;
+  }
   return /^(880)?0?1[3-9]\d{8}$/.test(digits);
 }
 
@@ -253,6 +267,7 @@ export interface StudentRegistrationForm {
   firstName: string;
   lastName: string;
   email: string;
+  countryCode: string;
   phone: string;
   photoUrl: string;
   dateOfBirth: string;
@@ -336,6 +351,7 @@ export interface TeacherRegistrationForm {
   firstName: string;
   lastName: string;
   email: string;
+  countryCode: string;
   phone: string;
   emergencyPhone: string;
   photoUrl: string;
@@ -375,6 +391,7 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   firstName: "",
   lastName: "",
   email: "",
+  countryCode: "+880",
   phone: "",
   photoUrl: "",
   dateOfBirth: "",
@@ -451,6 +468,7 @@ export const INITIAL_TEACHER_FORM: TeacherRegistrationForm = {
   firstName: "",
   lastName: "",
   email: "",
+  countryCode: "+880",
   phone: "",
   emergencyPhone: "",
   photoUrl: "",

@@ -28,6 +28,7 @@ import {
   BD_ACADEMIC_GROUPS,
   BD_EDUCATION_BOARDS,
   BLOOD_GROUPS,
+  COUNTRY_CODES,
   GENDERS,
   RELIGIONS,
   SCHOOL_ACADEMIC_GROUPS,
@@ -165,15 +166,27 @@ export function StudentRegistrationSteps({
           <label htmlFor="stud-phone" className={LABEL_CLASS}>
             Mobile Number *
           </label>
-          <input
-            id="stud-phone"
-            type="tel"
-            required
-            value={form.phone}
-            onChange={(e) => onChange("phone", e.target.value)}
-            placeholder="+880 17XX-XXXXXX"
-            className={INPUT_CLASS}
-          />
+          <div className="flex items-center gap-2">
+            <div className="w-[118px] shrink-0">
+              <Select
+                id="stud-country-code"
+                size="lg"
+                variant="surface"
+                value={form.countryCode}
+                onChange={(v) => onChange("countryCode", v)}
+                options={COUNTRY_CODES.map((c) => ({ value: c.value, label: c.label }))}
+              />
+            </div>
+            <input
+              id="stud-phone"
+              type="tel"
+              required
+              value={form.phone}
+              onChange={(e) => onChange("phone", e.target.value)}
+              placeholder={form.countryCode === "+880" ? "017XX-XXXXXX" : "Phone number"}
+              className={`${INPUT_CLASS} flex-1 min-w-0`}
+            />
+          </div>
         </div>
       </div>
     );

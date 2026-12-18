@@ -3,13 +3,13 @@ import 'dart:async';
 import 'package:animations/animations.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:lottie/lottie.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/academic_programs.dart';
 import '../../core/models/user_role.dart';
 import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
-import '../../widgets/brand_logo.dart';
 import '../../widgets/common/uc_button.dart';
 import 'controllers/auth_controller.dart';
 import 'account_status_screen.dart';
@@ -963,9 +963,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   children: [
                     const SizedBox(height: 12),
 
-                    // App Logo
-                    const BrandLogo(size: 80, withOuterContainer: true),
-                    const SizedBox(height: 20),
+                    // Rocket Lottie animation (matches Web onboarding)
+                    SizedBox(
+                      width: 88,
+                      height: 88,
+                      child: Lottie.asset(
+                        'assets/lottie/rocket.lottie',
+                        fit: BoxFit.contain,
+                        animate: !MediaQuery.disableAnimationsOf(context),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
 
                     // Welcome Text
                     Text(

@@ -75,6 +75,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isCredentialError, setIsCredentialError] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
@@ -94,7 +95,24 @@ export default function LoginPage() {
     };
   }, []);
 
-  // Surface ?role= portal selection & status messages returned from /auth/callback
+  // Reset loading spinners when returning via browser Back button (bfcache)
+  useEffect(() => {
+    const resetSpinners = () => {
+      setIsLoading(false);
+      setIsGoogleLoading(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        resetSpinners();
+      }
+    };
+    window.addEventListener("pageshow", resetSpinners);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pageshow", resetSpinners);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -320,12 +338,16 @@ export default function LoginPage() {
 
   const handleSSOLogin = async (provider: "google" | "microsoft") => {
     setAuthError(null);
-    setIsLoading(true);
+    if (provider === "google") {
+      setIsGoogleLoading(true);
+    } else {
+      setIsLoading(true);
+    }
 
     if (provider === "google" && supabaseSyncBridge.isLive()) {
       const { error } = await supabaseSyncBridge.signInWithGoogle();
       if (error) {
-        setIsLoading(false);
+        setIsGoogleLoading(false);
         setAuthError(
           error.toLowerCase().includes("provider")
             ? "Google OAuth is not enabled yet in your Supabase Dashboard (Authentication → Providers → Google)."
@@ -561,6 +583,7 @@ export default function LoginPage() {
               size="lg"
               fullWidth
               loading={isLoading}
+              disabled={isLoading || isGoogleLoading}
               className="h-11 rounded-xl"
               rightIcon={<ArrowRight className="w-4 h-4" />}
             >
@@ -583,10 +606,16 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() => handleSSOLogin("google")}
-              disabled={isLoading}
-              className="w-full h-11 px-3.5 rounded-xl bg-surface hover:bg-surface-2 border border-line text-sm font-medium text-fg flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap"
+              disabled={isLoading || isGoogleLoading}
+              className="w-full h-11 px-3.5 rounded-xl bg-surface hover:bg-surface-2 border border-line text-sm font-medium text-fg flex items-center justify-center gap-2.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+              {isGoogleLoading ? (
+                <span
+                  className="w-4 h-4 rounded-full border-2 border-fg/25 border-t-fg animate-spin shrink-0"
+                  aria-hidden="true"
+                />
+              ) : (
+                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
                 <path
                   fill="#4285F4"
                   d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c.08-1.92 3.28-4.74 3.28-8.09z"
@@ -604,6 +633,7 @@ export default function LoginPage() {
                   d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
                 />
               </svg>
+              )}
               <span>{isLiveMode ? "Continue with Google" : "Google"}</span>
             </button>
 

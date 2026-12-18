@@ -12,6 +12,7 @@ interface ContactVerificationStepProps {
   phoneVerified: boolean;
   onEmailVerified: () => void;
   onPhoneVerified: () => void;
+  onPhoneSmsUnavailable?: () => void;
 }
 
 interface ChannelState {
@@ -43,6 +44,7 @@ export function ContactVerificationStep({
   phoneVerified,
   onEmailVerified,
   onPhoneVerified,
+  onPhoneSmsUnavailable,
 }: ContactVerificationStepProps) {
   const [emailState, setEmailState] = useState<ChannelState>(INITIAL_CHANNEL);
   const [phoneState, setPhoneState] = useState<ChannelState>(INITIAL_CHANNEL);
@@ -79,6 +81,16 @@ export function ContactVerificationStep({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (channel === "phone" && res.status === 503) {
+          onPhoneSmsUnavailable?.();
+          setState((prev) => ({
+            ...prev,
+            sending: false,
+            error:
+              "SMS gateway is not configured yet. You can continue with your verified email.",
+          }));
+          return;
+        }
         setState((prev) => ({
           ...prev,
           sending: false,
