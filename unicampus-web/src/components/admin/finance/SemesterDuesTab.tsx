@@ -603,7 +603,7 @@ export function SemesterDuesTab({
                 },
                 {
                   value: "portal_urgent",
-                  label: "Portal Noticeboard — Pinned Urgent Dues Notice",
+                  label: "Portal Noticeboard (Pinned Urgent Dues Notice)",
                 },
               ]}
               size="md"

@@ -422,7 +422,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
               if (child.academicHold || child.financialHold) ...[
                 const SizedBox(height: AppSpacing.sm),
                 const UcBadge(
-                  label: 'ACTIVE PORTAL HOLD — CONTACT OFFICE',
+                  label: 'ACTIVE PORTAL HOLD · CONTACT OFFICE',
                   variant: UcBadgeVariant.danger,
                 ),
               ],

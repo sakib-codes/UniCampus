@@ -6,6 +6,7 @@ import type {
   Profile,
   TeacherQualificationRecord,
   UndergradDossierRecord,
+  VerificationDocumentsRecord,
 } from "@/types/admin";
 
 const UUID_REGEX =
@@ -192,6 +193,16 @@ export interface ServerRegistrationFiles {
   transferCertFile?: File | null;
   cvFile?: File | null;
   certificateFile?: File | null;
+  studentIdDocFile?: File | null;
+  fatherNidFile?: File | null;
+  motherNidFile?: File | null;
+  sscRegCardFile?: File | null;
+  hscRegCardFile?: File | null;
+  testimonialFile?: File | null;
+  undergradCertFile?: File | null;
+  teacherNidFile?: File | null;
+  bedMedFile?: File | null;
+  experienceLetterFile?: File | null;
 }
 
 export function extractRegistrationFilesFromFormData(
@@ -210,6 +221,16 @@ export function extractRegistrationFilesFromFormData(
     transferCertFile: pickFile("transferCertFile"),
     cvFile: pickFile("cvFile"),
     certificateFile: pickFile("certificateFile"),
+    studentIdDocFile: pickFile("studentIdDocFile"),
+    fatherNidFile: pickFile("fatherNidFile"),
+    motherNidFile: pickFile("motherNidFile"),
+    sscRegCardFile: pickFile("sscRegCardFile"),
+    hscRegCardFile: pickFile("hscRegCardFile"),
+    testimonialFile: pickFile("testimonialFile"),
+    undergradCertFile: pickFile("undergradCertFile"),
+    teacherNidFile: pickFile("teacherNidFile"),
+    bedMedFile: pickFile("bedMedFile"),
+    experienceLetterFile: pickFile("experienceLetterFile"),
   };
 }
 
@@ -224,6 +245,7 @@ export async function applyServerRegistrationUploads(
   boardExams: BoardExamRecord[];
   undergradDossier: UndergradDossierRecord | null;
   teacherQualifications: TeacherQualificationRecord | null;
+  verificationDocuments: VerificationDocumentsRecord;
 }> {
   let avatarUrl = stripDataOrBlobUrl(
     typeof payload.avatar_url === "string" ? payload.avatar_url : null
@@ -232,10 +254,12 @@ export async function applyServerRegistrationUploads(
     avatarUrl = await uploadServerAvatar(supabaseAdmin, userId, files.avatarFile);
   }
 
-  let admissionPayment = (payload.admission_payment ?? null) as AdmissionPaymentRecord | null;
+  let admissionPayment = (payload.admission_payment ?? null) as (AdmissionPaymentRecord & { transaction_id?: string }) | null;
   if (admissionPayment) {
+    const normalizedTrxId = admissionPayment.trx_id || admissionPayment.transaction_id || "";
     admissionPayment = {
       ...admissionPayment,
+      trx_id: normalizedTrxId,
       slip_preview_url:
         stripDataOrBlobUrl(admissionPayment.slip_preview_url) || undefined,
     };
@@ -254,8 +278,11 @@ export async function applyServerRegistrationUploads(
     };
   }
 
-  let boardExams = Array.isArray(payload.board_exams)
-    ? ([...payload.board_exams] as BoardExamRecord[])
+  let boardExams: BoardExamRecord[] = Array.isArray(payload.board_exams)
+    ? (payload.board_exams as Array<BoardExamRecord & { roll?: string }>).map((ex) => ({
+        ...ex,
+        roll_number: ex.roll_number || ex.roll || undefined,
+      }))
     : [];
   if (files.sscMarksheetFile) {
     const uploaded = await uploadServerAcademicDocument(
@@ -333,16 +360,117 @@ export async function applyServerRegistrationUploads(
     };
   }
 
-  if (files.transferCertFile) {
-    await uploadServerAcademicDocument(
+  const verificationDocuments: VerificationDocumentsRecord =
+    payload.verification_documents &&
+    typeof payload.verification_documents === "object" &&
+    !Array.isArray(payload.verification_documents)
+      ? { ...(payload.verification_documents as VerificationDocumentsRecord) }
+      : {};
+
+  const uploadDocRef = async (
+    file: File | null | undefined,
+    category: string
+  ) => {
+    if (!file) return undefined;
+    const uploaded = await uploadServerAcademicDocument(
       supabaseAdmin,
       userId,
-      "transfer-certificates",
-      files.transferCertFile
+      category,
+      file
+    );
+    return {
+      filename: file.name,
+      url: uploaded.signedUrl,
+      uploaded_at: new Date().toISOString(),
+    };
+  };
+
+  if (files.transferCertFile) {
+    verificationDocuments.transfer_cert_doc = await uploadDocRef(
+      files.transferCertFile,
+      "transfer-certificates"
+    );
+  }
+  if (files.studentIdDocFile) {
+    verificationDocuments.student_id_doc = await uploadDocRef(
+      files.studentIdDocFile,
+      "student-id"
+    );
+  }
+  if (files.fatherNidFile) {
+    verificationDocuments.father_nid_doc = await uploadDocRef(
+      files.fatherNidFile,
+      "guardian-nid"
+    );
+  }
+  if (files.motherNidFile) {
+    verificationDocuments.mother_nid_doc = await uploadDocRef(
+      files.motherNidFile,
+      "guardian-nid"
+    );
+  }
+  if (files.sscRegCardFile) {
+    verificationDocuments.ssc_reg_card_doc = await uploadDocRef(
+      files.sscRegCardFile,
+      "board-reg-cards"
+    );
+  }
+  if (files.hscRegCardFile) {
+    verificationDocuments.hsc_reg_card_doc = await uploadDocRef(
+      files.hscRegCardFile,
+      "board-reg-cards"
+    );
+  }
+  if (files.testimonialFile) {
+    verificationDocuments.testimonial_doc = await uploadDocRef(
+      files.testimonialFile,
+      "testimonials"
+    );
+  }
+  if (files.undergradCertFile) {
+    verificationDocuments.undergrad_certificate_doc = await uploadDocRef(
+      files.undergradCertFile,
+      "undergrad-certificates"
+    );
+  }
+  if (files.teacherNidFile) {
+    verificationDocuments.teacher_nid_doc = await uploadDocRef(
+      files.teacherNidFile,
+      "teacher-nid"
+    );
+  }
+  if (files.bedMedFile) {
+    verificationDocuments.bed_med_doc = await uploadDocRef(
+      files.bedMedFile,
+      "teacher-docs"
+    );
+  }
+  if (files.experienceLetterFile) {
+    verificationDocuments.experience_letter_doc = await uploadDocRef(
+      files.experienceLetterFile,
+      "teacher-docs"
     );
   }
 
   let teacherQualifications = (payload.teacher_qualifications ?? null) as TeacherQualificationRecord | null;
+  if (
+    typeof payload.designation === "string" &&
+    payload.designation.trim() &&
+    (!teacherQualifications || !teacherQualifications.designation)
+  ) {
+    teacherQualifications = {
+      designation: payload.designation.trim(),
+      employment_type: teacherQualifications?.employment_type || "Full-Time",
+      highest_degree: teacherQualifications?.highest_degree || "",
+      undergrad_degree: teacherQualifications?.undergrad_degree || "",
+      undergrad_university: teacherQualifications?.undergrad_university || "",
+      undergrad_year: teacherQualifications?.undergrad_year || "",
+      undergrad_cgpa: teacherQualifications?.undergrad_cgpa || "",
+      experience_years: teacherQualifications?.experience_years || "0",
+      specialization: teacherQualifications?.specialization || "",
+      ...teacherQualifications,
+    };
+  }
   if (files.cvFile && teacherQualifications) {
     const uploaded = await uploadServerAcademicDocument(
       supabaseAdmin,
@@ -376,6 +504,7 @@ export async function applyServerRegistrationUploads(
     boardExams,
     undergradDossier,
     teacherQualifications,
+    verificationDocuments,
   };
 }
 

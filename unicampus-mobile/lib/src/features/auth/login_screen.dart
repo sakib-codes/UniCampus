@@ -1,12 +1,17 @@
+import 'dart:async';
+
 import 'package:animations/animations.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
 import '../../widgets/brand_logo.dart';
 import '../../widgets/common/uc_button.dart';
 import '../../widgets/shell/adaptive_portal_shell.dart';
 import '../guardian/screens/guardian_portal_screen.dart';
+import 'account_status_screen.dart';
 import 'controllers/auth_controller.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
@@ -25,9 +30,47 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _isPasswordStep = false;
   bool _isSubmitting = false;
+  StreamSubscription<AuthState>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    if (SupabaseService.instance.isLiveMode) {
+      _authSub =
+          SupabaseService.instance.client?.auth.onAuthStateChange.listen((data) {
+        if (data.event == AuthChangeEvent.signedIn && mounted) {
+          void handleOAuth() async {
+            final state =
+                await AuthController.instance.evaluateCurrentSession();
+            if (!mounted) return;
+            if (state == AuthGateState.authenticated) {
+              _navigateToPortal();
+            } else if (state == AuthGateState.notFound ||
+                state == AuthGateState.pendingApproval ||
+                state == AuthGateState.rejected) {
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(
+                  builder: (_) => AccountStatusScreen(initialState: state),
+                ),
+                (_) => false,
+              );
+            } else if (state == AuthGateState.suspended) {
+              _showError(
+                AuthController.instance.errorMessage ??
+                    'This account is currently suspended.',
+              );
+            }
+          }
+
+          handleOAuth();
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
+    _authSub?.cancel();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -94,6 +137,17 @@ class _LoginScreenState extends State<LoginScreen> {
     if (ok) {
       _navigateToPortal();
     } else {
+      final gate = AuthController.instance.gateState;
+      if (gate == AuthGateState.pendingApproval ||
+          gate == AuthGateState.rejected) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(
+            builder: (_) => AccountStatusScreen(initialState: gate),
+          ),
+          (_) => false,
+        );
+        return;
+      }
       _showError(
         AuthController.instance.errorMessage ?? 'Unable to sign in. Try again.',
       );
@@ -245,7 +299,60 @@ class _LoginScreenState extends State<LoginScreen> {
           height: 52,
           borderRadius: 16,
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(child: Divider(color: colors.line, thickness: 1)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                'or',
+                style: TextStyle(fontSize: 12, color: colors.fgMuted),
+              ),
+            ),
+            Expanded(child: Divider(color: colors.line, thickness: 1)),
+          ],
+        ),
+        const SizedBox(height: 16),
+        SizedBox(
+          width: double.infinity,
+          height: 48,
+          child: OutlinedButton(
+            onPressed: () async {
+              final started = await AuthController.instance.signInWithGoogle();
+              if (!started && mounted) {
+                _showError(
+                  AuthController.instance.errorMessage ??
+                      'Could not start Google Sign-In.',
+                );
+              }
+            },
+            style: OutlinedButton.styleFrom(
+              backgroundColor: colors.surface,
+              foregroundColor: colors.fg,
+              side: BorderSide(color: colors.line, width: 1),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Image.asset(
+                  'assets/images/google_logo.png',
+                  width: 20,
+                  height: 20,
+                ),
+                const SizedBox(width: 10),
+                const Text(
+                  'Continue with Google',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
         _buildFooter(),
       ],
     );

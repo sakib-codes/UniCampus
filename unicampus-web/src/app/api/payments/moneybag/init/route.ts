@@ -36,7 +36,9 @@ export async function POST(req: NextRequest) {
       studentName = "UniCampus Student",
       studentEmail = "student@unicampus.edu.bd",
       studentPhone = "+8801700000000",
+      source = "web",
     } = body as Record<string, unknown>;
+    const isMobileClient = source === "mobile";
 
     const numericAmount = Number(amount);
     if (!Number.isFinite(numericAmount) || numericAmount < 10 || numericAmount > 1000000) {
@@ -50,11 +52,23 @@ export async function POST(req: NextRequest) {
     const orderId = `MB-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
     if (config) {
-      const origin = req.nextUrl.origin || "http://localhost:3000";
+      const forwardedHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+      const hostHeader = req.headers.get("host")?.trim();
+      const proto =
+        req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+        req.nextUrl.protocol.replace(/:$/, "") ||
+        "http";
+      const resolvedHost = forwardedHost || hostHeader;
+      const origin = resolvedHost
+        ? `${proto}://${resolvedHost}`
+        : req.nextUrl.origin || "http://localhost:3000";
       const buildCallbackUrl = (outcome: "success" | "cancel" | "fail") => {
         const url = new URL(`${origin}/api/payments/moneybag/callback`);
         url.searchParams.set("outcome", outcome);
         url.searchParams.set("order_id", orderId);
+        if (isMobileClient) {
+          url.searchParams.set("src", "mobile");
+        }
         if (outcome === "success") {
           if (typeof invoiceUuid === "string" && invoiceUuid.trim()) {
             url.searchParams.set("inv", invoiceUuid.trim());

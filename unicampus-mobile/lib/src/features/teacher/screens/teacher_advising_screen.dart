@@ -614,12 +614,9 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
   }
 
   void _openRevisionSheet(AdvisingSubmission sub) {
-    final colors = context.appColors;
-
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: AppRadius.roundedSheet,
       ),
@@ -697,14 +694,6 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('Advising Approval Queue'),
-        actions: [
-          IconButton(
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            tooltip: 'Refresh Advising Queue',
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadData,
-          ),
-        ],
       ),
       body: SafeArea(
         child: _isClosedCurriculum

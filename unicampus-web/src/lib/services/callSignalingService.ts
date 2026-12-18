@@ -84,7 +84,7 @@ const CONNECT_TIMEOUT_MS = 30_000;
 const DISCONNECT_GRACE_MS = 8_000;
 
 const NO_RELAY_FAILURE_MESSAGE =
-  "Could not connect audio — the network blocks direct calls. Configure a TURN relay server.";
+  "Could not connect audio because the network blocks direct calls. Configure a TURN relay server.";
 
 function buildIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
@@ -675,7 +675,7 @@ class CallSignalingService {
     if (!navigator.mediaDevices?.getUserMedia) {
       this.localAudioStream = null;
       this.setState({
-        error: "Microphone unavailable — connected in listen-only mode.",
+        error: "Microphone unavailable. Connected in listen-only mode.",
       });
       return;
     }
@@ -691,7 +691,7 @@ class CallSignalingService {
     } catch {
       this.localAudioStream = null;
       this.setState({
-        error: "Microphone permission denied — connected in listen-only mode.",
+        error: "Microphone permission denied. Connected in listen-only mode.",
       });
     }
   }

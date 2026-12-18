@@ -10,6 +10,8 @@ const PUBLIC_AUTH_ROUTES = new Set([
   "/forgot-password",
   "/guardian",
   "/auth/callback",
+  "/privacy",
+  "/terms",
 ]);
 
 const SHARED_PORTAL_PREFIXES = ["/messages", "/settings", "/teachers", "/students"] as const;

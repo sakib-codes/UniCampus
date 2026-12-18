@@ -15,9 +15,11 @@ import {
   BLOOD_GROUPS,
   GENDERS,
   HIGHEST_DEGREES,
+  RELIGIONS,
   getDesignationsForTier,
   type TeacherRegistrationForm,
 } from "./registerConstants";
+import { CompactFileUploadRow } from "./CompactFileUploadRow";
 import { filterDepartmentsForProgram } from "./StudentRegistrationSteps";
 import type { RegistrationFileKey } from "@/lib/supabase/syncBridge";
 
@@ -205,8 +207,32 @@ export function TeacherRegistrationSteps({
             required
             value={form.nidNumber}
             onChange={(e) => onChange("nidNumber", e.target.value)}
-            placeholder="10 or 17 digit NID number"
+            placeholder="10, 13, or 17 digit NID number"
             className={`${INPUT_CLASS} font-mono`}
+          />
+        </div>
+
+        <CompactFileUploadRow
+          label="National ID (NID) Scan"
+          fileName={form.teacherNidDocName}
+          placeholder="Upload NID Card (PDF/JPG/PNG)"
+          onSelect={(file) => {
+            onChange("teacherNidDocName", file.name);
+            onFileSelect?.("teacherNidFile", file);
+          }}
+        />
+
+        <div>
+          <label htmlFor="teach-religion" className={LABEL_CLASS}>
+            Religion
+          </label>
+          <Select
+            id="teach-religion"
+            size="lg"
+            variant="surface"
+            value={form.religion}
+            onChange={(v) => onChange("religion", v)}
+            options={RELIGIONS.map((r) => ({ value: r, label: r }))}
           />
         </div>
       </div>
@@ -445,6 +471,36 @@ export function TeacherRegistrationSteps({
             className={INPUT_CLASS}
           />
         </div>
+
+        {isSchoolOrHsc ? (
+          <div>
+            <label htmlFor="teach-ntrca" className={LABEL_CLASS}>
+              NTRCA Reg. / MPO Index No. <span className="text-fg-muted font-normal">(Optional)</span>
+            </label>
+            <input
+              id="teach-ntrca"
+              type="text"
+              value={form.ntrcaOrIndexNo}
+              onChange={(e) => onChange("ntrcaOrIndexNo", e.target.value)}
+              placeholder="e.g. NTRCA-2019-10482"
+              className={`${INPUT_CLASS} font-mono`}
+            />
+          </div>
+        ) : (
+          <div>
+            <label htmlFor="teach-scholar" className={LABEL_CLASS}>
+              Google Scholar / ORCID URL <span className="text-fg-muted font-normal">(Optional)</span>
+            </label>
+            <input
+              id="teach-scholar"
+              type="url"
+              value={form.researchProfileUrl}
+              onChange={(e) => onChange("researchProfileUrl", e.target.value)}
+              placeholder="https://scholar.google.com/..."
+              className={INPUT_CLASS}
+            />
+          </div>
+        )}
       </div>
     );
   }
@@ -459,7 +515,7 @@ export function TeacherRegistrationSteps({
   const pgDone = Boolean(
     form.postgradDegree.trim() && form.postgradUniversity.trim()
   );
-  const docsDone = Boolean(form.cvFilename || form.certificateFilename);
+  const docsDone = Boolean(form.cvFilename && form.certificateFilename);
 
   return (
     <div className="space-y-4">
@@ -468,7 +524,7 @@ export function TeacherRegistrationSteps({
           [
             { id: "Undergrad" as const, label: "Undergrad *", done: ugDone },
             { id: "Postgrad" as const, label: "Postgrad", done: pgDone },
-            { id: "Docs" as const, label: "CV / Docs", done: docsDone },
+            { id: "Docs" as const, label: "CV / Docs *", done: docsDone },
           ] as const
         ).map((tab) => {
           const active = activeCredTab === tab.id;
@@ -563,7 +619,7 @@ export function TeacherRegistrationSteps({
       {activeCredTab === "Postgrad" && (
         <div className="space-y-3.5">
           <p className="text-xs text-fg-muted">
-            Optional — add your M.Sc. / M.A. / M.Ed. / Ph.D. details if completed or ongoing.
+            Optional: add your M.Sc. / M.A. / M.Ed. / Ph.D. details if completed or ongoing.
           </p>
           <div>
             <label htmlFor="pg-deg" className={LABEL_CLASS}>
@@ -606,72 +662,68 @@ export function TeacherRegistrationSteps({
               />
             </div>
           </div>
+          <div>
+            <label htmlFor="pg-cgpa" className={LABEL_CLASS}>
+              Postgraduate CGPA <span className="text-fg-muted font-normal">(Optional)</span>
+            </label>
+            <input
+              id="pg-cgpa"
+              type="text"
+              value={form.postgradCgpa}
+              onChange={(e) => onChange("postgradCgpa", e.target.value)}
+              placeholder="3.90"
+              className={`${INPUT_CLASS} font-mono`}
+            />
+          </div>
         </div>
       )}
 
       {activeCredTab === "Docs" && (
         <div className="space-y-3">
-          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
-              {form.cvFilename ? (
-                <>
-                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
-                  <span className="truncate">{form.cvFilename}</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4 text-brand shrink-0" />
-                  <span>Upload Academic CV / Resume (PDF/JPG/PNG)</span>
-                </>
-              )}
-            </span>
-            <span className="text-[11px] font-semibold text-brand shrink-0">
-              {form.cvFilename ? "Change" : "Browse"}
-            </span>
-            <input
-              type="file"
-              accept=".pdf,image/jpeg,image/png"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onChange("cvFilename", file.name);
-                  onFileSelect?.("cvFile", file);
-                }
-              }}
-              className="hidden"
-            />
-          </label>
+          <CompactFileUploadRow
+            label="Academic CV / Resume"
+            required
+            fileName={form.cvFilename}
+            placeholder="Upload Academic CV / Resume (PDF/JPG/PNG)"
+            accept=".pdf,image/jpeg,image/png"
+            onSelect={(file) => {
+              onChange("cvFilename", file.name);
+              onFileSelect?.("cvFile", file);
+            }}
+          />
 
-          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
-              {form.certificateFilename ? (
-                <>
-                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
-                  <span className="truncate">{form.certificateFilename}</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4 text-brand shrink-0" />
-                  <span>Upload Degree Certificate (PDF/JPG)</span>
-                </>
-              )}
-            </span>
-            <span className="text-[11px] font-semibold text-brand shrink-0">
-              {form.certificateFilename ? "Change" : "Browse"}
-            </span>
-            <input
-              type="file"
-              accept=".pdf,image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onChange("certificateFilename", file.name);
-                  onFileSelect?.("certificateFile", file);
-                }
+          <CompactFileUploadRow
+            label="Highest Degree Certificate / Transcript"
+            required
+            fileName={form.certificateFilename}
+            placeholder="Upload Degree Certificate (PDF/JPG)"
+            onSelect={(file) => {
+              onChange("certificateFilename", file.name);
+              onFileSelect?.("certificateFile", file);
+            }}
+          />
+
+          {isSchoolOrCollegeTier(selectedProgram?.tier_category) ? (
+            <CompactFileUploadRow
+              label="B.Ed. / M.Ed. Certificate (Optional)"
+              fileName={form.bedMedDocName}
+              placeholder="Upload B.Ed. / M.Ed. (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("bedMedDocName", file.name);
+                onFileSelect?.("bedMedFile", file);
               }}
-              className="hidden"
             />
-          </label>
+          ) : (
+            <CompactFileUploadRow
+              label="Experience / Appointment Letter (Optional)"
+              fileName={form.experienceLetterDocName}
+              placeholder="Upload Experience Letter (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("experienceLetterDocName", file.name);
+                onFileSelect?.("experienceLetterFile", file);
+              }}
+            />
+          )}
         </div>
       )}
     </div>

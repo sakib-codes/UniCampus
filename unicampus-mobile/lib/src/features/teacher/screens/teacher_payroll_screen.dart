@@ -346,7 +346,6 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: AppRadius.roundedSheet,
       ),
@@ -550,7 +549,7 @@ class _TeacherPayrollScreenState extends State<TeacherPayrollScreen> {
                           height: 44,
                           onPressed: () async {
                             final receipt = [
-                              'UNICAMPUS OFFICIAL PAYSLIP — ${wage.month}',
+                              'UNICAMPUS OFFICIAL PAYSLIP (${wage.month})',
                               'Faculty: ${wage.teacherName} (${wage.teacherCode})',
                               'Department: ${wage.departmentName}',
                               'Status: ${wage.status} • ${wage.paymentMethod}',

@@ -87,9 +87,9 @@ void main() {
 
         await scrollAndTap(tester, find.text('Course Syllabus'));
         await scrollAndTap(tester, find.text('Materials'));
-        await scrollAndTap(tester, find.text('Full Schedule →'));
-        await scrollAndTap(tester, find.text('See All →'));
-        await scrollAndTap(tester, find.text('Open Inbox →'));
+        await scrollAndTap(tester, find.text('Full Schedule'));
+        await scrollAndTap(tester, find.text('See All'));
+        await scrollAndTap(tester, find.text('Open Inbox'));
         expect(
           navigated,
           containsAll(const [

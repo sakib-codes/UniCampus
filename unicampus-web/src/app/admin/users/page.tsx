@@ -587,8 +587,19 @@ export default function AdminUsersPage() {
   }, [ensureCanManage, suspendTarget]);
 
   const handleApproveUser = useCallback(
-    (user: UserRecord) => {
+    (
+      user: UserRecord,
+      placementOverrides?: {
+        section_name?: string;
+        shift_name?: string;
+        class_roll?: number | null;
+        base_salary?: number | null;
+      }
+    ) => {
       if (!ensureCanManage(user, "approve this user")) return;
+      if (placementOverrides && Object.keys(placementOverrides).length > 0) {
+        adminService.updateProfile(user.profileId, placementOverrides);
+      }
       adminService.approveProfile(user.profileId, currentUser?.full_name || "Academic Administration");
       triggerToast(`Approved and activated account for ${user.name}.`);
       setOpenPopoverId(null);

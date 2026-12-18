@@ -130,7 +130,7 @@ void main() {
         );
 
         expect(
-          find.text('EEE — Electrical & Electronic Engineering'),
+          find.text('EEE · Electrical & Electronic Engineering'),
           findsOneWidget,
         );
 
@@ -146,7 +146,7 @@ void main() {
         await tester.tap(find.byTooltip('Delete Department').first);
         await tester.pumpAndSettle();
         expect(
-          find.text('EEE — Electrical & Electronic Engineering'),
+          find.text('EEE · Electrical & Electronic Engineering'),
           findsNothing,
         );
       },

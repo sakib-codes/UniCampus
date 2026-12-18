@@ -23,6 +23,7 @@ class UcSegmentedTabs extends StatelessWidget {
   Widget build(BuildContext context) {
     assert(tabs.isNotEmpty, 'UcSegmentedTabs requires at least one tab.');
     final colors = context.appColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final duration =
         reduceMotion ? Duration.zero : const Duration(milliseconds: 180);
@@ -32,7 +33,7 @@ class UcSegmentedTabs extends StatelessWidget {
       height: height,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: colors.surface2,
+        color: isDark ? colors.surface : colors.surface2,
         borderRadius: BorderRadius.circular(AppRadius.md),
         border: Border.all(color: colors.line, width: 1.0),
       ),
@@ -50,9 +51,15 @@ class UcSegmentedTabs extends StatelessWidget {
                 width: segmentWidth,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: colors.surface,
+                    color: isDark ? colors.surface2 : colors.surface,
                     borderRadius: BorderRadius.circular(AppRadius.sm),
-                    border: Border.all(color: colors.line, width: 1.0),
+                    border: Border.all(
+                      color: isDark
+                          ? (Color.lerp(colors.line, colors.fg, 0.08) ??
+                              colors.line)
+                          : colors.line,
+                      width: 1.0,
+                    ),
                   ),
                 ),
               ),
@@ -81,7 +88,7 @@ class UcSegmentedTabs extends StatelessWidget {
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: isSelected
-                                    ? FontWeight.w700
+                                    ? FontWeight.w600
                                     : FontWeight.w500,
                                 color: isSelected ? colors.fg : colors.fgMuted,
                               ),

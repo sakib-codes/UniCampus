@@ -7,9 +7,12 @@ import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_academic_id_card.dart';
+import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
+import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
 import 'id_card_request_screen.dart';
@@ -26,6 +29,7 @@ class _ProfileScreenState extends State<ProfileScreen>
   late final AnimationController _flipController;
   late final Animation<double> _flipAnimation;
   bool _showFront = true;
+  int _profileTab = 0; // 0: Overview, 1: ID Card
   bool _isUploadingAvatar = false;
   bool _isUploadingDoc = false;
   List<Map<String, dynamic>> _affiliations = [];
@@ -272,209 +276,278 @@ class _ProfileScreenState extends State<ProfileScreen>
 
           return Scaffold(
             backgroundColor: colors.canvas,
-            appBar: AppBar(
-              title: Text(
-                isAdmin
-                    ? (isDeptAdmin
-                        ? AppLocale.pick('Department Head ID', 'বিভাগীয় প্রধান আইডি')
-                        : AppLocale.pick('Digital Admin ID', 'ডিজিটাল অ্যাডমিন আইডি'))
-                    : AppLocale.pick('Digital Student ID', 'ডিজিটাল শিক্ষার্থী আইডি'),
-              ),
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.flip_camera_android_outlined),
-                tooltip: 'Flip ID Card',
-                onPressed: _toggleFlip,
-              ),
-              IconButton(
-                icon: const Icon(Icons.share_outlined),
-                tooltip: 'Share Card',
-                onPressed: () {
-                  AppHaptics.light();
-                  Clipboard.setData(
-                    ClipboardData(
-                      text: 'UNICAMPUS:ID:${user.campusId}:${user.id}',
-                    ),
-                  );
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        isAdmin
-                            ? 'Admin ID link copied to clipboard'
-                            : 'Student ID link copied to clipboard',
+            appBar: UcSubAppBar(
+              title: AppLocale.pick('Profile', 'প্রোফাইল'),
+              actions: [
+                UcAppBarAction(
+                  icon: Icons.share_outlined,
+                  tooltip: 'Share ID',
+                  onTap: () {
+                    Clipboard.setData(
+                      ClipboardData(
+                        text: 'UNICAMPUS:ID:${user.campusId}:${user.id}',
                       ),
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(AppSpacing.lg),
-            child: Column(
-              children: [
-                // 3D Flippable Digital Identity Card
-                GestureDetector(
-                  onTap: _toggleFlip,
-                  child: AnimatedBuilder(
-                    animation: _flipAnimation,
-                    builder: (context, child) {
-                      final angle = _flipAnimation.value * pi;
-                      final isUnder = _flipAnimation.value >= 0.5;
-
-                      return Transform(
-                        transform: Matrix4.identity()
-                          ..setEntry(3, 2, 0.0012)
-                          ..rotateY(angle),
-                        alignment: Alignment.center,
-                        child: isUnder
-                            ? Transform(
-                                transform: Matrix4.identity()..rotateY(pi),
-                                alignment: Alignment.center,
-                                child: UcAcademicIdCard(
-                                  user: user,
-                                  showFront: false,
-                                ),
-                              )
-                            : UcAcademicIdCard(
-                                user: user,
-                                showFront: true,
-                                onAvatarTap: () => _pickAndUploadAvatar(user),
-                              ),
-                      );
-                    },
+                    );
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          isAdmin
+                              ? 'Admin ID link copied'
+                              : 'Student ID link copied',
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Column(
+                children: [
+                  UcSegmentedTabs(
+                    tabs: [
+                      AppLocale.pick('Overview', 'তথ্য'),
+                      AppLocale.pick('Digital ID', 'ডিজিটাল আইডি'),
+                    ],
+                    selectedIndex: _profileTab,
+                    onSelected: (idx) => setState(() => _profileTab = idx),
                   ),
-                ),
-                const SizedBox(height: AppSpacing.sm),
+                  const SizedBox(height: AppSpacing.lg),
 
-                // Hint Pill
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.touch_app_outlined,
-                        size: 14, color: colors.fgMuted),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        _showFront
-                            ? 'Tap card to view Library Barcode & Wallet Pass ↺'
-                            : (isAdmin
-                                ? 'Tap card to view Admin Front ID ↻'
-                                : 'Tap card to view Student Front ID ↻'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                  if (_profileTab == 0) ...[
+                    // Clean Consumer Profile Header (Google / Instagram style)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(AppSpacing.lg),
+                      decoration: BoxDecoration(
+                        color: colors.surface,
+                        borderRadius: BorderRadius.circular(AppRadius.xl),
+                        border: Border.all(color: colors.line),
+                      ),
+                      child: Column(
+                        children: [
+                          GestureDetector(
+                            onTap: () => _pickAndUploadAvatar(user),
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                UcAvatar(
+                                  name: user.name,
+                                  imageUrl: user.avatarUrl,
+                                  size: 76,
+                                ),
+                                Positioned(
+                                  right: -2,
+                                  bottom: -2,
+                                  child: Container(
+                                    width: 28,
+                                    height: 28,
+                                    decoration: BoxDecoration(
+                                      color: colors.surface,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: colors.line),
+                                    ),
+                                    child: _isUploadingAvatar
+                                        ? Padding(
+                                            padding: const EdgeInsets.all(6),
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: colors.brand,
+                                            ),
+                                          )
+                                        : Icon(
+                                            Icons.camera_alt_outlined,
+                                            size: 14,
+                                            color: colors.fgMuted,
+                                          ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                          Text(
+                            user.name.isNotEmpty ? user.name : 'Campus Member',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.3,
+                              color: colors.fg,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${isAdmin ? (isDeptAdmin ? 'Department Admin' : 'Administrator') : (user.departmentCode?.isNotEmpty == true ? user.departmentCode! : user.department)} · ${user.campusId.isNotEmpty ? user.campusId : '—'}',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.fgMuted,
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.md),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: UcButton(
+                                  label: 'Digital ID',
+                                  height: 44,
+                                  icon: const Icon(
+                                    Icons.badge_outlined,
+                                    size: 18,
+                                  ),
+                                  onPressed: () =>
+                                      setState(() => _profileTab = 1),
+                                ),
+                              ),
+                              if (!isAdmin) ...[
+                                const SizedBox(width: AppSpacing.sm),
+                                Expanded(
+                                  child: UcButton(
+                                    label: 'Physical ID',
+                                    height: 44,
+                                    variant: UcButtonVariant.secondary,
+                                    icon: const Icon(
+                                      Icons.credit_card_outlined,
+                                      size: 18,
+                                    ),
+                                    onPressed: () {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              const IdCardRequestScreen(),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.lg),
+                    const SizedBox(height: AppSpacing.md),
 
-                // Action Buttons
-                Row(
-                  children: [
-                    Expanded(
-                      child: UcButton(
-                        label: 'Flip Card',
-                        icon: const Icon(Icons.sync, size: 18),
-                        variant: UcButtonVariant.secondary,
-                        onPressed: _toggleFlip,
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(
-                      child: UcButton(
-                        label: 'Add to Wallet',
-                        icon: const Icon(Icons.wallet, size: 18),
-                        onPressed: () {
-                          AppHaptics.success();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                isAdmin
-                                    ? 'Admin Pass added to Apple / Google Wallet!'
-                                    : 'Student Pass added to Apple / Google Wallet!',
+                    if (_assetsError != null) ...[
+                      UcCard(
+                        backgroundColor: colors.dangerSoft,
+                        borderColor: colors.danger,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.md,
+                          vertical: AppSpacing.sm,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.error_outline,
+                                size: 18, color: colors.danger),
+                            const SizedBox(width: AppSpacing.sm),
+                            Expanded(
+                              child: Text(
+                                _assetsError!,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.danger,
+                                ),
                               ),
                             ),
+                            TextButton(
+                              onPressed: _loadLiveProfileAssets,
+                              child: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                    ],
+
+                    // Academic / Administrative Registry Information
+                    _buildAcademicRegistryCard(colors, user),
+                    if (!isAdmin) ...[
+                      const SizedBox(height: AppSpacing.md),
+                      _buildAffiliationsCard(colors, user),
+                    ],
+                    const SizedBox(height: AppSpacing.md),
+                    _buildContactDetailsCard(context, colors, user),
+                    if (!isAdmin) ...[
+                      const SizedBox(height: AppSpacing.md),
+                      _buildAcademicDocumentsCard(context, colors, user),
+                    ],
+                  ] else ...[
+                    // Focused CR80 Digital ID Studio (matching Web AcademicIdCard)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 310),
+                      child: UcSegmentedTabs(
+                        tabs: const ['Front Side', 'Back Side'],
+                        selectedIndex: _showFront ? 0 : 1,
+                        height: 40,
+                        onSelected: (idx) {
+                          if ((idx == 0) != _showFront) {
+                            _toggleFlip();
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    GestureDetector(
+                      onTap: _toggleFlip,
+                      child: AnimatedBuilder(
+                        animation: _flipAnimation,
+                        builder: (context, child) {
+                          final angle = _flipAnimation.value * pi;
+                          final isUnder = _flipAnimation.value >= 0.5;
+
+                          return Transform(
+                            transform: Matrix4.identity()
+                              ..setEntry(3, 2, 0.0012)
+                              ..rotateY(angle),
+                            alignment: Alignment.center,
+                            child: isUnder
+                                ? Transform(
+                                    transform: Matrix4.identity()..rotateY(pi),
+                                    alignment: Alignment.center,
+                                    child: UcAcademicIdCard(
+                                      user: user,
+                                      showFront: false,
+                                    ),
+                                  )
+                                : UcAcademicIdCard(
+                                    user: user,
+                                    showFront: true,
+                                    onAvatarTap: () =>
+                                        _pickAndUploadAvatar(user),
+                                  ),
                           );
                         },
                       ),
                     ),
+                    if (!isAdmin) ...[
+                      const SizedBox(height: AppSpacing.lg),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 310),
+                        child: UcButton(
+                          label: 'Request Physical ID',
+                          width: double.infinity,
+                          height: 44,
+                          variant: UcButtonVariant.secondary,
+                          icon: const Icon(Icons.credit_card_outlined, size: 18),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const IdCardRequestScreen(),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   ],
-                ),
-                if (!isAdmin) ...[
-                  const SizedBox(height: AppSpacing.md),
-                  UcButton(
-                    label: 'Print / Reissue Physical ID',
-                    width: double.infinity,
-                    height: 44,
-                    variant: UcButtonVariant.secondary,
-                    icon: const Icon(Icons.credit_card_outlined, size: 18),
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const IdCardRequestScreen(),
-                        ),
-                      );
-                    },
-                  ),
+                  const SizedBox(height: AppSpacing.xxl),
                 ],
-                const SizedBox(height: AppSpacing.xl),
-                if (_assetsError != null) ...[
-                  UcCard(
-                    backgroundColor: colors.dangerSoft,
-                    borderColor: colors.danger,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.md,
-                      vertical: AppSpacing.sm,
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.error_outline,
-                            size: 18, color: colors.danger),
-                        const SizedBox(width: AppSpacing.sm),
-                        Expanded(
-                          child: Text(
-                            _assetsError!,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: colors.danger,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _loadLiveProfileAssets,
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-
-                // Academic / Administrative Registry Information
-                _buildAcademicRegistryCard(colors, user),
-                if (!isAdmin) ...[
-                  const SizedBox(height: AppSpacing.md),
-
-                  // Campus Affiliations
-                  _buildAffiliationsCard(colors, user),
-                ],
-                const SizedBox(height: AppSpacing.md),
-
-                // Contact & Emergency Details
-                _buildContactDetailsCard(context, colors, user),
-                if (!isAdmin) ...[
-                  const SizedBox(height: AppSpacing.md),
-
-                  // Academic Documents Vault
-                  _buildAcademicDocumentsCard(context, colors, user),
-                ],
-                const SizedBox(height: AppSpacing.xxl),
-              ],
+              ),
             ),
-          ),
-        );
+          );
       },
     ),
     );

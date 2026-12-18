@@ -767,8 +767,8 @@ export default function AdminResultsPage() {
                   <Award className="w-3.5 h-3.5" />
                   <span>
                     {printLang === "bn"
-                      ? `${activeExam?.name || "বার্ষিক পরীক্ষা"} — প্রগ্রেস রিপোর্ট`
-                      : `${activeExam?.name || "Annual Exam"} — Progress Report`}
+                      ? `${activeExam?.name || "বার্ষিক পরীক্ষা"} · প্রগ্রেস রিপোর্ট`
+                      : `${activeExam?.name || "Annual Exam"} · Progress Report`}
                   </span>
                 </div>
               </div>

@@ -69,6 +69,9 @@ jobs:
       - name: Get Flutter packages
         run: flutter pub get
 
+      - name: Ensure placeholder .env asset for analysis
+        run: test -f .env || touch .env
+
       - name: Analyze Dart code
         run: flutter analyze
 

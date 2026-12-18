@@ -200,7 +200,7 @@ export function IdCardPrintQueue({
       <Modal
         open={Boolean(previewReq)}
         onClose={() => setPreviewReq(null)}
-        title="Print Preview — Official Academic ID Card"
+        title="Print Preview: Official Academic ID Card"
         description={
           previewReq
             ? `Request ${previewReq.id} · ${previewReq.departmentName}`

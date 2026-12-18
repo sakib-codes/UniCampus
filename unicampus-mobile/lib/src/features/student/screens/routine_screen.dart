@@ -251,13 +251,10 @@ class _RoutineScreenState extends State<RoutineScreen> {
         final safeIdx = matchIdx >= 0 ? matchIdx : 0;
         final currentDay = days[safeIdx];
         final isLive = SupabaseService.instance.isLiveMode;
-        final daySlots = isLive
-            ? _liveRoutines
-                .where((r) => r.dayOfWeek == currentDay.dayOfWeek)
-                .toList()
-            : MockData.todayRoutine
-                .where((r) => r.dayOfWeek == currentDay.dayOfWeek)
-                .toList();
+        final allSlots = isLive ? _liveRoutines : MockData.todayRoutine;
+        final daySlots = allSlots
+            .where((r) => r.dayOfWeek == currentDay.dayOfWeek)
+            .toList();
         final dayHours = RoutineScreen.computeTotalHours(daySlots);
 
         return Scaffold(
@@ -270,7 +267,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                   children: [
                     const SizedBox(height: AppSpacing.md),
                     // 1. Weekday Pill Strip
-                    _buildWeekdayPillStrip(colors, days, safeIdx),
+                    _buildWeekdayPillStrip(colors, days, safeIdx, allSlots),
                     const SizedBox(height: AppSpacing.md),
 
                     // 2. Mode Switch: Classes vs Peer Circles
@@ -344,7 +341,92 @@ class _RoutineScreenState extends State<RoutineScreen> {
     AppColors colors,
     List<_DayInfo> days,
     int safeIdx,
+    List<RoutineSlot> allSlots,
   ) {
+    Widget buildDayTile(int index, {double? fixedWidth}) {
+      final day = days[index];
+      final isSelected = index == safeIdx;
+      final hasClasses = allSlots.any((r) => r.dayOfWeek == day.dayOfWeek);
+
+      return Material(
+        color: isSelected ? colors.brandFill : colors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          onTap: () {
+            AppHaptics.selection();
+            setState(() {
+              _hasUserSelectedDay = true;
+              _selectedDayOfWeek = day.dayOfWeek;
+            });
+          },
+          child: Container(
+            width: fixedWidth,
+            height: 68,
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(
+                color: isSelected ? colors.brandFill : colors.line,
+                width: 1.0,
+              ),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  day.shortName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isSelected ? Colors.white70 : colors.fgMuted,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${day.dateNumber}',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: isSelected ? Colors.white : colors.fg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 3),
+                if (hasClasses)
+                  Container(
+                    width: 4,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: isSelected ? Colors.white : colors.brand,
+                      shape: BoxShape.circle,
+                    ),
+                  )
+                else
+                  const SizedBox(height: 4),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (days.length <= 6) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+        child: Row(
+          children: [
+            for (var i = 0; i < days.length; i++) ...[
+              Expanded(child: buildDayTile(i)),
+              if (i < days.length - 1) const SizedBox(width: AppSpacing.sm),
+            ],
+          ],
+        ),
+      );
+    }
+
     return SizedBox(
       height: 68,
       child: ListView.separated(
@@ -352,69 +434,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
         scrollDirection: Axis.horizontal,
         itemCount: days.length,
         separatorBuilder: (context, index) => const SizedBox(width: AppSpacing.sm),
-        itemBuilder: (context, index) {
-          final day = days[index];
-          final isSelected = index == safeIdx;
-
-          return Material(
-            color: isSelected ? colors.brand : colors.surface,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              onTap: () {
-                AppHaptics.selection();
-                setState(() {
-                  _hasUserSelectedDay = true;
-                  _selectedDayOfWeek = day.dayOfWeek;
-                });
-              },
-              child: Container(
-                width: 58,
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(
-                    color: isSelected ? colors.brand : colors.line,
-                    width: 1.0,
-                  ),
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      day.shortName,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: isSelected ? Colors.white70 : colors.fgMuted,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${day.dateNumber}',
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: isSelected ? Colors.white : colors.fg,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Container(
-                      width: 4,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: isSelected ? Colors.white : colors.brand,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
+        itemBuilder: (context, index) => buildDayTile(index, fixedWidth: 58),
       ),
     );
   }
@@ -436,7 +456,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-              'No live classroom URL configured — opening course materials'),
+              'No live classroom URL configured. Opening course materials.'),
         ),
       );
       Navigator.push(
@@ -451,7 +471,6 @@ class _RoutineScreenState extends State<RoutineScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
@@ -534,7 +553,6 @@ class _RoutineScreenState extends State<RoutineScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
@@ -564,11 +582,48 @@ class _RoutineScreenState extends State<RoutineScreen> {
           if (slots.isEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: AppSpacing.md),
-              child: UcCard(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                child: Text(
-                  'No classes scheduled for this day.',
-                  style: TextStyle(fontSize: 13, color: colors.fgMuted),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.lg,
+                  vertical: AppSpacing.xl,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.xl),
+                  border: Border.all(color: colors.line),
+                ),
+                child: Column(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: colors.surface2,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                      ),
+                      child: Icon(
+                        Icons.event_available_outlined,
+                        size: 22,
+                        color: colors.fgMuted,
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm + 2),
+                    Text(
+                      'Free Day',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'No classes scheduled for this day.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 13, color: colors.fgMuted),
+                    ),
+                  ],
                 ),
               ),
             )
@@ -765,21 +820,38 @@ class _RoutineScreenState extends State<RoutineScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Expanded(
-                      child: Text(
-                        'Section Swap Requests',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: colors.fg,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Section Swap Requests',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: colors.fg,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _swapRequests.isEmpty
+                                ? 'No active requests · Need a different section?'
+                                : '${_swapRequests.length} active request(s)',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.fgMuted,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: AppSpacing.sm),
                     UcButton(
                       label: 'Request Swap',
-                      height: 34,
+                      height: 38,
                       variant: UcButtonVariant.secondary,
                       onPressed: () => _showSectionSwapSheet(colors, slots),
                     ),
@@ -1124,7 +1196,6 @@ class _RoutineScreenState extends State<RoutineScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
@@ -1251,7 +1322,7 @@ class _SectionSwapSheetState extends State<_SectionSwapSheet> {
                   controller: _manualCourseCtrl,
                   decoration: InputDecoration(
                     labelText: 'Course Code',
-                    hintText: 'No scheduled courses — enter course code',
+                    hintText: 'No scheduled courses. Enter course code',
                     filled: true,
                     fillColor: colors.surface2,
                     border: OutlineInputBorder(

@@ -498,7 +498,7 @@ export function DepartmentModals({
     () =>
       enabledPrograms.map((p) => ({
         value: p.id,
-        label: `${p.short_label} — ${p.name}`,
+        label: `${p.short_label} · ${p.name}`,
       })),
     [enabledPrograms]
   );
@@ -1331,8 +1331,8 @@ export function DepartmentModals({
                                 }
                                 title={
                                   isOpenCredit
-                                    ? "Open Credit (Advisable) — click to switch to Closed (Fixed)"
-                                    : "Closed Credit (Fixed) — click to switch to Open Credit"
+                                    ? "Open Credit (Advisable). Click to switch to Closed (Fixed)."
+                                    : "Closed Credit (Fixed). Click to switch to Open Credit."
                                 }
                                 aria-label={`Toggle credit mode for ${course.code}: currently ${
                                   isOpenCredit ? "Open" : "Closed"

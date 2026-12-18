@@ -21,7 +21,7 @@ export const metadata: Metadata = {
     template: "%s · UniCampus",
   },
   description:
-    "Unified academic workspace for students, faculty, and university administrators — routine, attendance, grades, notices, and campus communication.",
+    "Unified academic workspace for students, faculty, and university administrators: routine, attendance, grades, notices, and campus communication.",
   openGraph: {
     title: "UniCampus",
     description:

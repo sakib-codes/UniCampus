@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -12,9 +14,11 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_loading_indicator.dart';
-import '../../../widgets/common/uc_chip_bar.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
+import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../auth/controllers/auth_controller.dart';
+import 'moneybag_checkout_screen.dart';
 
 class StudentPaymentsScreen extends StatefulWidget {
   final UserProfile? userOverride;
@@ -25,9 +29,11 @@ class StudentPaymentsScreen extends StatefulWidget {
   State<StudentPaymentsScreen> createState() => _StudentPaymentsScreenState();
 }
 
-class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
+class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
+    with WidgetsBindingObserver {
   int _tabIndex = 0; // 0: Invoices & Dues, 1: Payment History, 2: Gateway Guide
   bool _loading = false;
+  bool _awaitingExternalCheckout = false;
   String? _error;
   String? _bannerStatus; // 'success' | 'warning' | 'failed'
   String? _bannerTitle;
@@ -45,7 +51,17 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadData();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _awaitingExternalCheckout) {
+      _awaitingExternalCheckout = false;
+      unawaited(closeInAppWebView().catchError((_) {}));
+      _loadData();
+    }
   }
 
   @override
@@ -58,6 +74,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _paymentsSub?.cancel();
     super.dispose();
   }
@@ -99,14 +116,27 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
           .map(StudentPaymentRecord.fromSupabase)
           .toList();
 
+      final reconciled = StudentPaymentRecord.reconcileInvoices(
+        invRows,
+        payRows,
+        fallbackSemester: _user.semesterName ?? 'Current Semester',
+      );
       setState(() {
         _rawInvoices = invRows;
         _payments = payRows;
-        _reconciledInvoices = StudentPaymentRecord.reconcileInvoices(
-          _rawInvoices,
-          _payments,
-          fallbackSemester: _user.semesterName ?? 'Current Semester',
-        );
+        _reconciledInvoices = reconciled;
+        if (_bannerStatus == 'warning' && _bannerInvoice != null) {
+          final updated = reconciled
+              .where((i) => i.invoiceNo == _bannerInvoice!.invoiceNo)
+              .firstOrNull;
+          if (updated != null && updated.isPaid) {
+            _bannerStatus = 'success';
+            _bannerTitle = 'Payment Verified';
+            _bannerMessage =
+                'Your Moneybag payment for ${updated.invoiceNo} has been verified and settled.';
+            _bannerInvoice = updated;
+          }
+        }
       });
 
       await _paymentsSub?.cancel();
@@ -164,6 +194,41 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   double get _totalDue =>
       _reconciledInvoices.fold<double>(0.0, (s, i) => s + i.dueAmount);
 
+  Widget _sheetMetaRow(
+    AppColors colors,
+    String label,
+    String value, {
+    bool mono = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 13, color: colors.fgMuted),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colors.fg,
+                fontFamily: mono ? 'monospace' : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   String _formatBdt(double amount) {
     final rounded = amount.round();
     final str = rounded.toString();
@@ -220,7 +285,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                           child: Container(
                             width: 36,
                             height: 4,
-                            margin: const EdgeInsets.only(bottom: AppSpacing.md),
+                            margin: const EdgeInsets.only(bottom: AppSpacing.sm),
                             decoration: BoxDecoration(
                               color: colors.line,
                               borderRadius: BorderRadius.circular(2),
@@ -229,40 +294,46 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                         ),
                         Row(
                           children: [
-                            Icon(
-                              Icons.lock_outline,
-                              size: 18,
-                              color: colors.brand,
-                            ),
-                            const SizedBox(width: AppSpacing.xs),
                             Expanded(
                               child: Text(
                                 isLive ? 'Confirm Payment' : 'Demo Checkout',
-                                style: AppTypography.screenTitle(ctx),
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: -0.3,
+                                  color: colors.fg,
+                                ),
                               ),
                             ),
-                            const SizedBox(width: AppSpacing.sm),
-                            const UcBadge(
-                              label: 'Moneybag',
-                              variant: UcBadgeVariant.brand,
+                            IconButton(
+                              tooltip: 'Close',
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              style: IconButton.styleFrom(
+                                backgroundColor: colors.surface2,
+                                foregroundColor: colors.fgMuted,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: AppRadius.roundedMd,
+                                ),
+                              ),
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () => Navigator.of(ctx).pop(),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${invoice.termLabel} • Due ${invoice.dueDate}',
-                          style: AppTypography.metadata(ctx),
-                        ),
                         const SizedBox(height: AppSpacing.md),
-                        UcCard(
-                          backgroundColor: colors.surface2,
-                          padding: const EdgeInsets.all(AppSpacing.md),
+                        Center(
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Total Payable',
-                                style: AppTypography.metadata(ctx),
+                                'Total Due',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: colors.fgMuted,
+                                ),
                               ),
                               const SizedBox(height: 4),
                               Text(
@@ -271,122 +342,61 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.metric(
                                   ctx,
-                                  fontSize: 24,
+                                  fontSize: 30,
                                   color: colors.fg,
                                 ),
-                              ),
-                              Divider(
-                                height: AppSpacing.lg,
-                                thickness: 1,
-                                color: colors.line,
-                              ),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    'Student',
-                                    style: AppTypography.metadata(ctx),
-                                  ),
-                                  const SizedBox(width: AppSpacing.sm),
-                                  Flexible(
-                                    child: Text(
-                                      _user.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: colors.fg,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    'Invoice',
-                                    style: AppTypography.metadata(ctx),
-                                  ),
-                                  const SizedBox(width: AppSpacing.sm),
-                                  Text(
-                                    invoice.invoiceNo,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontFamily: 'monospace',
-                                      color: colors.fg,
-                                    ),
-                                  ),
-                                ],
                               ),
                             ],
                           ),
                         ),
-                        const SizedBox(height: AppSpacing.md),
-                        if (isLive) ...[
-                          if (supabase.hasApiBaseUrl) ...[
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: const [
-                                'Cards',
-                                'bKash',
-                                'Nagad',
-                                'Net Banking',
-                              ]
-                                  .map(
-                                    (c) => Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: colors.surface2,
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(color: colors.line),
-                                      ),
-                                      child: Text(
-                                        c,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w500,
-                                          color: colors.fgMuted,
-                                        ),
-                                      ),
-                                    ),
-                                  )
-                                  .toList(),
-                            ),
-                            const SizedBox(height: AppSpacing.sm),
-                            Row(
-                              children: [
-                                Icon(
-                                  Icons.verified_user_outlined,
-                                  size: 16,
-                                  color: colors.success,
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    'Verified server-side before your official receipt is issued.',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: colors.fgMuted,
-                                    ),
-                                  ),
+                        const SizedBox(height: AppSpacing.lg),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.surface2,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: colors.line),
+                          ),
+                          child: Column(
+                            children: [
+                              _sheetMetaRow(colors, 'Student', _user.name),
+                              Divider(height: 1, thickness: 1, color: colors.line),
+                              _sheetMetaRow(colors, 'Term', invoice.termLabel),
+                              Divider(height: 1, thickness: 1, color: colors.line),
+                              _sheetMetaRow(
+                                colors,
+                                'Invoice',
+                                invoice.invoiceNo,
+                                mono: true,
+                              ),
+                              Divider(height: 1, thickness: 1, color: colors.line),
+                              _sheetMetaRow(colors, 'Due Date', invoice.dueDate),
+                              if (isLive) ...[
+                                Divider(
+                                    height: 1, thickness: 1, color: colors.line),
+                                _sheetMetaRow(
+                                  colors,
+                                  'Method',
+                                  'Moneybag · Cards, bKash, Nagad',
                                 ),
                               ],
-                            ),
-                            const SizedBox(height: AppSpacing.md),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.lg),
+                        if (isLive) ...[
+                          if (supabase.hasApiBaseUrl) ...[
                             UcButton(
-                              label: 'Pay ${_formatBdt(invoice.dueAmount)} via Moneybag',
+                              label: 'Pay ${_formatBdt(invoice.dueAmount)}',
                               width: double.infinity,
                               isLoading: settling,
-                              icon: const Icon(Icons.open_in_new, size: 18),
+                              icon: const Icon(
+                                Icons.lock_outline_rounded,
+                                size: 17,
+                              ),
                               onPressed: () async {
                                 if (settling) return;
                                 setSheetState(() => settling = true);
@@ -417,16 +427,79 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                                       'Moneybag checkout URL was not returned.',
                                     );
                                   }
+                                  final canUseInAppWebView = !kIsWeb &&
+                                      (Platform.isAndroid || Platform.isIOS);
+                                  if (canUseInAppWebView) {
+                                    if (!ctx.mounted) return;
+                                    Navigator.pop(ctx);
+                                    if (!mounted) return;
+                                    final outcome = await Navigator.of(context)
+                                        .push<MoneybagCheckoutResult>(
+                                      MaterialPageRoute(
+                                        fullscreenDialog: true,
+                                        builder: (_) => MoneybagCheckoutScreen(
+                                          checkoutUrl: redirectUrl,
+                                          invoiceNo: invoice.invoiceNo,
+                                          amountLabel:
+                                              _formatBdt(invoice.dueAmount),
+                                        ),
+                                      ),
+                                    );
+                                    if (!mounted) return;
+                                    if (outcome != null) {
+                                      if (outcome.isSuccess) {
+                                        AppHaptics.success();
+                                        setState(() {
+                                          _bannerStatus = 'success';
+                                          _bannerTitle = 'Payment Verified';
+                                          _bannerMessage =
+                                              'Your Moneybag payment for ${invoice.invoiceNo} has been verified and settled.';
+                                          _bannerRef = outcome.transactionId ??
+                                              invoice.invoiceNo;
+                                          _bannerInvoice = invoice;
+                                        });
+                                      } else if (outcome.isCancelled) {
+                                        setState(() {
+                                          _bannerStatus = 'warning';
+                                          _bannerTitle = 'Payment Cancelled';
+                                          _bannerMessage =
+                                              'You cancelled the Moneybag checkout for ${invoice.invoiceNo}. No funds were deducted.';
+                                          _bannerRef = invoice.invoiceNo;
+                                          _bannerInvoice = invoice;
+                                        });
+                                      } else {
+                                        setState(() {
+                                          _bannerStatus = 'failed';
+                                          _bannerTitle = 'Payment Failed';
+                                          _bannerMessage =
+                                              'Moneybag could not complete this payment. Please try again.';
+                                          _bannerRef = outcome.transactionId ??
+                                              invoice.invoiceNo;
+                                          _bannerInvoice = invoice;
+                                        });
+                                      }
+                                    }
+                                    await _loadData();
+                                    return;
+                                  }
+
                                   final uri = Uri.parse(redirectUrl);
-                                  final launched = await launchUrl(
+                                  var launched = await launchUrl(
                                     uri,
-                                    mode: LaunchMode.externalApplication,
+                                    mode: LaunchMode.inAppBrowserView,
                                   );
+                                  if (!launched) {
+                                    launched = await launchUrl(
+                                      uri,
+                                      mode: LaunchMode.externalApplication,
+                                    );
+                                  }
                                   if (!launched) {
                                     throw StateError(
                                       'Could not open Moneybag checkout in browser.',
                                     );
                                   }
+                                  _awaitingExternalCheckout = true;
                                   if (!ctx.mounted) return;
                                   Navigator.pop(ctx);
                                   if (!mounted) return;
@@ -786,16 +859,8 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
 
     return Scaffold(
       backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Tuition & Payments'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh invoices',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadData,
-          ),
-        ],
+      appBar: UcSubAppBar(
+        title: 'Tuition & Payments',
       ),
       body: SafeArea(
         child: RefreshIndicator(
@@ -885,17 +950,15 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                 ),
               ),
               SliverToBoxAdapter(
-                child: UcChipBar(
-                  chips: const [
-                    'Invoices & Dues',
-                    'Payment History',
-                    'Gateway Guide',
-                  ],
-                  selectedIndex: _tabIndex,
-                  onSelected: (idx) {
-                    AppHaptics.selection();
-                    setState(() => _tabIndex = idx);
-                  },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+                  child: UcSegmentedTabs(
+                    tabs: const ['Invoices', 'History', 'Guide'],
+                    selectedIndex: _tabIndex,
+                    onSelected: (idx) {
+                      setState(() => _tabIndex = idx);
+                    },
+                  ),
                 ),
               ),
               const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
@@ -1070,82 +1133,94 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
   }
 
   Widget _buildKpiStrip(AppColors colors) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isNarrow = constraints.maxWidth < 340;
-        final cards = [
-          _kpiTile(
-            context,
-            'Total Billed',
-            _formatBdt(_totalBilled),
-            colors.fg,
-          ),
-          _kpiTile(
-            context,
-            'Total Paid',
-            _formatBdt(_totalPaid),
-            colors.success,
-          ),
-          _kpiTile(
-            context,
-            'Outstanding Due',
-            _formatBdt(_totalDue),
-            _totalDue > 0 ? colors.danger : colors.success,
-          ),
-        ];
-
-        if (isNarrow) {
-          return Column(
-            children: [
-              for (var i = 0; i < cards.length; i++) ...[
-                cards[i],
-                if (i < cards.length - 1) const SizedBox(height: AppSpacing.sm),
-              ],
-            ],
-          );
-        }
-
-        return Row(
-          children: [
-            Expanded(child: cards[0]),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(child: cards[1]),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(child: cards[2]),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _kpiTile(
-    BuildContext context,
-    String label,
-    String value,
-    Color valueColor,
-  ) {
-    final colors = context.appColors;
-    return UcCard(
-      padding: const EdgeInsets.all(AppSpacing.md),
+    final hasDue = _totalDue > 0;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        border: Border.all(color: colors.line),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11, color: colors.fgMuted),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Outstanding Balance',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: colors.fgMuted,
+                  ),
+                ),
+              ),
+              UcBadge(
+                label: hasDue ? 'Payment Due' : 'All Paid',
+                variant:
+                    hasDue ? UcBadgeVariant.warning : UcBadgeVariant.success,
+              ),
+            ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 6),
           Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            _formatBdt(_totalDue),
             style: AppTypography.metric(
               context,
-              fontSize: 15,
-              color: valueColor,
+              fontSize: 28,
+              color: hasDue ? colors.fg : colors.success,
             ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Divider(height: 1, thickness: 1, color: colors.line),
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Total Billed',
+                      style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatBdt(_totalBilled),
+                      style: AppTypography.metric(
+                        context,
+                        fontSize: 14,
+                        color: colors.fg,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(width: 1, height: 28, color: colors.line),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Total Paid',
+                      style: TextStyle(fontSize: 11, color: colors.fgMuted),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatBdt(_totalPaid),
+                      style: AppTypography.metric(
+                        context,
+                        fontSize: 14,
+                        color: colors.success,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1176,81 +1251,91 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                   ? UcBadgeVariant.danger
                   : UcBadgeVariant.warning);
 
-          return UcCard(
+          return Container(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            decoration: BoxDecoration(
+              color: colors.surface,
+              borderRadius: BorderRadius.circular(AppRadius.xl),
+              border: Border.all(color: colors.line),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: AppSpacing.xs,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      inv.invoiceNo,
-                      style: AppTypography.monospace(
-                        context,
-                        fontSize: 12,
-                        color: colors.brand,
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            inv.termLabel,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.2,
+                              color: colors.fg,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${inv.invoiceNo} · Due ${inv.dueDate}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.fgMuted,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    UcBadge(label: inv.status.toUpperCase(), variant: badgeVariant),
-                    UcBadge(label: inv.semesterName),
-                    if (inv.billingModel.trim().isNotEmpty)
-                      UcBadge(
-                        label: inv.billingModel == 'per_credit'
-                            ? 'PER CREDIT (${inv.enrolledCredits.toStringAsFixed(1)} CR)'
-                            : inv.billingModel.replaceAll('_', ' ').toUpperCase(),
-                        variant: UcBadgeVariant.brand,
-                      ),
+                    const SizedBox(width: AppSpacing.sm),
+                    UcBadge(
+                      label: inv.status.toUpperCase(),
+                      variant: badgeVariant,
+                    ),
                   ],
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                Text(inv.termLabel, style: AppTypography.cardTitle(context)),
-                const SizedBox(height: 2),
-                Text(
-                  'Due Date: ${inv.dueDate}',
-                  style: AppTypography.metadata(context),
                 ),
                 if (inv.lineItems.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.md),
-                  Container(
-                    padding: const EdgeInsets.all(AppSpacing.sm),
-                    decoration: BoxDecoration(
-                      color: colors.surface2,
-                      borderRadius: AppRadius.roundedMd,
-                      border: Border.all(color: colors.line),
-                    ),
-                    child: Column(
-                      children: inv.lineItems
-                          .map(
-                            (li) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 3),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      li.label,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: colors.fg,
-                                      ),
+                  Divider(height: 1, thickness: 1, color: colors.line),
+                  const SizedBox(height: AppSpacing.xs),
+                  Column(
+                    children: inv.lineItems
+                        .map(
+                          (li) => Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    li.label,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: colors.fgMuted,
                                     ),
                                   ),
-                                  Text(
-                                    _formatBdt(li.amount),
-                                    style: AppTypography.monospace(
-                                      context,
-                                      fontSize: 12,
-                                    ),
+                                ),
+                                const SizedBox(width: AppSpacing.sm),
+                                Text(
+                                  _formatBdt(li.amount),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    color: colors.fg,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                          )
-                          .toList(),
-                    ),
+                          ),
+                        )
+                        .toList(),
                   ),
                 ],
+                const SizedBox(height: AppSpacing.sm),
+                Divider(height: 1, thickness: 1, color: colors.line),
                 const SizedBox(height: AppSpacing.md),
                 Row(
                   children: [
@@ -1261,18 +1346,19 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                           Text(
                             inv.isPaid ? 'Total Settled' : 'Balance Due',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12,
                               color: colors.fgMuted,
                             ),
                           ),
+                          const SizedBox(height: 2),
                           Text(
                             _formatBdt(
                               inv.isPaid ? inv.totalAmount : inv.dueAmount,
                             ),
                             style: AppTypography.metric(
                               context,
-                              fontSize: 16,
-                              color: inv.isPaid ? colors.success : colors.danger,
+                              fontSize: 18,
+                              color: inv.isPaid ? colors.success : colors.fg,
                             ),
                           ),
                         ],
@@ -1283,15 +1369,14 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen> {
                       UcButton(
                         label: 'Pay Due',
                         height: 44,
-                        icon: const Icon(Icons.payments_outlined, size: 18),
                         onPressed: () => _openPaySheet(inv),
                       )
                     else
                       UcButton(
-                        label: 'View Receipt',
+                        label: 'Receipt',
                         height: 44,
                         variant: UcButtonVariant.secondary,
-                        icon: const Icon(Icons.receipt_outlined, size: 18),
+                        icon: const Icon(Icons.receipt_outlined, size: 17),
                         onPressed: () => _openReceiptSheet(inv),
                       ),
                   ],

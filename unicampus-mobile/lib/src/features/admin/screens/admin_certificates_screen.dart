@@ -306,7 +306,6 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
     final colors = context.appColors;
     final confirmed = await showModalBottomSheet<bool>(
       context: context,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),
@@ -716,22 +715,6 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('Certificates & Board Form'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh Registry',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _isLoading
-                ? null
-                : () {
-                    if (SupabaseService.instance.isLiveMode) {
-                      _loadLiveData();
-                    } else {
-                      setState(() {});
-                    }
-                  },
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(

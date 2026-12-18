@@ -173,10 +173,16 @@ class BottomNavBar extends StatelessWidget {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       decoration: BoxDecoration(
-                        color: colors.surface.withValues(alpha: 0.94),
+                        color: (Theme.of(context).brightness == Brightness.dark
+                                ? colors.surfaceElevated
+                                : colors.surface)
+                            .withValues(alpha: 0.96),
                         borderRadius: BorderRadius.circular(31),
                         border: Border.all(
-                          color: colors.line.withValues(alpha: 0.9),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? (Color.lerp(colors.line, colors.fg, 0.08) ??
+                                  colors.line)
+                              : colors.line.withValues(alpha: 0.9),
                           width: 1.0,
                         ),
                       ),

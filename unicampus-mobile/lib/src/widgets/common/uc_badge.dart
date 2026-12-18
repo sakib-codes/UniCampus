@@ -21,27 +21,33 @@ class UcBadge extends StatelessWidget {
 
     Color bg;
     Color fg;
+    Color border;
 
     switch (variant) {
       case UcBadgeVariant.neutral:
         bg = colors.surface2;
         fg = colors.fgMuted;
+        border = colors.line;
         break;
       case UcBadgeVariant.brand:
         bg = colors.brandSoft;
         fg = colors.brand;
+        border = colors.brand.withValues(alpha: 0.22);
         break;
       case UcBadgeVariant.success:
         bg = colors.successSoft;
         fg = colors.success;
+        border = colors.success.withValues(alpha: 0.22);
         break;
       case UcBadgeVariant.warning:
         bg = colors.warningSoft;
         fg = colors.warning;
+        border = colors.warning.withValues(alpha: 0.22);
         break;
       case UcBadgeVariant.danger:
         bg = colors.dangerSoft;
         fg = colors.danger;
+        border = colors.danger.withValues(alpha: 0.22);
         break;
     }
 
@@ -53,6 +59,7 @@ class UcBadge extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(AppRadius.xs),
+        border: Border.all(color: border, width: 1.0),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

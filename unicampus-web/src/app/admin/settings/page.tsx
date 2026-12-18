@@ -895,7 +895,7 @@ export default function AdminSettingsPage() {
                               key={day}
                               type="button"
                               aria-pressed={isHoliday}
-                              title={`${WEEKDAY_FULL_NAMES[day]} — ${isHoliday ? "Weekly Holiday" : "Working Day"}`}
+                              title={`${WEEKDAY_FULL_NAMES[day]}: ${isHoliday ? "Weekly Holiday" : "Working Day"}`}
                               onClick={() => {
                                 setSettings((prev) => {
                                   const exists = prev.weeklyHolidays.includes(day);

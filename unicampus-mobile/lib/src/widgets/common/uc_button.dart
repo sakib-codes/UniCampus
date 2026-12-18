@@ -1,7 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme.dart';
 
-enum UcButtonVariant { primary, secondary, outline, ghost, danger, dangerTonal }
+enum UcButtonVariant {
+  primary,
+  secondary,
+  outline,
+  ghost,
+  danger,
+  dangerTonal,
+  successTonal,
+}
 
 /// Calm tonal destructive style for icon-only delete and remove buttons.
 ButtonStyle ucDangerIconStyle(AppColors colors) => IconButton.styleFrom(
@@ -46,7 +54,7 @@ class UcButton extends StatelessWidget {
 
     switch (variant) {
       case UcButtonVariant.primary:
-        bg = colors.brand;
+        bg = colors.brandFill;
         fg = Colors.white;
         break;
       case UcButtonVariant.secondary:
@@ -67,10 +75,18 @@ class UcButton extends StatelessWidget {
         fg = Colors.white;
         break;
       case UcButtonVariant.dangerTonal:
-        bg = colors.danger.withValues(alpha: 0.10);
+        bg = colors.dangerSoft;
         fg = colors.danger;
         border = BorderSide(
-          color: colors.danger.withValues(alpha: 0.28),
+          color: colors.danger.withValues(alpha: 0.25),
+          width: 1.0,
+        );
+        break;
+      case UcButtonVariant.successTonal:
+        bg = colors.successSoft;
+        fg = colors.success;
+        border = BorderSide(
+          color: colors.success.withValues(alpha: 0.25),
           width: 1.0,
         );
         break;
@@ -113,25 +129,9 @@ class UcButton extends StatelessWidget {
       ],
     );
 
-    final showPrimaryShadow =
-        variant == UcButtonVariant.primary && onPressed != null;
-
-    return Container(
+    return SizedBox(
       height: height,
       width: width,
-      decoration: showPrimaryShadow
-          ? BoxDecoration(
-              borderRadius: BorderRadius.circular(borderRadius),
-              boxShadow: [
-                BoxShadow(
-                  color: colors.brand.withValues(alpha: 0.24),
-                  blurRadius: 14,
-                  spreadRadius: -2,
-                  offset: const Offset(0, 5),
-                ),
-              ],
-            )
-          : null,
       child: Material(
         color: onPressed == null ? bg.withValues(alpha: 0.5) : bg,
         shape: RoundedRectangleBorder(
@@ -143,8 +143,12 @@ class UcButton extends StatelessWidget {
           onTap: (isLoading || onPressed == null) ? null : onPressed,
           splashColor: variant == UcButtonVariant.primary ||
                   variant == UcButtonVariant.danger
-              ? Colors.white.withValues(alpha: 0.18)
-              : colors.brandSoft,
+              ? Colors.white.withValues(alpha: 0.16)
+              : variant == UcButtonVariant.dangerTonal
+                  ? colors.danger.withValues(alpha: 0.12)
+                  : variant == UcButtonVariant.successTonal
+                      ? colors.success.withValues(alpha: 0.12)
+                      : colors.brandSoft,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
             child: Center(

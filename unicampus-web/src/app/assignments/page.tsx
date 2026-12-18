@@ -407,7 +407,7 @@ export default function StudentAssignmentsPage() {
           {isViewingGradedSubmission && activeExistingSubmission && (
             <div className="p-3 rounded-xl bg-success-light border border-success/25 text-xs space-y-1">
               <div className="font-semibold text-success">
-                Graded ({activeExistingSubmission.marks} / {activeAssignment?.maxMarks}) — Submission Locked
+                Graded ({activeExistingSubmission.marks} / {activeAssignment?.maxMarks}) · Submission Locked
               </div>
               {activeExistingSubmission.feedback && (
                 <p className="text-fg-muted">{activeExistingSubmission.feedback}</p>

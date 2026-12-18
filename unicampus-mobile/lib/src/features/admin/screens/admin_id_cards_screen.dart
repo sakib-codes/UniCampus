@@ -236,7 +236,6 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),
@@ -422,22 +421,6 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('ID Card Print Queue'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh ID Card Queue',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _isLoading
-                ? null
-                : () {
-                    if (SupabaseService.instance.isLiveMode) {
-                      _loadLiveData();
-                    } else {
-                      setState(() {});
-                    }
-                  },
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(

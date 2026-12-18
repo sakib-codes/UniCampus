@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:animations/animations.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
@@ -64,7 +63,7 @@ import 'top_app_bar.dart';
 /// Responsive role-aware navigation shell for UniCampus Mobile.
 ///
 /// Adapts dynamically across form factors:
-/// - Compact phones (<600dp): 5-tab [BottomNavBar] with smooth [PageTransitionSwitcher].
+/// - Compact phones (<600dp): 5-tab [BottomNavBar] with lazy state-preserving [IndexedStack].
 /// - Medium tablets (600–839dp): 72dp compact [NavigationRail].
 /// - Expanded tablets (>=840dp): 228dp extended [NavigationRail] with labels.
 class AdaptivePortalShell extends StatefulWidget {
@@ -299,6 +298,8 @@ class AdaptivePortalShell extends StatefulWidget {
 
 class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
   int _currentTabIndex = 0;
+  UserRole? _hydratedRole;
+  final Set<int> _hydratedTabs = <int>{0};
   final List<int> _tabHistory = <int>[];
   DateTime? _lastBackPressAt;
   bool _isNavBarVisible = true;
@@ -1062,20 +1063,27 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
 
         final activeIndex =
             _currentTabIndex >= tabScreens.length ? 0 : _currentTabIndex;
+        if (_hydratedRole != role) {
+          _hydratedRole = role;
+          _hydratedTabs
+            ..clear()
+            ..add(activeIndex);
+        } else {
+          _hydratedTabs.add(activeIndex);
+        }
         final appTitle = tabTitles[activeIndex];
 
-        final bodyContent = PageTransitionSwitcher(
-          duration: const Duration(milliseconds: 250),
-          transitionBuilder: (child, primaryAnimation, secondaryAnimation) {
-            return FadeThroughTransition(
-              animation: primaryAnimation,
-              secondaryAnimation: secondaryAnimation,
-              child: child,
-            );
-          },
-          child: KeyedSubtree(
-            key: ValueKey<String>('${role.name}_$activeIndex'),
-            child: tabScreens[activeIndex],
+        final bodyContent = IndexedStack(
+          key: ValueKey<String>('portal_tabs_${role.name}'),
+          index: activeIndex,
+          children: List<Widget>.generate(
+            tabScreens.length,
+            (i) => _hydratedTabs.contains(i)
+                ? KeyedSubtree(
+                    key: ValueKey<String>('${role.name}_$i'),
+                    child: tabScreens[i],
+                  )
+                : const SizedBox.shrink(),
           ),
         );
 

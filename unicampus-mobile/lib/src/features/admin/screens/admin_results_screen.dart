@@ -646,7 +646,6 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),
@@ -746,7 +745,6 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),
@@ -966,22 +964,6 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('BD Results & Tabulation'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh Tabulation',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _isLoading
-                ? null
-                : () {
-                    if (SupabaseService.instance.isLiveMode) {
-                      _loadLiveData();
-                    } else {
-                      setState(() {});
-                    }
-                  },
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(
@@ -1059,7 +1041,7 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
                                 (d) => DropdownMenuItem<String>(
                                   value: (d['id'] ?? '').toString(),
                                   child: Text(
-                                    '${d['code']} — ${d['name']}',
+                                    '${d['code']} · ${d['name']}',
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),

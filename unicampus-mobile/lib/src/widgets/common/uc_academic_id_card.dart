@@ -1,5 +1,4 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import '../../core/models/user_role.dart';
 import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
@@ -9,6 +8,8 @@ class UcAcademicIdCard extends StatelessWidget {
   final UserProfile user;
   final bool showFront;
   final String? validThroughOverride;
+  final String? issueDateLabel;
+  final String? expiryDateLabel;
   final VoidCallback? onAvatarTap;
 
   const UcAcademicIdCard({
@@ -16,6 +17,8 @@ class UcAcademicIdCard extends StatelessWidget {
     required this.user,
     this.showFront = true,
     this.validThroughOverride,
+    this.issueDateLabel,
+    this.expiryDateLabel,
     this.onAvatarTap,
   });
 
@@ -83,8 +86,8 @@ class UcAcademicIdCard extends StatelessWidget {
                   context: context,
                   colors: colors,
                   institutionName: institutionName,
+                  isStudent: isStudent,
                   academicId: academicId,
-                  validity: validity,
                 ),
         ),
       ),
@@ -473,9 +476,21 @@ class UcAcademicIdCard extends StatelessWidget {
     required BuildContext context,
     required AppColors colors,
     required String institutionName,
+    required bool isStudent,
     required String academicId,
-    required String validity,
   }) {
+    final resolvedIssueDate = issueDateLabel ?? '12 Jan 2026';
+    final resolvedExpiryDate =
+        expiryDateLabel ?? (isStudent ? '31 Dec 2030' : 'Active Tenure');
+    final emergency = user.emergencyPhone?.trim().isNotEmpty == true
+        ? user.emergencyPhone!.trim()
+        : (user.phone?.trim().isNotEmpty == true
+            ? user.phone!.trim()
+            : 'Not provided');
+    final bloodGroup = user.bloodGroup?.trim().isNotEmpty == true
+        ? user.bloodGroup!.trim()
+        : 'N/A';
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -504,7 +519,9 @@ class UcAcademicIdCard extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // Issue & Expiry Dates
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
@@ -517,52 +534,174 @@ class UcAcademicIdCard extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    _metaRow(colors, 'Valid Through', validity),
+                    _metaRow(colors, 'Issue Date', resolvedIssueDate),
                     _divider(colors),
-                    _metaRow(colors, 'Campus ID', academicId, mono: true),
+                    _metaRow(colors, 'Expiry Date', resolvedExpiryDate),
                     _divider(colors),
-                    _metaRow(colors, 'Authority', 'Office of the Registrar'),
+                    _metaRow(colors, 'Emergency', emergency),
+                    _divider(colors),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Blood Group',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.fgMuted,
+                            ),
+                          ),
+                          Text(
+                            bloodGroup,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: colors.danger,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: AppRadius.roundedMd,
-                  border: Border.all(color: colors.line),
-                ),
-                child: QrImageView(
-                  data: 'UNICAMPUS:ID:$academicId:${user.id}',
-                  version: QrVersions.auto,
-                  size: 112,
-                  backgroundColor: Colors.white,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Scan for instant attendance & library verification',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: colors.fgMuted),
-              ),
               const SizedBox(height: 12),
+
+              // Lost / Stolen Return Notice
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: colors.surface2,
+                  color: colors.canvas,
                   borderRadius: AppRadius.roundedMd,
                   border: Border.all(color: colors.line),
                 ),
-                child: Text(
-                  'This card is the property of $institutionName. If found, please return it to the Registrar Office.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: colors.fgMuted,
-                    height: 1.4,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'LOST OR STOLEN NOTICE',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.6,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'This card is the property of $institutionName and is non-transferable. If found, please return it to the Office of the Registrar or nearest Campus Security Desk.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.45,
+                        color: colors.fgMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // Campus Address & Registrar Contact
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      institutionName,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Unified Academic & Campus Management System',
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.3,
+                        color: colors.fgMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Office of the Registrar · Academic Registry',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colors.fgMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // Registrar Signature & Barcode
+              Container(
+                padding: const EdgeInsets.only(top: 10),
+                decoration: BoxDecoration(
+                  border: Border(top: BorderSide(color: colors.line)),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Registrar',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontStyle: FontStyle.italic,
+                                fontWeight: FontWeight.w600,
+                                color: colors.fg.withValues(alpha: 0.8),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Container(
+                              padding: const EdgeInsets.only(top: 2),
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  top: BorderSide(color: colors.line),
+                                ),
+                              ),
+                              child: Text(
+                                'Authorized Registrar Signature',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: colors.fgMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Text(
+                          academicId,
+                          style: AppTypography.monospace(
+                            context,
+                            color: colors.fgMuted,
+                          ).copyWith(fontSize: 11),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 28,
+                      width: double.infinity,
+                      child: CustomPaint(
+                        painter: _BarcodePainter(
+                          value: 'REG-$academicId',
+                          color: colors.fg,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],

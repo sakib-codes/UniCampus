@@ -747,7 +747,7 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
                     return DropdownMenuItem(
                       value: code,
                       child:
-                          Text('$code — $name', overflow: TextOverflow.ellipsis),
+                          Text('$code · $name', overflow: TextOverflow.ellipsis),
                     );
                   }).toList(),
                   onChanged: widget.lockDepartment

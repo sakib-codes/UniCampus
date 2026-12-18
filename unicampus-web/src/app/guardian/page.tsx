@@ -830,7 +830,7 @@ export default function GuardianPortalPage() {
                     >
                       <div className="space-y-0.5">
                         <div className="font-semibold text-fg">
-                          Absent on {alert.date_str} — {alert.course_title || alert.course_code}
+                          Absent on {alert.date_str} · {alert.course_title || alert.course_code}
                         </div>
                         <div className="text-fg-muted">
                           Marked by {alert.teacher_name} • Student: {alert.student_name}

@@ -305,13 +305,13 @@ export default function StudentMaterialsPage() {
       const manifest = (group?.items || [])
         .map(
           (i, idx) =>
-            `${idx + 1}. ${i.title} (${i.format} • ${i.fileSize}) — ${i.instructor}${
-              i.fileUrl ? ` — ${i.fileUrl}` : ""
+            `${idx + 1}. ${i.title} (${i.format} • ${i.fileSize}) · ${i.instructor}${
+              i.fileUrl ? ` | ${i.fileUrl}` : ""
             }`
         )
         .join("\n");
       const blob = new Blob(
-        [`UniCampus Course Resource Index — ${courseCode}\n\n${manifest}\n`],
+        [`UniCampus Course Resource Index (${courseCode})\n\n${manifest}\n`],
         { type: "text/plain;charset=utf-8" }
       );
       const objectUrl = URL.createObjectURL(blob);

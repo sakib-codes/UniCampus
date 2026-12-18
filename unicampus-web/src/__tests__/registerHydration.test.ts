@@ -3,6 +3,10 @@ import {
   INITIAL_STUDENT_FORM,
   INITIAL_TEACHER_FORM,
   resolveHydratedDeptSelection,
+  validateBdPhone,
+  validateCgpa4,
+  validateGpa5,
+  validateNidOrBirthCert,
 } from "@/components/register/registerConstants";
 
 describe("registerConstants & department hydration (F9)", () => {
@@ -95,5 +99,25 @@ describe("registerConstants & department hydration (F9)", () => {
     });
     expect(preservedSameTier.deptId).toBe("dept-cse");
     expect(preservedSameTier.programName).toBe("B.Sc. in Software Engineering");
+  });
+
+  it("validates BD phone numbers, NID/Birth Cert lengths, and GPA/CGPA ranges", () => {
+    expect(validateBdPhone("01712345678")).toBe(true);
+    expect(validateBdPhone("+880 1812-345678")).toBe(true);
+    expect(validateBdPhone("01112345678")).toBe(false);
+    expect(validateBdPhone("12345")).toBe(false);
+
+    expect(validateNidOrBirthCert("1234567890", "NID")).toBe(true);
+    expect(validateNidOrBirthCert("1234567890123", "NID")).toBe(true);
+    expect(validateNidOrBirthCert("12345678901234567", "NID")).toBe(true);
+    expect(validateNidOrBirthCert("12345", "NID")).toBe(false);
+    expect(validateNidOrBirthCert("12345678901234567", "Birth Certificate")).toBe(true);
+    expect(validateNidOrBirthCert("1234567890", "Birth Certificate")).toBe(false);
+
+    expect(validateGpa5("5.00")).toBe(true);
+    expect(validateGpa5("4.75")).toBe(true);
+    expect(validateGpa5("5.50")).toBe(false);
+    expect(validateCgpa4("3.85")).toBe(true);
+    expect(validateCgpa4("4.20")).toBe(false);
   });
 });

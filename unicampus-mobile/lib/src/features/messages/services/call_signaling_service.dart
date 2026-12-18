@@ -21,7 +21,7 @@ const Duration _connectTimeout = Duration(seconds: 30);
 const Duration _disconnectGrace = Duration(seconds: 8);
 
 const String _noRelayFailureMessage =
-    'Could not connect audio — the network blocks direct calls. '
+    'Could not connect audio because the network blocks direct calls. '
     'Configure a TURN relay server.';
 
 enum CallPhase {
@@ -231,8 +231,8 @@ class CallSignalingService extends ChangeNotifier {
         id: _incomingCallNotificationId,
         title: invite.callerName,
         body: invite.withScreenShare
-            ? 'Incoming Audio Call + Screen Share — Tap to answer'
-            : 'Incoming Audio Call — Tap to answer',
+            ? 'Incoming Audio Call + Screen Share · Tap to answer'
+            : 'Incoming Audio Call · Tap to answer',
         notificationDetails: details,
       );
     } catch (_) {}
@@ -838,7 +838,7 @@ class CallSignalingService extends ChangeNotifier {
       // Allow call & screen share handshake to proceed in listen-only mode
       // if microphone permission is denied or unavailable on emulator.
       _localAudioStream = null;
-      _error = 'Microphone unavailable — connected in listen-only mode.';
+      _error = 'Microphone unavailable. Connected in listen-only mode.';
       notifyListeners();
     }
   }

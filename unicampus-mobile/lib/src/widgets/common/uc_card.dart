@@ -22,18 +22,15 @@ class UcCard extends StatelessWidget {
     this.borderColor,
     this.borderRadius = AppRadius.lg,
     this.border = true,
-    this.elevated = true,
+    this.elevated = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = backgroundColor ?? colors.surface;
-    final defaultBorderColor =
-        Color.lerp(colors.line, colors.fg, isDark ? 0.08 : 0.07) ?? colors.line;
     final borderSide = border
-        ? BorderSide(color: borderColor ?? defaultBorderColor, width: 1.0)
+        ? BorderSide(color: borderColor ?? colors.line, width: 1.0)
         : BorderSide.none;
 
     final shape = RoundedRectangleBorder(

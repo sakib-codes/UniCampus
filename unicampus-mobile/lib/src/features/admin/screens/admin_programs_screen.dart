@@ -242,7 +242,6 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),
@@ -502,7 +501,7 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${u.code} — ${u.name}',
+                                  '${u.code} · ${u.name}',
                                   style: TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700,
@@ -1198,22 +1197,6 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('Academic Programs'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh Programs',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _isLoading
-                ? null
-                : () {
-                    if (SupabaseService.instance.isLiveMode) {
-                      _loadLiveData();
-                    } else {
-                      setState(() {});
-                    }
-                  },
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(

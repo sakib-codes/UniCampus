@@ -195,7 +195,17 @@ export type RegistrationFileKey =
   | "undergradTranscriptFile"
   | "transferCertFile"
   | "cvFile"
-  | "certificateFile";
+  | "certificateFile"
+  | "studentIdDocFile"
+  | "fatherNidFile"
+  | "motherNidFile"
+  | "sscRegCardFile"
+  | "hscRegCardFile"
+  | "testimonialFile"
+  | "undergradCertFile"
+  | "teacherNidFile"
+  | "bedMedFile"
+  | "experienceLetterFile";
 
 export type RegistrationFilesMap = Partial<Record<RegistrationFileKey, File | null>>;
 
@@ -559,6 +569,16 @@ function appendRegistrationFilesToFormData(
     "transferCertFile",
     "cvFile",
     "certificateFile",
+    "studentIdDocFile",
+    "fatherNidFile",
+    "motherNidFile",
+    "sscRegCardFile",
+    "hscRegCardFile",
+    "testimonialFile",
+    "undergradCertFile",
+    "teacherNidFile",
+    "bedMedFile",
+    "experienceLetterFile",
   ];
   for (const key of keys) {
     const file = files[key];
@@ -1069,6 +1089,48 @@ export const supabaseSyncBridge = {
       const user = userData.user;
       if (userErr || !user) {
         return { profile: null, error: "No active Google session found. Please sign in with Google again." };
+      }
+
+      const authEmail = (user.email || payload.email).trim().toLowerCase();
+      if (typeof window !== "undefined") {
+        const formData = new FormData();
+        formData.append("userId", user.id);
+        formData.append("email", authEmail);
+        formData.append("deptCode", deptCode);
+        formData.append(
+          "payload",
+          JSON.stringify({
+            ...payload,
+            email: authEmail,
+            avatar_url: stripDataUrl(payload.avatar_url) || "",
+            admission_payment: payload.admission_payment
+              ? {
+                  ...payload.admission_payment,
+                  slip_preview_url:
+                    stripDataUrl(payload.admission_payment.slip_preview_url) || undefined,
+                }
+              : payload.admission_payment,
+          })
+        );
+        appendRegistrationFilesToFormData(formData, files);
+
+        const completeRes = await fetch("/api/register/complete", {
+          method: "POST",
+          body: formData,
+        }).catch(() => null);
+
+        if (completeRes && completeRes.status !== 503) {
+          const completeJson = (await completeRes.json().catch(() => ({}))) as {
+            profile?: Profile;
+            error?: string;
+          };
+          if (completeRes.ok && completeJson.profile) {
+            return { profile: completeJson.profile, error: null };
+          }
+          if (completeRes.status >= 400 && completeJson.error) {
+            return { profile: null, error: completeJson.error };
+          }
+        }
       }
 
       const uploadedPayload = await uploadRegistrationFilesAuthenticated(

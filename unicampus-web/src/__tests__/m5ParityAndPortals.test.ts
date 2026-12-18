@@ -727,7 +727,7 @@ describe("M5 Cross-Platform Parity & Unassigned Portal Fixes", () => {
       viewBtn!.click();
     });
 
-    expect(document.body.textContent).toContain("Graded (19 / 20) — Submission Locked");
+    expect(document.body.textContent).toContain("Graded (19 / 20) · Submission Locked");
     const submitBtn = Array.from(document.body.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Submit Assignment")
     );

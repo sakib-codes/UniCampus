@@ -108,6 +108,43 @@ export interface UndergradDossierRecord {
   transcript_url?: string;
 }
 
+export interface UploadedDocumentRef {
+  filename: string;
+  url?: string;
+  uploaded_at?: string;
+}
+
+export interface VerificationDocumentsRecord {
+  // Student identity & legal guardian documents
+  student_id_doc?: UploadedDocumentRef;
+  father_nid_no?: string;
+  father_nid_doc?: UploadedDocumentRef;
+  mother_nid_no?: string;
+  mother_nid_doc?: UploadedDocumentRef;
+  local_guardian?: {
+    name: string;
+    relation?: string;
+    phone: string;
+    nid_no?: string;
+  };
+  // Student prior school & academic documents
+  previous_school?: string;
+  previous_class?: string;
+  transfer_cert_doc?: UploadedDocumentRef;
+  ssc_reg_card_doc?: UploadedDocumentRef;
+  hsc_reg_card_doc?: UploadedDocumentRef;
+  testimonial_doc?: UploadedDocumentRef;
+  undergrad_certificate_doc?: UploadedDocumentRef;
+  // Teacher legal & academic documents
+  teacher_nid_doc?: UploadedDocumentRef;
+  ntrca_or_index_no?: string;
+  bed_med_doc?: UploadedDocumentRef;
+  experience_letter_doc?: UploadedDocumentRef;
+  research_profile_url?: string;
+  // Admin verification checklist state
+  verified_checks?: Record<string, boolean>;
+}
+
 export interface TeacherQualificationRecord {
   designation: string;
   employment_type: 'Full-Time' | 'Adjunct' | 'Visiting';
@@ -119,6 +156,7 @@ export interface TeacherQualificationRecord {
   postgrad_degree?: string;
   postgrad_university?: string;
   postgrad_year?: string;
+  postgrad_cgpa?: string;
   experience_years: string;
   specialization: string;
   cv_filename?: string;
@@ -193,6 +231,7 @@ export interface Profile {
   undergrad_dossier?: UndergradDossierRecord | null;
   teacher_qualifications?: TeacherQualificationRecord;
   admission_payment?: AdmissionPaymentRecord | null;
+  verification_documents?: VerificationDocumentsRecord | null;
   email_verified?: boolean;
   phone_verified?: boolean;
   bio?: string | null;

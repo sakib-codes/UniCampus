@@ -8,7 +8,7 @@ import '../../core/theme.dart';
 import '../../features/auth/controllers/auth_controller.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/common/screens/campus_search_screen.dart';
-import '../../features/common/screens/notifications_screen.dart';
+import '../../features/messages/screens/messages_screen.dart';
 import '../brand_logo.dart';
 import '../common/uc_avatar.dart';
 import '../common/uc_badge.dart';
@@ -111,19 +111,21 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
       ),
     );
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return ClipRect(
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
         child: Container(
           decoration: BoxDecoration(
-            color: colors.surface.withValues(alpha: 0.94),
+            color: (isDark ? colors.surfaceElevated : colors.surface)
+                .withValues(alpha: 0.94),
             border: Border(
               bottom: BorderSide(
                 color: colors.line.withValues(alpha: 0.8),
                 width: 1.0,
               ),
             ),
-            boxShadow: AppShadows.subtle(context),
+            boxShadow: isDark ? const [] : AppShadows.subtle(context),
           ),
           child: includeSafeArea
               ? SafeArea(bottom: false, child: barContent)
@@ -169,14 +171,13 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
         ),
       ),
       SizedBox(width: gap),
-      // Notifications circular action with animated unread badge
+      // Messaging circular action with live unread count badge (Facebook/Instagram pattern)
       ValueListenableBuilder<Map<String, int>>(
         valueListenable: AdaptivePortalShell.notificationBadges,
         builder: (context, badges, _) {
-          final hasUnread = (badges['notices'] ?? 0) > 0 ||
-              (badges['messages'] ?? 0) > 0;
+          final unreadMessages = badges['messages'] ?? 0;
           return Tooltip(
-            message: AppLocale.tr('settings.notifications'),
+            message: AppLocale.pick('Messages', 'মেসেজ'),
             child: Stack(
               clipBehavior: Clip.none,
               children: [
@@ -187,43 +188,53 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                     customBorder: const CircleBorder(),
                     splashColor: colors.brandSoft,
                     onTap: onNotificationTap ??
-                        () => _showNotificationsModal(context),
+                        () {
+                          AppHaptics.selection();
+                          if (onNavigate != null) {
+                            onNavigate('/messages');
+                          } else {
+                            _openMessages(context);
+                          }
+                        },
                     child: SizedBox(
                       width: btnSize,
                       height: btnSize,
                       child: Icon(
-                        Icons.notifications_none_rounded,
-                        size: iconSize,
+                        Icons.chat_bubble_outline_rounded,
+                        size: iconSize - 1,
                         color: colors.fg,
                       ),
                     ),
                   ),
                 ),
-                if (hasUnread)
+                if (unreadMessages > 0)
                   Positioned(
-                    top: 3,
-                    right: 3,
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween<double>(begin: 0.5, end: 1.0),
-                      duration: const Duration(milliseconds: 350),
-                      curve: Curves.easeOutBack,
-                      builder: (context, scale, child) {
-                        return Transform.scale(
-                          scale: scale,
-                          child: Container(
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(
-                              color: colors.danger,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: colors.surface,
-                                width: 1.5,
-                              ),
-                            ),
-                          ),
-                        );
-                      },
+                    top: -2,
+                    right: -2,
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minWidth: 18,
+                        minHeight: 18,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 5),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: colors.danger,
+                        borderRadius: AppRadius.roundedPill,
+                        border: Border.all(
+                          color: colors.surface,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Text(
+                        unreadMessages > 99 ? '99+' : '$unreadMessages',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          height: 1.1,
+                        ),
+                      ),
                     ),
                   ),
               ],
@@ -266,11 +277,11 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     );
   }
 
-  static void _showNotificationsModal(BuildContext context) {
+  static void _openMessages(BuildContext context) {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => const NotificationsScreen(),
+        builder: (_) => const MessagesScreen(),
       ),
     );
   }
@@ -279,7 +290,6 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     BuildContext context, {
     ValueChanged<String>? onNavigate,
   }) {
-    final colors = context.appColors;
     final controller = AuthController.instance;
     final user = controller.user;
     final roleLabel = controller.currentRole == UserRole.student
@@ -296,7 +306,6 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
@@ -531,16 +540,16 @@ class TopAppBar extends StatelessWidget implements PreferredSizeWidget {
                                 : AppLocale.pick('Off', 'বন্ধ'),
                             trailing: Switch.adaptive(
                               value: isDark,
-                              activeTrackColor: sheetColors.brand,
+                              activeTrackColor: sheetColors.brandFill,
                               onChanged: (val) {
                                 AppHaptics.selection();
-                                AppTheme.themeModeNotifier.value =
+                                AppTheme.currentThemeMode =
                                     val ? ThemeMode.dark : ThemeMode.light;
                               },
                             ),
                             onTap: () {
                               AppHaptics.selection();
-                              AppTheme.themeModeNotifier.value =
+                              AppTheme.currentThemeMode =
                                   isDark ? ThemeMode.light : ThemeMode.dark;
                             },
                           );

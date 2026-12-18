@@ -221,7 +221,7 @@ export function ApplicationStatusPanel({
                 </div>
                 <div className="space-y-1 min-w-0">
                   <div className="text-sm font-semibold text-danger">
-                    Application Rejected — Verification Required to Edit
+                    Application Rejected: Verification Required to Edit
                   </div>
                   <p className="text-xs text-fg-muted">
                     Department: {liveStatusMeta.departmentName || "Assigned Unit"}
@@ -327,7 +327,7 @@ export function ApplicationStatusPanel({
                 </div>
                 <div className="space-y-1 min-w-0">
                   <div className="text-sm font-semibold text-danger">
-                    Application Rejected — Action Required
+                    Application Rejected: Action Required
                   </div>
                   <p className="text-xs text-fg">
                     Applicant: <strong>{foundProfile.full_name}</strong> (

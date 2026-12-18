@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:animations/animations.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Calm Campus Design System (Option A Indigo) Color Tokens
 @immutable
@@ -9,11 +13,13 @@ class AppColors extends ThemeExtension<AppColors> {
   final Color canvas;
   final Color surface;
   final Color surface2;
+  final Color surfaceElevated;
   final Color line;
   final Color fg;
   final Color fgMuted;
   final Color fgSubtle;
   final Color brand;
+  final Color brandFill;
   final Color brandHover;
   final Color brandSoft;
   final Color success;
@@ -27,11 +33,13 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.canvas,
     required this.surface,
     required this.surface2,
+    required this.surfaceElevated,
     required this.line,
     required this.fg,
     required this.fgMuted,
     required this.fgSubtle,
     required this.brand,
+    required this.brandFill,
     required this.brandHover,
     required this.brandSoft,
     required this.success,
@@ -46,11 +54,13 @@ class AppColors extends ThemeExtension<AppColors> {
     canvas: Color(0xFFF5F5FA),
     surface: Color(0xFFFFFFFF),
     surface2: Color(0xFFF2F2F8),
+    surfaceElevated: Color(0xFFFFFFFF),
     line: Color(0xFFE7E7F0),
     fg: Color(0xFF14141B),
     fgMuted: Color(0xFF6B6E80),
     fgSubtle: Color(0xFF9A9CAD),
     brand: Color(0xFF605BFF),
+    brandFill: Color(0xFF605BFF),
     brandHover: Color(0xFF4E49EB),
     brandSoft: Color(0xFFEFEEFF),
     success: Color(0xFF12A150),
@@ -65,11 +75,13 @@ class AppColors extends ThemeExtension<AppColors> {
     canvas: Color(0xFF0B0B10),
     surface: Color(0xFF15151D),
     surface2: Color(0xFF1C1C26),
+    surfaceElevated: Color(0xFF1B1B25),
     line: Color(0xFF262630),
     fg: Color(0xFFEDEDF3),
     fgMuted: Color(0xFF9C9CAE),
     fgSubtle: Color(0xFF6E6E80),
     brand: Color(0xFF7C78FF),
+    brandFill: Color(0xFF605BFF),
     brandHover: Color(0xFF918EFF),
     brandSoft: Color(0x237C78FF),
     success: Color(0xFF34D399),
@@ -85,11 +97,13 @@ class AppColors extends ThemeExtension<AppColors> {
     Color? canvas,
     Color? surface,
     Color? surface2,
+    Color? surfaceElevated,
     Color? line,
     Color? fg,
     Color? fgMuted,
     Color? fgSubtle,
     Color? brand,
+    Color? brandFill,
     Color? brandHover,
     Color? brandSoft,
     Color? success,
@@ -103,11 +117,13 @@ class AppColors extends ThemeExtension<AppColors> {
       canvas: canvas ?? this.canvas,
       surface: surface ?? this.surface,
       surface2: surface2 ?? this.surface2,
+      surfaceElevated: surfaceElevated ?? this.surfaceElevated,
       line: line ?? this.line,
       fg: fg ?? this.fg,
       fgMuted: fgMuted ?? this.fgMuted,
       fgSubtle: fgSubtle ?? this.fgSubtle,
       brand: brand ?? this.brand,
+      brandFill: brandFill ?? this.brandFill,
       brandHover: brandHover ?? this.brandHover,
       brandSoft: brandSoft ?? this.brandSoft,
       success: success ?? this.success,
@@ -126,11 +142,13 @@ class AppColors extends ThemeExtension<AppColors> {
       canvas: Color.lerp(canvas, other.canvas, t)!,
       surface: Color.lerp(surface, other.surface, t)!,
       surface2: Color.lerp(surface2, other.surface2, t)!,
+      surfaceElevated: Color.lerp(surfaceElevated, other.surfaceElevated, t)!,
       line: Color.lerp(line, other.line, t)!,
       fg: Color.lerp(fg, other.fg, t)!,
       fgMuted: Color.lerp(fgMuted, other.fgMuted, t)!,
       fgSubtle: Color.lerp(fgSubtle, other.fgSubtle, t)!,
       brand: Color.lerp(brand, other.brand, t)!,
+      brandFill: Color.lerp(brandFill, other.brandFill, t)!,
       brandHover: Color.lerp(brandHover, other.brandHover, t)!,
       brandSoft: Color.lerp(brandSoft, other.brandSoft, t)!,
       success: Color.lerp(success, other.success, t)!,
@@ -373,12 +391,82 @@ class AppTypography {
 }
 
 class AppTheme {
+  static const String storageKey = 'uc_app_theme_mode';
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+
+  @visibleForTesting
+  static Future<String?> Function(String key)? testStorageReadOverride;
+
+  @visibleForTesting
+  static Future<void> Function(String key, String value)?
+      testStorageWriteOverride;
+
+  static bool get _isFlutterTest =>
+      !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+
   /// Reactive theme mode notifier for live theme switching
   static final ValueNotifier<ThemeMode> themeModeNotifier =
       ValueNotifier<ThemeMode>(ThemeMode.system);
 
   static ThemeMode get currentThemeMode => themeModeNotifier.value;
-  static set currentThemeMode(ThemeMode mode) => themeModeNotifier.value = mode;
+  static set currentThemeMode(ThemeMode mode) {
+    themeModeNotifier.value = mode;
+    _persistThemeMode(mode);
+  }
+
+  static Future<void> init() async {
+    String? stored;
+    try {
+      if (testStorageReadOverride != null) {
+        stored = await testStorageReadOverride!(storageKey);
+      } else if (!_isFlutterTest) {
+        stored = await _storage.read(key: storageKey);
+      }
+    } catch (_) {
+      stored = null;
+    }
+    if (stored != null && stored.trim().isNotEmpty) {
+      themeModeNotifier.value = switch (stored.trim().toLowerCase()) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        _ => ThemeMode.system,
+      };
+    }
+  }
+
+  static Future<void> setThemeMode(ThemeMode mode) async {
+    themeModeNotifier.value = mode;
+    await _persistThemeMode(mode);
+  }
+
+  static Future<void> _persistThemeMode(ThemeMode mode) async {
+    final encoded = switch (mode) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+    };
+    try {
+      if (testStorageWriteOverride != null) {
+        await testStorageWriteOverride!(storageKey, encoded);
+      } else if (!_isFlutterTest) {
+        await _storage.write(key: storageKey, value: encoded);
+      }
+    } catch (_) {}
+  }
+
+  static SystemUiOverlayStyle systemUiOverlayStyle(Brightness brightness) {
+    final isDark = brightness == Brightness.dark;
+    return SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+      statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+      systemNavigationBarColor:
+          isDark ? AppColors.dark.canvas : AppColors.light.canvas,
+      systemNavigationBarIconBrightness:
+          isDark ? Brightness.light : Brightness.dark,
+      systemNavigationBarDividerColor: Colors.transparent,
+    );
+  }
   // Legacy backward-compatible static constants
   static const Color primary = Color(0xFF605BFF);
   static const Color primaryLight = Color(0xFF8581FF);
@@ -416,7 +504,7 @@ class AppTheme {
     );
   }
 
-  static ThemeData lightTheme = ThemeData(
+  static ThemeData get lightTheme => ThemeData(
     useMaterial3: true,
     brightness: Brightness.light,
     pageTransitionsTheme: const PageTransitionsTheme(
@@ -487,15 +575,37 @@ class AppTheme {
       backgroundColor: AppColors.light.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: true,
       shape: Border(
         bottom: BorderSide(color: AppColors.light.line, width: 1.0),
       ),
       iconTheme: IconThemeData(color: AppColors.light.fg),
       titleTextStyle: GoogleFonts.inter(
-        fontSize: 18,
+        fontSize: 17,
         fontWeight: FontWeight.w600,
+        letterSpacing: -0.3,
         color: AppColors.light.fg,
       ),
+    ),
+    actionIconTheme: ActionIconThemeData(
+      backButtonIconBuilder: (BuildContext context) {
+        final colors = context.appColors;
+        return Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: colors.surface2,
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            Icons.arrow_back_ios_new_rounded,
+            size: 16,
+            color: colors.fg,
+          ),
+        );
+      },
     ),
     dividerTheme: DividerThemeData(
       color: AppColors.light.line,
@@ -525,9 +635,64 @@ class AppTheme {
         borderSide: BorderSide(color: AppColors.light.danger, width: 1.2),
       ),
     ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: AppColors.light.surface,
+      modalBackgroundColor: AppColors.light.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(borderRadius: AppRadius.roundedSheet),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: AppColors.light.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        side: BorderSide(color: AppColors.light.line, width: 1.0),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: AppColors.light.surfaceElevated,
+      contentTextStyle: GoogleFonts.inter(
+        fontSize: 13,
+        color: AppColors.light.fg,
+      ),
+      behavior: SnackBarBehavior.floating,
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: AppColors.light.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        side: BorderSide(color: AppColors.light.line, width: 1.0),
+      ),
+    ),
+    cardTheme: CardThemeData(
+      color: AppColors.light.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        side: BorderSide(color: AppColors.light.line, width: 1.0),
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.white;
+        return AppColors.light.fgMuted;
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return AppColors.light.brandFill;
+        }
+        return AppColors.light.surface2;
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.transparent;
+        return AppColors.light.line;
+      }),
+    ),
   );
 
-  static ThemeData darkTheme = ThemeData(
+  static ThemeData get darkTheme => ThemeData(
     useMaterial3: true,
     brightness: Brightness.dark,
     pageTransitionsTheme: const PageTransitionsTheme(
@@ -598,15 +763,37 @@ class AppTheme {
       backgroundColor: AppColors.dark.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: true,
       shape: Border(
         bottom: BorderSide(color: AppColors.dark.line, width: 1.0),
       ),
       iconTheme: IconThemeData(color: AppColors.dark.fg),
       titleTextStyle: GoogleFonts.inter(
-        fontSize: 18,
+        fontSize: 17,
         fontWeight: FontWeight.w600,
+        letterSpacing: -0.3,
         color: AppColors.dark.fg,
       ),
+    ),
+    actionIconTheme: ActionIconThemeData(
+      backButtonIconBuilder: (BuildContext context) {
+        final colors = context.appColors;
+        return Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: colors.surface2,
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            Icons.arrow_back_ios_new_rounded,
+            size: 16,
+            color: colors.fg,
+          ),
+        );
+      },
     ),
     dividerTheme: DividerThemeData(
       color: AppColors.dark.line,
@@ -635,6 +822,61 @@ class AppTheme {
         borderRadius: BorderRadius.circular(AppRadius.md),
         borderSide: BorderSide(color: AppColors.dark.danger, width: 1.2),
       ),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: AppColors.dark.surface,
+      modalBackgroundColor: AppColors.dark.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(borderRadius: AppRadius.roundedSheet),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: AppColors.dark.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        side: BorderSide(color: AppColors.dark.line, width: 1.0),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: AppColors.dark.surfaceElevated,
+      contentTextStyle: GoogleFonts.inter(
+        fontSize: 13,
+        color: AppColors.dark.fg,
+      ),
+      behavior: SnackBarBehavior.floating,
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: AppColors.dark.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        side: BorderSide(color: AppColors.dark.line, width: 1.0),
+      ),
+    ),
+    cardTheme: CardThemeData(
+      color: AppColors.dark.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        side: BorderSide(color: AppColors.dark.line, width: 1.0),
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.white;
+        return AppColors.dark.fgMuted;
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) {
+          return AppColors.dark.brandFill;
+        }
+        return AppColors.dark.surface2;
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.transparent;
+        return AppColors.dark.line;
+      }),
     ),
   );
 }

@@ -1229,7 +1229,7 @@ class _StudentAdvisingScreenState extends State<StudentAdvisingScreen> {
             UcButton(
               label: 'Resolve Dues',
               height: 44,
-              variant: UcButtonVariant.danger,
+              variant: UcButtonVariant.dangerTonal,
               icon: const Icon(Icons.payments_outlined, size: 18),
               onPressed: _openPayments,
             ),

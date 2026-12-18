@@ -11,6 +11,7 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
+import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
 import 'student_payments_screen.dart';
 
@@ -431,16 +432,8 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
 
     return Scaffold(
       backgroundColor: colors.canvas,
-      appBar: AppBar(
-        title: const Text('Exam Admit Card'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh eligibility',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadData,
-          ),
-        ],
+      appBar: UcSubAppBar(
+        title: 'Exam Admit Card',
       ),
       body: SafeArea(
         child: _loading
@@ -464,68 +457,103 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                         ),
                         const SizedBox(height: AppSpacing.md),
                       ],
-                      // Eligibility Verification Cards
+                      // Unified Clearance Checklist Card
                       Text(
                         'Clearance Verification',
                         style: AppTypography.sectionHeader(context),
                       ),
                       const SizedBox(height: AppSpacing.sm),
-                      _buildClearanceCard(
-                        colors,
-                        title: 'Course Registration',
-                        subtitle: _registrationConfirmed
-                            ? 'Semester courses verified for examination'
-                            : 'Advising approval pending',
-                        cleared: _registrationConfirmed,
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      _buildClearanceCard(
-                        colors,
-                        title: 'Attendance Threshold (>= 75%)',
-                        subtitle: _attendanceCleared
-                            ? 'All enrolled courses meet 75% attendance requirement'
-                            : (user.academicHold
-                                ? 'Blocked by Academic Hold'
-                                : (!_hasRecordedAttendance
-                                    ? 'No attendance sessions recorded yet'
-                                    : 'One or more courses below 75% attendance')),
-                        cleared: _attendanceCleared,
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      _buildClearanceCard(
-                        colors,
-                        title: 'Tuition & Dues Clearance',
-                        subtitle: _duesCleared
-                            ? 'All semester invoices cleared (BDT 0 due)'
-                            : 'Blocked: BDT ${_totalDue.toStringAsFixed(0)} outstanding due',
-                        cleared: _duesCleared,
-                        trailingAction: !_duesCleared
-                            ? UcButton(
-                                label: 'Pay Dues',
-                                height: 44,
-                                variant: UcButtonVariant.primary,
-                                onPressed: _openPayments,
-                              )
-                            : null,
+                      Container(
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          borderRadius: BorderRadius.circular(AppRadius.xl),
+                          border: Border.all(color: colors.line),
+                        ),
+                        child: Column(
+                          children: [
+                            _buildClearanceRow(
+                              colors,
+                              title: 'Course Registration',
+                              subtitle: _registrationConfirmed
+                                  ? 'Semester courses verified for examination'
+                                  : 'Advising approval pending',
+                              cleared: _registrationConfirmed,
+                            ),
+                            Divider(height: 1, thickness: 1, color: colors.line),
+                            _buildClearanceRow(
+                              colors,
+                              title: 'Attendance Threshold (>= 75%)',
+                              subtitle: _attendanceCleared
+                                  ? 'All enrolled courses meet 75% attendance requirement'
+                                  : (user.academicHold
+                                      ? 'Blocked by Academic Hold'
+                                      : (!_hasRecordedAttendance
+                                          ? 'No attendance sessions recorded yet'
+                                          : 'One or more courses below 75% attendance')),
+                              cleared: _attendanceCleared,
+                            ),
+                            Divider(height: 1, thickness: 1, color: colors.line),
+                            _buildClearanceRow(
+                              colors,
+                              title: 'Tuition & Dues Clearance',
+                              subtitle: _duesCleared
+                                  ? 'All semester invoices cleared (BDT 0 due)'
+                                  : 'BDT ${_totalDue.toStringAsFixed(0)} outstanding due',
+                              cleared: _duesCleared,
+                              trailingAction: !_duesCleared
+                                  ? UcButton(
+                                      label: 'Pay',
+                                      height: 36,
+                                      variant: UcButtonVariant.primary,
+                                      onPressed: _openPayments,
+                                    )
+                                  : null,
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: AppSpacing.lg),
 
                       // Admit Card Pass
-                      UcCard(
-                        borderRadius: AppRadius.xl,
-                        borderColor: _isEligible ? colors.success : colors.danger,
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(AppSpacing.lg),
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          borderRadius: BorderRadius.circular(AppRadius.xl),
+                          border: Border.all(color: colors.line),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Wrap(
-                              spacing: AppSpacing.sm,
-                              runSpacing: AppSpacing.xs,
-                              crossAxisAlignment: WrapCrossAlignment.center,
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                UcBadge(
-                                  label: 'PASS: $_passCode',
-                                  variant: UcBadgeVariant.brand,
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        user.name,
+                                        style: TextStyle(
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: -0.2,
+                                          color: colors.fg,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '$_passCode · ${user.campusId}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: colors.fgMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
+                                const SizedBox(width: AppSpacing.sm),
                                 UcBadge(
                                   label: _isEligible
                                       ? 'CLEARED FOR EXAMS'
@@ -536,21 +564,12 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: AppSpacing.md),
+                            const SizedBox(height: 4),
                             Text(
-                              user.name,
-                              style: AppTypography.screenTitle(context),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'ID: ${user.campusId} • ${user.department}',
+                              '${user.department} · ${user.semesterName ?? 'Current Semester'} · ${user.sectionName ?? 'Section A'}',
                               style: AppTypography.metadata(context),
                             ),
-                            Text(
-                              '${user.semesterName ?? 'Current Semester'} • ${user.sectionName ?? 'Section A'}',
-                              style: AppTypography.metadata(context),
-                            ),
-                            const SizedBox(height: AppSpacing.md),
+                            const SizedBox(height: AppSpacing.lg),
                             Center(
                               child: Container(
                                 padding: const EdgeInsets.all(12),
@@ -582,8 +601,8 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                               label: 'Copy Pass Summary',
                               width: double.infinity,
                               height: 44,
-                              variant: UcButtonVariant.primary,
-                              icon: const Icon(Icons.copy_outlined, size: 18),
+                              variant: UcButtonVariant.secondary,
+                              icon: const Icon(Icons.copy_outlined, size: 17),
                               onPressed: _copyPassSummary,
                             ),
                           ],
@@ -607,43 +626,53 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                         )
                       else
                         for (final c in _courses) ...[
-                          UcCard(
+                          Container(
+                            width: double.infinity,
                             padding: const EdgeInsets.all(AppSpacing.md),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                            decoration: BoxDecoration(
+                              color: colors.surface,
+                              borderRadius: BorderRadius.circular(AppRadius.lg),
+                              border: Border.all(color: colors.line),
+                            ),
+                            child: Row(
                               children: [
-                                Wrap(
-                                  spacing: AppSpacing.sm,
-                                  runSpacing: AppSpacing.xs,
-                                  children: [
-                                    Text(
-                                      c.code,
-                                      style: AppTypography.monospace(
-                                        context,
-                                        color: colors.brand,
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        c.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.fg,
+                                        ),
                                       ),
-                                    ),
-                                    UcBadge(
-                                      label: c.attendancePct == null
-                                          ? 'Pending Attendance'
-                                          : '${c.formattedAttendancePct} Attendance',
-                                      variant: (c.attendancePct ?? 0) >= 75.0
-                                          ? UcBadgeVariant.success
-                                          : (c.attendancePct == null
-                                              ? UcBadgeVariant.warning
-                                              : UcBadgeVariant.danger),
-                                    ),
-                                  ],
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${c.code} · ${c.examDate} · ${c.room}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: colors.fgMuted,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  c.title,
-                                  style: AppTypography.cardTitle(context),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${c.examDate} • ${c.room}',
-                                  style: AppTypography.metadata(context),
+                                const SizedBox(width: AppSpacing.sm),
+                                UcBadge(
+                                  label: c.attendancePct == null
+                                      ? 'Pending Attendance'
+                                      : '${c.formattedAttendancePct} Attendance',
+                                  variant: (c.attendancePct ?? 0) >= 75.0
+                                      ? UcBadgeVariant.success
+                                      : (c.attendancePct == null
+                                          ? UcBadgeVariant.warning
+                                          : UcBadgeVariant.danger),
                                 ),
                               ],
                             ),
@@ -658,44 +687,59 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
     );
   }
 
-  Widget _buildClearanceCard(
+  Widget _buildClearanceRow(
     AppColors colors, {
     required String title,
     required String subtitle,
     required bool cleared,
     Widget? trailingAction,
   }) {
-    return UcCard(
-      backgroundColor: cleared ? colors.surface : colors.dangerSoft,
-      borderColor: cleared ? colors.line : colors.danger,
+    return Padding(
       padding: const EdgeInsets.all(AppSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Row(
-            children: [
-              Icon(
-                cleared ? Icons.verified_outlined : Icons.gpp_bad_outlined,
-                color: cleared ? colors.success : colors.danger,
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Text(title, style: AppTypography.cardTitle(context)),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              UcBadge(
-                label: cleared ? 'CLEARED' : 'BLOCKED',
-                variant:
-                    cleared ? UcBadgeVariant.success : UcBadgeVariant.danger,
-              ),
-            ],
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: cleared ? colors.successSoft : colors.dangerSoft,
+              borderRadius: BorderRadius.circular(AppRadius.sm),
+            ),
+            child: Icon(
+              cleared ? Icons.check_rounded : Icons.priority_high_rounded,
+              size: 18,
+              color: cleared ? colors.success : colors.danger,
+            ),
           ),
-          const SizedBox(height: 4),
-          Text(subtitle, style: AppTypography.metadata(context)),
-          if (trailingAction != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            trailingAction,
-          ],
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: colors.fg,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          if (trailingAction != null)
+            trailingAction
+          else
+            UcBadge(
+              label: cleared ? 'Cleared' : 'Blocked',
+              variant: cleared ? UcBadgeVariant.success : UcBadgeVariant.danger,
+            ),
         ],
       ),
     );

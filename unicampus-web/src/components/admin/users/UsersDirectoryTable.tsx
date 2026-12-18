@@ -147,7 +147,7 @@ const UserTableRow = React.memo(function UserTableRow({
             <Badge variant="warning">Pending Verification</Badge>
           )}
           {user.status === "rejected" && (
-            <span title={user.rejectionReason || "Rejected — awaiting re-application"}>
+            <span title={user.rejectionReason || "Rejected: awaiting re-application"}>
               <Badge variant="danger">Rejected</Badge>
             </span>
           )}

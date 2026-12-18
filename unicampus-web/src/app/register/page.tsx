@@ -68,6 +68,10 @@ import {
   INITIAL_TEACHER_FORM,
   getDesignationsForTier,
   resolveHydratedDeptSelection,
+  validateBdPhone,
+  validateCgpa4,
+  validateGpa5,
+  validateNidOrBirthCert,
   type StudentRegistrationForm,
   type TeacherRegistrationForm,
 } from "@/components/register/registerConstants";
@@ -424,31 +428,55 @@ export default function RegisterPage() {
     teacherForm.deptId,
   ]);
 
-  // Auto-detect Google OAuth handoff (/register?oauth=google)
+  // Auto-detect Google OAuth handoff (/register?oauth=google) & ?mode=reapply
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    if (params.get("oauth") !== "google") return;
+    const isOAuth = params.get("oauth") === "google";
+    const isReapply = params.get("mode") === "reapply";
+    if (!isOAuth && !isReapply) return;
 
-    void supabaseSyncBridge.getOAuthUserMeta().then((meta) => {
-      if (!meta) return;
-      setIsGoogleOAuth(true);
-      setEmailVerified(true);
-      setStudentForm((prev) => ({
-        ...prev,
-        email: meta.email,
-        firstName: prev.firstName || meta.firstName,
-        lastName: prev.lastName || meta.lastName,
-        photoUrl: prev.photoUrl || meta.avatarUrl,
-      }));
-      setTeacherForm((prev) => ({
-        ...prev,
-        email: meta.email,
-        firstName: prev.firstName || meta.firstName,
-        lastName: prev.lastName || meta.lastName,
-        photoUrl: prev.photoUrl || meta.avatarUrl,
-      }));
-    });
+    if (isOAuth) {
+      void supabaseSyncBridge.getOAuthUserMeta().then((meta) => {
+        if (!meta) return;
+        setIsGoogleOAuth(true);
+        setEmailVerified(true);
+        setStudentForm((prev) => ({
+          ...prev,
+          email: meta.email,
+          firstName: prev.firstName || meta.firstName,
+          lastName: prev.lastName || meta.lastName,
+          photoUrl: prev.photoUrl || meta.avatarUrl,
+        }));
+        setTeacherForm((prev) => ({
+          ...prev,
+          email: meta.email,
+          firstName: prev.firstName || meta.firstName,
+          lastName: prev.lastName || meta.lastName,
+          photoUrl: prev.photoUrl || meta.avatarUrl,
+        }));
+      });
+    }
+
+    if (isReapply) {
+      const client = getSupabaseClient();
+      if (client) {
+        void client.auth.getUser().then(async ({ data }) => {
+          const user = data.user;
+          if (!user) return;
+          const { data: row } = await client
+            .from("profiles")
+            .select("*")
+            .eq("id", user.id)
+            .maybeSingle();
+          const profile = row as Profile | null;
+          if (profile && profile.account_status === "rejected") {
+            handleStartReapply(profile);
+          }
+        });
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const updateStudent = <K extends keyof StudentRegistrationForm>(
@@ -539,8 +567,10 @@ export default function RegisterPage() {
         dateOfBirth: profile.date_of_birth || "",
         gender: profile.gender || "Male",
         bloodGroup: profile.blood_group || "O+",
+        religion: profile.religion || "Islam",
         nationality: profile.nationality || "Bangladeshi",
         nidNumber: profile.nid_or_birth_cert || "",
+        teacherNidDocName: profile.verification_documents?.teacher_nid_doc?.filename || "",
         presentAddress: profile.present_address || "",
         permanentAddress: profile.permanent_address || "",
         programId: profile.program_id || enabledPrograms[0]?.id || "",
@@ -557,8 +587,14 @@ export default function RegisterPage() {
         postgradDegree: q?.postgrad_degree || "",
         postgradUniversity: q?.postgrad_university || "",
         postgradYear: q?.postgrad_year || "",
+        postgradCgpa: q?.postgrad_cgpa || "",
         cvFilename: q?.cv_filename || "",
         certificateFilename: q?.certificate_filename || "",
+        ntrcaOrIndexNo: profile.verification_documents?.ntrca_or_index_no || "",
+        researchProfileUrl: profile.verification_documents?.research_profile_url || "",
+        bedMedDocName: profile.verification_documents?.bed_med_doc?.filename || "",
+        experienceLetterDocName:
+          profile.verification_documents?.experience_letter_doc?.filename || "",
       });
     } else {
       setRole("student");
@@ -580,10 +616,20 @@ export default function RegisterPage() {
         nationality: profile.nationality || "Bangladeshi",
         idDocumentType: profile.id_document_type || "Birth Certificate",
         nidOrBirthCert: profile.nid_or_birth_cert || "",
+        studentIdDocName: profile.verification_documents?.student_id_doc?.filename || "",
         fatherName: profile.father_name || "",
         fatherPhone: profile.father_phone || "",
+        fatherNidNo: profile.verification_documents?.father_nid_no || "",
+        fatherNidDocName: profile.verification_documents?.father_nid_doc?.filename || "",
         motherName: profile.mother_name || "",
         motherPhone: profile.mother_phone || "",
+        motherNidNo: profile.verification_documents?.mother_nid_no || "",
+        motherNidDocName: profile.verification_documents?.mother_nid_doc?.filename || "",
+        localGuardianName: profile.verification_documents?.local_guardian?.name || "",
+        localGuardianRelation:
+          profile.verification_documents?.local_guardian?.relation || "",
+        localGuardianPhone: profile.verification_documents?.local_guardian?.phone || "",
+        localGuardianNid: profile.verification_documents?.local_guardian?.nid_no || "",
         presentAddress: profile.present_address || "",
         permanentAddress: profile.permanent_address || "",
         programId: profile.program_id || enabledPrograms[0]?.id || "",
@@ -591,6 +637,20 @@ export default function RegisterPage() {
         programName: profile.program_name || "",
         academicGroup: profile.academic_group || "Science",
         semesterName: (profile.semester_name as AcademicTermName) || "1st Semester",
+        versionMedium: profile.version_medium || "Bangla Version",
+        shiftName: profile.shift_name || "Morning",
+        previousSchoolName: profile.verification_documents?.previous_school || "",
+        previousClass: profile.verification_documents?.previous_class || "",
+        transferCertFilename:
+          profile.verification_documents?.transfer_cert_doc?.filename || "",
+        sscRegCardName:
+          profile.verification_documents?.ssc_reg_card_doc?.filename || "",
+        hscRegCardName:
+          profile.verification_documents?.hsc_reg_card_doc?.filename || "",
+        testimonialName:
+          profile.verification_documents?.testimonial_doc?.filename || "",
+        undergradCertName:
+          profile.verification_documents?.undergrad_certificate_doc?.filename || "",
         jscBoard: jsc?.board || "Dhaka",
         jscYear: jsc?.passing_year || "2019",
         jscGpa: jsc?.gpa || "",
@@ -668,10 +728,22 @@ export default function RegisterPage() {
           setErrorMsg("Please enter a valid email address.");
           return;
         }
+        if (!validateBdPhone(studentForm.phone)) {
+          setErrorMsg("Please enter a valid 11-digit Bangladesh mobile number (e.g. 017XXXXXXXX).");
+          return;
+        }
       } else if (innerStep === 2) {
         if (!studentForm.dateOfBirth || !studentForm.nidOrBirthCert.trim()) {
           setErrorMsg(
             "Please enter your date of birth and NID / Birth Certificate number."
+          );
+          return;
+        }
+        if (!validateNidOrBirthCert(studentForm.nidOrBirthCert, studentForm.idDocumentType)) {
+          setErrorMsg(
+            studentForm.idDocumentType === "Birth Certificate"
+              ? "Birth Certificate number must be 17 digits."
+              : "NID number must be 10, 13, or 17 digits."
           );
           return;
         }
@@ -686,6 +758,10 @@ export default function RegisterPage() {
           setErrorMsg(
             "Please enter both parents' names, phone numbers, and your present address."
           );
+          return;
+        }
+        if (!validateBdPhone(studentForm.fatherPhone) || !validateBdPhone(studentForm.motherPhone)) {
+          setErrorMsg("Please enter valid 11-digit Bangladesh mobile numbers for both parents.");
           return;
         }
       } else if (innerStep === 4) {
@@ -716,6 +792,10 @@ export default function RegisterPage() {
             );
             return;
           }
+          if (!validateGpa5(studentForm.sscGpa)) {
+            setErrorMsg("SSC GPA must be a valid number between 0.00 and 5.00.");
+            return;
+          }
         }
         if (requiredExams.includes("HSC")) {
           if (
@@ -726,6 +806,10 @@ export default function RegisterPage() {
             setErrorMsg(
               "Please switch to the HSC tab and enter your HSC Roll, Registration Number, and GPA."
             );
+            return;
+          }
+          if (!validateGpa5(studentForm.hscGpa)) {
+            setErrorMsg("HSC GPA must be a valid number between 0.00 and 5.00.");
             return;
           }
         }
@@ -739,6 +823,10 @@ export default function RegisterPage() {
             setErrorMsg(
               "Please switch to the Undergrad tab and complete your Undergraduate Degree, University, Passing Year, and CGPA."
             );
+            return;
+          }
+          if (!validateCgpa4(studentForm.undergradCgpa)) {
+            setErrorMsg("Undergraduate CGPA must be a valid number between 0.00 and 4.00.");
             return;
           }
         }
@@ -773,11 +861,19 @@ export default function RegisterPage() {
           setErrorMsg("Please enter a valid email address.");
           return;
         }
+        if (!validateBdPhone(teacherForm.phone)) {
+          setErrorMsg("Please enter a valid 11-digit Bangladesh mobile number.");
+          return;
+        }
       } else if (innerStep === 2) {
         if (!teacherForm.dateOfBirth || !teacherForm.nidNumber.trim()) {
           setErrorMsg(
             "Please provide your date of birth and National ID (NID) number."
           );
+          return;
+        }
+        if (!validateNidOrBirthCert(teacherForm.nidNumber, "NID")) {
+          setErrorMsg("NID number must be 10, 13, or 17 digits.");
           return;
         }
       } else if (innerStep === 3) {
@@ -813,6 +909,16 @@ export default function RegisterPage() {
         ) {
           setErrorMsg(
             "Please fill in your Undergraduate degree, university, passing year, and CGPA."
+          );
+          return;
+        }
+        if (!validateCgpa4(teacherForm.undergradCgpa)) {
+          setErrorMsg("Undergraduate CGPA must be a valid number between 0.00 and 4.00.");
+          return;
+        }
+        if (!teacherForm.cvFilename.trim() || !teacherForm.certificateFilename.trim()) {
+          setErrorMsg(
+            "Please switch to the CV / Docs tab and upload both your Academic CV and Degree Certificate."
           );
           return;
         }
@@ -888,6 +994,16 @@ export default function RegisterPage() {
         "transferCertFile",
         "cvFile",
         "certificateFile",
+        "studentIdDocFile",
+        "fatherNidFile",
+        "motherNidFile",
+        "sscRegCardFile",
+        "hscRegCardFile",
+        "testimonialFile",
+        "undergradCertFile",
+        "teacherNidFile",
+        "bedMedFile",
+        "experienceLetterFile",
       ];
       for (const key of fileKeys) {
         const f = registrationFiles[key];
@@ -1034,6 +1150,10 @@ export default function RegisterPage() {
             ? program?.name || studentForm.programName.trim()
             : studentForm.programName.trim() || program?.name || null,
           academic_group: effectiveAcademicGroup,
+          version_medium: isSchool
+            ? (studentForm.versionMedium as "Bangla Version" | "English Version")
+            : null,
+          shift_name: isSchool ? studentForm.shiftName : "Morning",
           student_id: resubmittingProfile?.student_id || null,
           teacher_code: null,
           semester_name: studentForm.semesterName,
@@ -1060,6 +1180,46 @@ export default function RegisterPage() {
             studentForm.presentAddress.trim(),
           board_exams: boardExams,
           undergrad_dossier: undergradDossier,
+          verification_documents: {
+            student_id_doc: studentForm.studentIdDocName
+              ? { filename: studentForm.studentIdDocName }
+              : undefined,
+            father_nid_no: studentForm.fatherNidNo.trim() || undefined,
+            father_nid_doc: studentForm.fatherNidDocName
+              ? { filename: studentForm.fatherNidDocName }
+              : undefined,
+            mother_nid_no: studentForm.motherNidNo.trim() || undefined,
+            mother_nid_doc: studentForm.motherNidDocName
+              ? { filename: studentForm.motherNidDocName }
+              : undefined,
+            local_guardian:
+              studentForm.localGuardianName.trim() &&
+              studentForm.localGuardianPhone.trim()
+                ? {
+                    name: studentForm.localGuardianName.trim(),
+                    relation: studentForm.localGuardianRelation.trim() || undefined,
+                    phone: studentForm.localGuardianPhone.trim(),
+                    nid_no: studentForm.localGuardianNid.trim() || undefined,
+                  }
+                : undefined,
+            previous_school: studentForm.previousSchoolName.trim() || undefined,
+            previous_class: studentForm.previousClass.trim() || undefined,
+            transfer_cert_doc: studentForm.transferCertFilename
+              ? { filename: studentForm.transferCertFilename }
+              : undefined,
+            ssc_reg_card_doc: studentForm.sscRegCardName
+              ? { filename: studentForm.sscRegCardName }
+              : undefined,
+            hsc_reg_card_doc: studentForm.hscRegCardName
+              ? { filename: studentForm.hscRegCardName }
+              : undefined,
+            testimonial_doc: studentForm.testimonialName
+              ? { filename: studentForm.testimonialName }
+              : undefined,
+            undergrad_certificate_doc: studentForm.undergradCertName
+              ? { filename: studentForm.undergradCertName }
+              : undefined,
+          },
           admission_payment: {
             method: studentForm.paymentMethod,
             trx_id: studentForm.paymentTrxId.trim(),
@@ -1144,6 +1304,7 @@ export default function RegisterPage() {
           date_of_birth: teacherForm.dateOfBirth,
           gender: teacherForm.gender,
           blood_group: teacherForm.bloodGroup,
+          religion: teacherForm.religion,
           nationality: teacherForm.nationality,
           id_document_type: "NID",
           nid_or_birth_cert: teacherForm.nidNumber.trim(),
@@ -1164,12 +1325,27 @@ export default function RegisterPage() {
             postgrad_university:
               teacherForm.postgradUniversity.trim() || undefined,
             postgrad_year: teacherForm.postgradYear.trim() || undefined,
+            postgrad_cgpa: teacherForm.postgradCgpa.trim() || undefined,
             experience_years: teacherForm.experienceYears,
             specialization: teacherForm.specialization.trim(),
             cv_filename: teacherForm.cvFilename || undefined,
             cv_url: existingQual?.cv_url,
             certificate_filename: teacherForm.certificateFilename || undefined,
             certificate_url: existingQual?.certificate_url,
+          },
+          verification_documents: {
+            teacher_nid_doc: teacherForm.teacherNidDocName
+              ? { filename: teacherForm.teacherNidDocName }
+              : undefined,
+            ntrca_or_index_no: teacherForm.ntrcaOrIndexNo.trim() || undefined,
+            bed_med_doc: teacherForm.bedMedDocName
+              ? { filename: teacherForm.bedMedDocName }
+              : undefined,
+            experience_letter_doc: teacherForm.experienceLetterDocName
+              ? { filename: teacherForm.experienceLetterDocName }
+              : undefined,
+            research_profile_url:
+              teacherForm.researchProfileUrl.trim() || undefined,
           },
           email_verified: emailVerified,
           phone_verified: phoneVerified,
@@ -1733,7 +1909,7 @@ export default function RegisterPage() {
                               Google Authentication Linked
                             </span>
                             <p className="text-fg-muted mt-0.5">
-                              No separate password required — you will sign in using your verified Google account.
+                              No separate password required. You will sign in using your verified Google account.
                             </p>
                           </div>
                         )}

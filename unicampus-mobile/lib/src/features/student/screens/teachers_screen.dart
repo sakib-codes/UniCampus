@@ -525,7 +525,6 @@ class _TeachersScreenState extends State<TeachersScreen> {
       BuildContext context, FacultyMember teacher, AppColors colors) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: colors.surface,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius:
@@ -796,7 +795,6 @@ class _TeachersScreenState extends State<TeachersScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),

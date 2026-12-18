@@ -112,7 +112,7 @@ export default function LoginPage() {
         );
       } else if (oauthStatus === "rejected") {
         setAuthError(
-          `Application rejected: "${reason || "Please review admin feedback"}". Open Register → Check Status to correct and re-apply.`
+          `Application rejected: "${reason || "Please review admin feedback"}".`
         );
       } else if (oauthStatus === "suspended") {
         setAuthError("This account is currently suspended. Contact the Registrar office.");
@@ -521,6 +521,26 @@ export default function LoginPage() {
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                   <div className="min-w-0 space-y-1">
                     <p className="font-medium">{authError}</p>
+                    {(authError.toLowerCase().includes("rejected") ||
+                      authError.toLowerCase().includes("declined") ||
+                      authError.toLowerCase().includes("pending")) && (
+                      <div className="mt-2">
+                        <Link
+                          href={
+                            authError.toLowerCase().includes("rejected") ||
+                            authError.toLowerCase().includes("declined")
+                              ? "/register?mode=reapply"
+                              : "/register"
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline"
+                        >
+                          {authError.toLowerCase().includes("rejected") ||
+                          authError.toLowerCase().includes("declined")
+                            ? "Fix & Re-apply →"
+                            : "Check Application Status →"}
+                        </Link>
+                      </div>
+                    )}
                     {isCredentialError && (
                       <Link
                         href="/forgot-password"

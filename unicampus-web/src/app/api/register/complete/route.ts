@@ -179,6 +179,16 @@ export async function POST(req: NextRequest) {
         typeof payload.shift_name === "string" && payload.shift_name
           ? payload.shift_name
           : "Morning",
+      version_medium:
+        typeof payload.version_medium === "string" && payload.version_medium
+          ? payload.version_medium
+          : null,
+      class_roll:
+        typeof payload.class_roll === "number" &&
+        Number.isInteger(payload.class_roll) &&
+        payload.class_roll > 0
+          ? payload.class_roll
+          : null,
       undergrad_dossier: uploaded.undergradDossier,
       student_id: role === "student" ? studentId : null,
       teacher_code: role === "teacher" ? teacherCode : null,
@@ -221,6 +231,7 @@ export async function POST(req: NextRequest) {
       board_exams: uploaded.boardExams,
       teacher_qualifications: uploaded.teacherQualifications,
       admission_payment: uploaded.admissionPayment,
+      verification_documents: uploaded.verificationDocuments,
       email_verified: Boolean(payload.email_verified),
       email_verified_at: payload.email_verified ? new Date().toISOString() : null,
       phone_verified: Boolean(payload.phone_verified),

@@ -344,7 +344,7 @@ test.describe("F6: Web Course Advising & Batch Directory", () => {
           timeout: 15_000,
         });
         await expect(page.locator("body")).toContainText(
-          /Closed-Credit Auto-Enrollment Active/i
+          /Fixed curriculum:.*auto-enrolled|Closed-Credit Auto-Enrollment Active/i
         );
         // M2 Target: FixedCurriculumView displays seeded school subjects in local-sandbox
         await expect(page.locator("body")).toContainText("Amar Bangla Boi");

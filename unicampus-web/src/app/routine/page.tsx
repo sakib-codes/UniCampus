@@ -409,7 +409,7 @@ export default function RoutinePage() {
         endTime: r.end_time,
         courseCode: r.subject_code,
         section: r.section || student.sectionName,
-        summary: `${r.subject_code} — ${r.subject_title}`,
+        summary: `${r.subject_code}: ${r.subject_title}`,
         location: r.room,
         description: `Instructor: ${r.teacher_name} | Section: ${r.section || student.sectionName}`,
       }));
@@ -438,7 +438,7 @@ export default function RoutinePage() {
           endTime: s.endTime,
           courseCode: s.courseCode,
           section: student.sectionName || "Section A",
-          summary: `${s.courseCode} — ${s.courseTitle || ""}`,
+          summary: `${s.courseCode}: ${s.courseTitle || ""}`,
           location: s.room || "Campus",
           description: `Instructor: ${s.instructorName || "Faculty"} | ${s.metaTopic || ""}`,
         });

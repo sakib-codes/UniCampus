@@ -904,8 +904,8 @@ export default function TeacherAttendancePage() {
               {isRotating
                 ? "Manual QR session active outside scheduled class hours."
                 : nextRoutineSlot
-                ? `QR paused — no active class right now (Scheduled ${WEEKDAY_SHORT[nextRoutineSlot.day_of_week] || ""} ${nextRoutineSlot.start_time} – ${nextRoutineSlot.end_time}).`
-                : "QR paused — no scheduled class routine is active right now. Auto-starts at class time."}
+                ? `QR paused: no active class right now (Scheduled ${WEEKDAY_SHORT[nextRoutineSlot.day_of_week] || ""} ${nextRoutineSlot.start_time} – ${nextRoutineSlot.end_time}).`
+                : "QR paused: no scheduled class routine is active right now. Auto-starts at class time."}
             </div>
           )}
           <AttendanceQrHub

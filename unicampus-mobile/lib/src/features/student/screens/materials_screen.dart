@@ -5,10 +5,9 @@ import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
-import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_loading_indicator.dart';
-import '../../../widgets/common/uc_chip_bar.dart';
+import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
 
@@ -235,32 +234,29 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
       valueListenable: AppLocale.localeNotifier,
       builder: (context, _, _) => Scaffold(
         backgroundColor: colors.canvas,
-        appBar: AppBar(
-          title: Text(
-            AppLocale.pick(
-              'Course Materials & Vault',
-              'পাঠ্যসামগ্রী ও রিসোর্স',
-            ),
+        appBar: UcSubAppBar(
+          title: AppLocale.pick(
+            'Course Materials & Vault',
+            'পাঠ্যসামগ্রী ও রিসোর্স',
           ),
           actions: [
-          IconButton(
-            icon: const Icon(Icons.download_done_outlined),
-            tooltip: 'Downloaded Files',
-            onPressed: () {
-              AppHaptics.light();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    _materials.isEmpty
-                        ? 'No offline materials cached yet.'
-                        : '${_materials.length} course material(s) available in vault.',
+            UcAppBarAction(
+              icon: Icons.download_done_rounded,
+              tooltip: 'Downloaded Files',
+              onTap: () {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      _materials.isEmpty
+                          ? 'No offline materials cached yet.'
+                          : '${_materials.length} course material(s) available in vault.',
+                    ),
                   ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
+                );
+              },
+            ),
+          ],
+        ),
       body: CustomScrollView(
         slivers: [
           SliverToBoxAdapter(
@@ -301,58 +297,38 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                   ),
                 ),
 
-                // Course Filter Rail
-                UcChipBar(
-                  chips: _courseFilters,
+                // Course Filter Rail (flat hairline chips)
+                _buildFlatChipStrip(
+                  colors,
+                  items: _courseFilters,
                   selectedIndex: courseIdx,
                   onSelected: (idx) {
-                    AppHaptics.selection();
                     setState(() => _selectedCourseFilter = idx);
                   },
                 ),
                 const SizedBox(height: AppSpacing.sm),
 
-                // File Type Filter Rail
-                UcChipBar(
-                  chips: _typeFilters,
+                // File Type Filter Rail (flat hairline chips)
+                _buildFlatChipStrip(
+                  colors,
+                  items: _typeFilters,
                   selectedIndex: typeIdx,
                   onSelected: (idx) {
-                    AppHaptics.selection();
                     setState(() => _selectedTypeFilter = idx);
                   },
                 ),
                 const SizedBox(height: AppSpacing.md),
 
-                // Vault count header
+                // Resource count header
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Available Resources (${filtered.length})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: colors.fg,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Flexible(
-                        child: Text(
-                          SupabaseService.instance.isLiveMode
-                              ? 'Cloud Vault Synced'
-                              : 'Offline Mode',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: colors.fgMuted),
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    '${filtered.length} Resources',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colors.fgMuted,
+                    ),
                   ),
                 ),
                 const SizedBox(height: AppSpacing.sm),
@@ -423,88 +399,136 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     );
   }
 
+  Widget _buildFlatChipStrip(
+    AppColors colors, {
+    required List<String> items,
+    required int selectedIndex,
+    required ValueChanged<int> onSelected,
+  }) {
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.sm),
+        itemBuilder: (context, idx) {
+          final isSelected = idx == selectedIndex;
+          return Material(
+            color: isSelected ? colors.brandSoft : colors.surface,
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: isSelected
+                    ? colors.brand.withValues(alpha: 0.35)
+                    : colors.line,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () {
+                AppHaptics.selection();
+                onSelected(idx);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Center(
+                  child: Text(
+                    items[idx],
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight:
+                          isSelected ? FontWeight.w600 : FontWeight.w500,
+                      color: isSelected ? colors.brand : colors.fgMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildMaterialCard(
       BuildContext context, CourseMaterial mat, AppColors colors) {
     final typeBadge = _getFileTypeVisual(mat.fileType, colors);
 
-    return UcCard(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      onTap: () => _showMaterialPreviewSheet(context, mat, colors),
-      child: Row(
-        children: [
-          // 44×44dp File Type Badge Container
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: typeBadge.bgColor,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-            ),
-            child: Icon(
-              typeBadge.icon,
-              color: typeBadge.fgColor,
-              size: 24,
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        side: BorderSide(color: colors.line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _showMaterialPreviewSheet(context, mat, colors),
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Row(
+            children: [
+              // 42×42dp File Type Icon
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: typeBadge.bgColor,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                child: Icon(
+                  typeBadge.icon,
+                  color: typeBadge.fgColor,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md),
 
-          // Details Column
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+              // Details Column
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      mat.courseCode,
+                      mat.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: colors.brand,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: colors.fg,
                       ),
                     ),
-                    UcBadge(
-                      label: mat.fileType,
-                      variant: typeBadge.badgeVariant,
+                    const SizedBox(height: 3),
+                    Text(
+                      '${mat.courseCode} · ${mat.fileType} · ${mat.fileSize} · ${mat.uploadDate}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.fgMuted,
+                      ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  mat.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: colors.fg,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${mat.uploadedBy} • ${mat.fileSize} • ${mat.uploadDate}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.fgMuted,
-                  ),
-                ),
-              ],
-            ),
-          ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
 
-          // Download Action Icon Button
-          IconButton(
-            icon: Icon(Icons.cloud_download_outlined, color: colors.brand),
-            tooltip: 'Download File',
-            onPressed: () => _handleDownload(mat),
+              // Download Action Button (44×44 tap target, 38×38 circle)
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: Center(
+                  child: UcAppBarAction(
+                    icon: Icons.download_rounded,
+                    iconSize: 18,
+                    tooltip: 'Download File',
+                    onTap: () => _handleDownload(mat),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -554,7 +578,6 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),

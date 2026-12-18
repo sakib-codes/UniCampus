@@ -125,7 +125,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _openLanguageSelector(AppColors colors) {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
       ),

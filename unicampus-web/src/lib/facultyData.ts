@@ -116,12 +116,12 @@ export function buildLiveFacultyDirectory(
       const qualificationsList: string[] = [];
       if (qual?.postgrad_degree) {
         qualificationsList.push(
-          `${qual.postgrad_degree}${qual.postgrad_university ? ` — ${qual.postgrad_university}` : ''}${qual.postgrad_year ? ` (${qual.postgrad_year})` : ''}`
+          `${qual.postgrad_degree}${qual.postgrad_university ? `, ${qual.postgrad_university}` : ''}${qual.postgrad_year ? ` (${qual.postgrad_year})` : ''}`
         );
       }
       if (qual?.undergrad_degree) {
         qualificationsList.push(
-          `${qual.undergrad_degree}${qual.undergrad_university ? ` — ${qual.undergrad_university}` : ''}${qual.undergrad_year ? ` (${qual.undergrad_year})` : ''}`
+          `${qual.undergrad_degree}${qual.undergrad_university ? `, ${qual.undergrad_university}` : ''}${qual.undergrad_year ? ` (${qual.undergrad_year})` : ''}`
         );
       }
       if (qualificationsList.length === 0) {

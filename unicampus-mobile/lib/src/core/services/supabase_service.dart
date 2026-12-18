@@ -309,6 +309,17 @@ class SupabaseService {
   Stream<AuthState> get onAuthStateChange =>
       client?.auth.onAuthStateChange ?? const Stream<AuthState>.empty();
 
+  static const String oauthRedirectUrl = 'io.unicampus.app://login-callback';
+
+  Future<bool> signInWithGoogleOAuth() async {
+    final c = _requireClient();
+    return c.auth.signInWithOAuth(
+      OAuthProvider.google,
+      redirectTo: oauthRedirectUrl,
+      authScreenLaunchMode: LaunchMode.externalApplication,
+    );
+  }
+
   Future<AuthResponse> signInWithPassword({
     required String email,
     required String password,
@@ -482,38 +493,100 @@ class SupabaseService {
     int? classRoll,
     String? academicYear,
     List<Map<String, dynamic>>? boardExams,
+    Map<String, dynamic>? undergradDossier,
     Map<String, dynamic>? teacherQualifications,
     Map<String, dynamic>? admissionPayment,
+    Map<String, dynamic>? verificationDocuments,
+    String? dateOfBirth,
+    String? gender,
+    String? bloodGroup,
+    String? religion,
+    String? nationality,
+    String? fatherName,
+    String? fatherPhone,
+    String? motherName,
+    String? motherPhone,
+    String? emergencyPhone,
+    String? presentAddress,
+    String? permanentAddress,
+    String? versionMedium,
     bool? emailVerified,
     bool? phoneVerified,
   }) async {
     final c = _requireClient();
-    final payload = buildPendingProfilePayload(
-      uid: uid,
-      fullName: fullName,
-      email: email,
-      role: role,
-      departmentId: departmentId,
-      semesterId: semesterId,
-      studentId: studentId,
-      teacherCode: teacherCode,
-      designation: designation,
-      programId: programId,
-      programName: programName,
-      phone: phone,
-      academicGroup: academicGroup,
-      sectionName: sectionName,
-      shiftName: shiftName,
-      idDocumentType: idDocumentType,
-      nidOrBirthCert: nidOrBirthCert,
-      classRoll: classRoll,
-      academicYear: academicYear,
-      boardExams: boardExams,
-      teacherQualifications: teacherQualifications,
-      admissionPayment: admissionPayment,
-      emailVerified: emailVerified,
-      phoneVerified: phoneVerified,
+    final payload = Map<String, dynamic>.from(
+      buildPendingProfilePayload(
+        uid: uid,
+        fullName: fullName,
+        email: email,
+        role: role,
+        departmentId: departmentId,
+        semesterId: semesterId,
+        studentId: studentId,
+        teacherCode: teacherCode,
+        designation: designation,
+        programId: programId,
+        programName: programName,
+        phone: phone,
+        academicGroup: academicGroup,
+        sectionName: sectionName,
+        shiftName: shiftName,
+        idDocumentType: idDocumentType,
+        nidOrBirthCert: nidOrBirthCert,
+        classRoll: classRoll,
+        academicYear: academicYear,
+        boardExams: boardExams,
+        teacherQualifications: teacherQualifications,
+        admissionPayment: admissionPayment,
+        emailVerified: emailVerified,
+        phoneVerified: phoneVerified,
+      ),
     );
+    if (dateOfBirth != null && dateOfBirth.trim().isNotEmpty) {
+      payload['date_of_birth'] = dateOfBirth.trim();
+    }
+    if (gender != null && gender.trim().isNotEmpty) {
+      payload['gender'] = gender.trim();
+    }
+    if (bloodGroup != null && bloodGroup.trim().isNotEmpty) {
+      payload['blood_group'] = bloodGroup.trim();
+    }
+    if (religion != null && religion.trim().isNotEmpty) {
+      payload['religion'] = religion.trim();
+    }
+    if (nationality != null && nationality.trim().isNotEmpty) {
+      payload['nationality'] = nationality.trim();
+    }
+    if (fatherName != null && fatherName.trim().isNotEmpty) {
+      payload['father_name'] = fatherName.trim();
+    }
+    if (fatherPhone != null && fatherPhone.trim().isNotEmpty) {
+      payload['father_phone'] = fatherPhone.trim();
+    }
+    if (motherName != null && motherName.trim().isNotEmpty) {
+      payload['mother_name'] = motherName.trim();
+    }
+    if (motherPhone != null && motherPhone.trim().isNotEmpty) {
+      payload['mother_phone'] = motherPhone.trim();
+    }
+    if (emergencyPhone != null && emergencyPhone.trim().isNotEmpty) {
+      payload['emergency_phone'] = emergencyPhone.trim();
+    }
+    if (presentAddress != null && presentAddress.trim().isNotEmpty) {
+      payload['present_address'] = presentAddress.trim();
+    }
+    if (permanentAddress != null && permanentAddress.trim().isNotEmpty) {
+      payload['permanent_address'] = permanentAddress.trim();
+    }
+    if (versionMedium != null && versionMedium.trim().isNotEmpty) {
+      payload['version_medium'] = versionMedium.trim();
+    }
+    if (undergradDossier != null && undergradDossier.isNotEmpty) {
+      payload['undergrad_dossier'] = undergradDossier;
+    }
+    if (verificationDocuments != null && verificationDocuments.isNotEmpty) {
+      payload['verification_documents'] = verificationDocuments;
+    }
 
     await c.from('profiles').upsert(payload, onConflict: 'id');
     return fetchProfile(uid);
@@ -2699,13 +2772,118 @@ class SupabaseService {
     );
   }
 
+  Future<Map<String, dynamic>> _postPortalMultipart(
+    String path,
+    Map<String, String> fields,
+    Map<String, PlatformFile> files, {
+    String? overrideBaseUrl,
+  }) async {
+    if (testHttpPostOverride != null) {
+      return testHttpPostOverride!(path, fields);
+    }
+
+    final rawBase = (overrideBaseUrl != null && overrideBaseUrl.trim().isNotEmpty)
+        ? overrideBaseUrl.trim().replaceAll(RegExp(r'/+$'), '')
+        : apiBaseUrl;
+    if (rawBase.isEmpty) {
+      throw StateError(
+        'Portal API base URL (UNICAMPUS_API_BASE_URL) is not configured.',
+      );
+    }
+
+    final uri = Uri.tryParse('$rawBase$path');
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw ArgumentError('Invalid Portal API URL: $rawBase$path');
+    }
+
+    final boundary =
+        '----UniCampusBoundary${DateTime.now().millisecondsSinceEpoch}';
+    final httpClient = HttpClient();
+    try {
+      final request =
+          await httpClient.postUrl(uri).timeout(const Duration(seconds: 25));
+      request.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'multipart/form-data; boundary=$boundary',
+      );
+
+      for (final entry in fields.entries) {
+        request.add(
+          utf8.encode(
+            '--$boundary\r\n'
+            'Content-Disposition: form-data; name="${entry.key}"\r\n\r\n'
+            '${entry.value}\r\n',
+          ),
+        );
+      }
+
+      for (final entry in files.entries) {
+        final file = entry.value;
+        if (file.path == null || !File(file.path!).existsSync()) continue;
+        final bytes = await File(file.path!).readAsBytes();
+        if (bytes.isEmpty) continue;
+
+        final safeName = file.name.replaceAll('"', '_');
+        final lower = safeName.toLowerCase();
+        final contentType = lower.endsWith('.pdf')
+            ? 'application/pdf'
+            : (lower.endsWith('.jpg') || lower.endsWith('.jpeg'))
+                ? 'image/jpeg'
+                : 'image/png';
+
+        request.add(
+          utf8.encode(
+            '--$boundary\r\n'
+            'Content-Disposition: form-data; name="${entry.key}"; filename="$safeName"\r\n'
+            'Content-Type: $contentType\r\n\r\n',
+          ),
+        );
+        request.add(bytes);
+        request.add(utf8.encode('\r\n'));
+      }
+
+      request.add(utf8.encode('--$boundary--\r\n'));
+
+      final response =
+          await request.close().timeout(const Duration(seconds: 25));
+      final rawText = await utf8.decodeStream(response);
+      final decoded = rawText.trim().isNotEmpty ? jsonDecode(rawText) : null;
+      final map = decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{};
+
+      if (response.statusCode >= 400) {
+        throw StateError(
+          (map['error'] ?? 'Portal API HTTP ${response.statusCode}').toString(),
+        );
+      }
+      return map;
+    } finally {
+      httpClient.close(force: true);
+    }
+  }
+
   Future<Map<String, dynamic>> completeRegistration({
     required String userId,
     required String email,
     required String deptCode,
     required Map<String, dynamic> payload,
+    Map<String, PlatformFile>? files,
     String? baseUrlOverride,
   }) async {
+    if (files != null && files.isNotEmpty) {
+      return _postPortalMultipart(
+        '/api/register/complete',
+        <String, String>{
+          'userId': userId.trim(),
+          'email': email.trim(),
+          'deptCode': deptCode.trim(),
+          'payload': jsonEncode(payload),
+        },
+        files,
+        overrideBaseUrl: baseUrlOverride,
+      );
+    }
     return _postPortalJson(
       '/api/register/complete',
       <String, dynamic>{
@@ -3894,6 +4072,7 @@ class SupabaseService {
           jsonEncode({
             'amount': amount,
             'invoiceId': invoiceNo,
+            'source': 'mobile',
             if (invoiceUuid != null && invoiceUuid.isNotEmpty)
               'invoiceUuid': invoiceUuid,
             if (studentProfileId != null && studentProfileId.isNotEmpty)

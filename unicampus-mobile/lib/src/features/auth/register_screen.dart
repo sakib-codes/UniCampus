@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:animations/animations.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -11,10 +12,24 @@ import '../../core/theme.dart';
 import '../../widgets/brand_logo.dart';
 import '../../widgets/common/uc_button.dart';
 import 'controllers/auth_controller.dart';
+import 'account_status_screen.dart';
 import 'widgets/auth_text_field.dart';
+import 'widgets/register_steps/register_credentials_step.dart';
+import 'widgets/register_steps/register_guardian_address_step.dart';
+import 'widgets/register_steps/register_identity_step.dart';
+import 'widgets/register_steps/register_payment_step.dart';
 
 class RegisterScreen extends StatefulWidget {
-  const RegisterScreen({super.key});
+  final String? initialEmail;
+  final String? initialName;
+  final bool isOAuthRegistration;
+
+  const RegisterScreen({
+    super.key,
+    this.initialEmail,
+    this.initialName,
+    this.isOAuthRegistration = false,
+  });
 
   @override
   State<RegisterScreen> createState() => _RegisterScreenState();
@@ -41,20 +56,68 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _boardRollController = TextEditingController();
   final TextEditingController _boardGpaController = TextEditingController();
   final TextEditingController _admPayTrxController = TextEditingController();
-  final TextEditingController _admPayAmountController = TextEditingController();
+  final TextEditingController _admPayAmountController =
+      TextEditingController(text: '15000');
+
+  // Identity, Guardian & Address controllers
+  final TextEditingController _fatherNameController = TextEditingController();
+  final TextEditingController _fatherPhoneController = TextEditingController();
+  final TextEditingController _fatherNidController = TextEditingController();
+  final TextEditingController _motherNameController = TextEditingController();
+  final TextEditingController _motherPhoneController = TextEditingController();
+  final TextEditingController _motherNidController = TextEditingController();
+  final TextEditingController _emergencyPhoneController =
+      TextEditingController();
+  final TextEditingController _presentAddressController =
+      TextEditingController();
+  final TextEditingController _permanentAddressController =
+      TextEditingController();
+
+  // Primary/Secondary & SSC/HSC/Undergrad controllers
+  final TextEditingController _prevSchoolController = TextEditingController();
+  final TextEditingController _prevClassController = TextEditingController();
+  final TextEditingController _sscYearController =
+      TextEditingController(text: '2022');
+  final TextEditingController _sscInstController = TextEditingController();
+  final TextEditingController _sscRollController = TextEditingController();
+  final TextEditingController _sscRegController = TextEditingController();
+  final TextEditingController _sscGpaController = TextEditingController();
+  final TextEditingController _hscYearController =
+      TextEditingController(text: '2024');
+  final TextEditingController _hscInstController = TextEditingController();
+  final TextEditingController _hscRollController = TextEditingController();
+  final TextEditingController _hscRegController = TextEditingController();
+  final TextEditingController _hscGpaController = TextEditingController();
+  final TextEditingController _studUgDegreeController = TextEditingController();
+  final TextEditingController _studUgUniController = TextEditingController();
+  final TextEditingController _studUgDeptController = TextEditingController();
+  final TextEditingController _studUgYearController =
+      TextEditingController(text: '2025');
+  final TextEditingController _studUgCgpaController = TextEditingController();
 
   // Optional Faculty Qualifications controllers (Teacher)
   final TextEditingController _qualDegreeController = TextEditingController();
   final TextEditingController _qualInstitutionController =
       TextEditingController();
   final TextEditingController _qualSpecController = TextEditingController();
-  final TextEditingController _qualExpController = TextEditingController();
+  final TextEditingController _qualExpController =
+      TextEditingController(text: '2');
+  final TextEditingController _teachUgYearController =
+      TextEditingController(text: '2018');
+  final TextEditingController _teachUgCgpaController = TextEditingController();
+  final TextEditingController _teachPgDegreeController =
+      TextEditingController();
+  final TextEditingController _teachPgUniController = TextEditingController();
+  final TextEditingController _teachPgYearController = TextEditingController();
+  final TextEditingController _teachPgCgpaController = TextEditingController();
+  final TextEditingController _ntrcaController = TextEditingController();
+  final TextEditingController _researchUrlController = TextEditingController();
 
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _confirmPasswordController =
       TextEditingController();
 
-  int _currentStep = 0; // 0: Role, 1: Info, 2: Academic, 3: Password
+  int _currentStep = 0; // Student: 0..7 (8 steps), Teacher: 0..6 (7 steps)
   bool _isGoingBack = false;
   bool _isSubmitting = false;
   bool _isLoadingOptions = false;
@@ -70,10 +133,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String? _selectedDepartmentName;
   String? _selectedSemesterName;
   String? _selectedAcademicGroup;
-  String _selectedIdDocType = 'NID';
-  String _selectedBoardExamType = 'SSC';
+  String _selectedVersionMedium = 'Bangla Version';
+  String _selectedShift = 'Morning';
+  String _dateOfBirth = '';
+  String _gender = 'Male';
+  String _bloodGroup = 'B+';
+  String _religion = 'Islam';
+  bool _sameAddress = true;
+  String _selectedIdDocType = 'Birth Certificate';
+  String _sscBoard = 'Dhaka';
+  String _sscGroup = 'Science';
+  String _hscBoard = 'Dhaka';
+  String _hscGroup = 'Science';
   String _selectedAdmPayMethod = 'bKash';
-  bool _showExtraCredentials = false;
+  String _admPaidDate = '';
+  final Map<String, PlatformFile> _pickedFiles = <String, PlatformFile>{};
+
+  int get _totalSteps => _role == UserRole.student ? 8 : 7;
 
   bool _showOtpSection = false;
   bool _emailOtpSent = false;
@@ -88,6 +164,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialEmail != null && widget.initialEmail!.isNotEmpty) {
+      _emailController.text = widget.initialEmail!;
+      if (widget.isOAuthRegistration) _emailVerified = true;
+    }
+    if (widget.initialName != null && widget.initialName!.isNotEmpty) {
+      _fullNameController.text = widget.initialName!;
+    }
     _loadAcademicOptions();
   }
 
@@ -496,10 +579,44 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _boardGpaController.dispose();
     _admPayTrxController.dispose();
     _admPayAmountController.dispose();
+    _fatherNameController.dispose();
+    _fatherPhoneController.dispose();
+    _fatherNidController.dispose();
+    _motherNameController.dispose();
+    _motherPhoneController.dispose();
+    _motherNidController.dispose();
+    _emergencyPhoneController.dispose();
+    _presentAddressController.dispose();
+    _permanentAddressController.dispose();
+    _prevSchoolController.dispose();
+    _prevClassController.dispose();
+    _sscYearController.dispose();
+    _sscInstController.dispose();
+    _sscRollController.dispose();
+    _sscRegController.dispose();
+    _sscGpaController.dispose();
+    _hscYearController.dispose();
+    _hscInstController.dispose();
+    _hscRollController.dispose();
+    _hscRegController.dispose();
+    _hscGpaController.dispose();
+    _studUgDegreeController.dispose();
+    _studUgUniController.dispose();
+    _studUgDeptController.dispose();
+    _studUgYearController.dispose();
+    _studUgCgpaController.dispose();
     _qualDegreeController.dispose();
     _qualInstitutionController.dispose();
     _qualSpecController.dispose();
     _qualExpController.dispose();
+    _teachUgYearController.dispose();
+    _teachUgCgpaController.dispose();
+    _teachPgDegreeController.dispose();
+    _teachPgUniController.dispose();
+    _teachPgYearController.dispose();
+    _teachPgCgpaController.dispose();
+    _ntrcaController.dispose();
+    _researchUrlController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     super.dispose();
@@ -568,50 +685,124 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
 
     List<Map<String, dynamic>>? boardExams;
+    Map<String, dynamic>? undergradDossier;
     Map<String, dynamic>? admissionPayment;
     Map<String, dynamic>? teacherQualifications;
+    Map<String, dynamic>? verificationDocuments;
+
+    final reqExams = (_selectedProgram?['required_prior_exams'] as List<dynamic>? ??
+            const ['SSC', 'HSC'])
+        .map((e) => e.toString())
+        .toList();
 
     if (_role == UserRole.student) {
-      final bRoll = _boardRollController.text.trim();
-      final bGpa = _boardGpaController.text.trim();
-      final bYear = _boardYearController.text.trim();
-      final bName = _boardNameController.text.trim();
-      if (bRoll.isNotEmpty || bGpa.isNotEmpty || bYear.isNotEmpty) {
-        boardExams = [
-          <String, dynamic>{
-            'exam': _selectedBoardExamType,
-            if (bName.isNotEmpty) 'board': bName,
-            if (bYear.isNotEmpty) 'passing_year': int.tryParse(bYear) ?? bYear,
-            if (bRoll.isNotEmpty) 'roll': bRoll,
-            if (bGpa.isNotEmpty) 'gpa': double.tryParse(bGpa) ?? bGpa,
-          },
-        ];
+      final list = <Map<String, dynamic>>[];
+      if (reqExams.contains('SSC') && _sscRollController.text.trim().isNotEmpty) {
+        list.add(<String, dynamic>{
+          'exam': 'SSC',
+          'board': _sscBoard,
+          'group': _sscGroup,
+          'passing_year': _sscYearController.text.trim(),
+          'roll_number': _sscRollController.text.trim(),
+          'registration_number': _sscRegController.text.trim(),
+          'gpa': _sscGpaController.text.trim(),
+          if (_sscInstController.text.trim().isNotEmpty)
+            'institution': _sscInstController.text.trim(),
+          if (_pickedFiles['sscMarksheetFile'] != null)
+            'marksheet_filename': _pickedFiles['sscMarksheetFile']!.name,
+        });
       }
+      if (reqExams.contains('HSC') && _hscRollController.text.trim().isNotEmpty) {
+        list.add(<String, dynamic>{
+          'exam': 'HSC',
+          'board': _hscBoard,
+          'group': _hscGroup,
+          'passing_year': _hscYearController.text.trim(),
+          'roll_number': _hscRollController.text.trim(),
+          'registration_number': _hscRegController.text.trim(),
+          'gpa': _hscGpaController.text.trim(),
+          if (_hscInstController.text.trim().isNotEmpty)
+            'institution': _hscInstController.text.trim(),
+          if (_pickedFiles['hscMarksheetFile'] != null)
+            'marksheet_filename': _pickedFiles['hscMarksheetFile']!.name,
+        });
+      }
+      if (list.isNotEmpty) boardExams = list;
+
+      if (reqExams.contains('UNDERGRAD') &&
+          _studUgDegreeController.text.trim().isNotEmpty) {
+        undergradDossier = <String, dynamic>{
+          'degree': _studUgDegreeController.text.trim(),
+          'university': _studUgUniController.text.trim(),
+          if (_studUgDeptController.text.trim().isNotEmpty)
+            'department': _studUgDeptController.text.trim(),
+          'passing_year': _studUgYearController.text.trim(),
+          'cgpa': _studUgCgpaController.text.trim(),
+          if (_pickedFiles['undergradTranscriptFile'] != null)
+            'transcript_filename': _pickedFiles['undergradTranscriptFile']!.name,
+        };
+      }
+
       final trx = _admPayTrxController.text.trim();
       final amt = double.tryParse(_admPayAmountController.text.trim());
       if (trx.isNotEmpty || (amt != null && amt > 0)) {
         admissionPayment = <String, dynamic>{
           'method': _selectedAdmPayMethod,
-          if (trx.isNotEmpty) 'transaction_id': trx,
-          if (amt != null && amt > 0) 'amount': amt,
+          if (trx.isNotEmpty) 'trx_id': trx,
+          if (amt != null && amt > 0) 'amount': amt.toStringAsFixed(0),
+          if (_admPaidDate.isNotEmpty) 'paid_date': _admPaidDate,
+          if (_pickedFiles['paymentSlipFile'] != null)
+            'slip_filename': _pickedFiles['paymentSlipFile']!.name,
         };
       }
+
+      verificationDocuments = <String, dynamic>{
+        if (_fatherNidController.text.trim().isNotEmpty)
+          'father_nid_no': _fatherNidController.text.trim(),
+        if (_motherNidController.text.trim().isNotEmpty)
+          'mother_nid_no': _motherNidController.text.trim(),
+        if (_prevSchoolController.text.trim().isNotEmpty)
+          'previous_school': _prevSchoolController.text.trim(),
+        if (_prevClassController.text.trim().isNotEmpty)
+          'previous_class': _prevClassController.text.trim(),
+      };
     } else {
       final deg = _qualDegreeController.text.trim();
       final inst = _qualInstitutionController.text.trim();
       final spec = _qualSpecController.text.trim();
       final exp = _qualExpController.text.trim();
-      if (deg.isNotEmpty ||
-          inst.isNotEmpty ||
-          spec.isNotEmpty ||
-          exp.isNotEmpty) {
-        teacherQualifications = <String, dynamic>{
-          if (deg.isNotEmpty) 'highest_degree': deg,
-          if (inst.isNotEmpty) 'institution': inst,
-          if (spec.isNotEmpty) 'specialization': spec,
-          if (exp.isNotEmpty) 'experience_years': int.tryParse(exp) ?? exp,
-        };
-      }
+      final desig = _designationController.text.trim();
+      teacherQualifications = <String, dynamic>{
+        if (desig.isNotEmpty) 'designation': desig,
+        'employment_type': 'Full-Time',
+        if (deg.isNotEmpty) 'highest_degree': deg,
+        if (deg.isNotEmpty) 'undergrad_degree': deg,
+        if (inst.isNotEmpty) 'undergrad_university': inst,
+        if (_teachUgYearController.text.trim().isNotEmpty)
+          'undergrad_year': _teachUgYearController.text.trim(),
+        if (_teachUgCgpaController.text.trim().isNotEmpty)
+          'undergrad_cgpa': _teachUgCgpaController.text.trim(),
+        if (_teachPgDegreeController.text.trim().isNotEmpty)
+          'postgrad_degree': _teachPgDegreeController.text.trim(),
+        if (_teachPgUniController.text.trim().isNotEmpty)
+          'postgrad_university': _teachPgUniController.text.trim(),
+        if (_teachPgYearController.text.trim().isNotEmpty)
+          'postgrad_year': _teachPgYearController.text.trim(),
+        if (_teachPgCgpaController.text.trim().isNotEmpty)
+          'postgrad_cgpa': _teachPgCgpaController.text.trim(),
+        if (spec.isNotEmpty) 'specialization': spec,
+        if (exp.isNotEmpty) 'experience_years': exp,
+        if (_pickedFiles['cvFile'] != null)
+          'cv_filename': _pickedFiles['cvFile']!.name,
+        if (_pickedFiles['certificateFile'] != null)
+          'certificate_filename': _pickedFiles['certificateFile']!.name,
+      };
+      verificationDocuments = <String, dynamic>{
+        if (_ntrcaController.text.trim().isNotEmpty)
+          'ntrca_or_index_no': _ntrcaController.text.trim(),
+        if (_researchUrlController.text.trim().isNotEmpty)
+          'research_profile_url': _researchUrlController.text.trim(),
+      };
     }
 
     setState(() => _isSubmitting = true);
@@ -631,16 +822,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
       programName: _selectedProgramName,
       phone: _phoneController.text.trim(),
       academicGroup: _selectedAcademicGroup,
+      shiftName: _isSchoolOrCollegeProgram ? _selectedShift : 'Morning',
+      versionMedium: _isSchoolOrCollegeProgram ? _selectedVersionMedium : null,
       idDocumentType: _nidOrBirthCertController.text.trim().isNotEmpty
           ? _selectedIdDocType
           : null,
       nidOrBirthCert: _nidOrBirthCertController.text.trim(),
       academicYear: _academicYearController.text.trim(),
+      dateOfBirth: _dateOfBirth,
+      gender: _gender,
+      bloodGroup: _bloodGroup,
+      religion: _religion,
+      nationality: 'Bangladeshi',
+      fatherName: _fatherNameController.text.trim(),
+      fatherPhone: _fatherPhoneController.text.trim(),
+      motherName: _motherNameController.text.trim(),
+      motherPhone: _motherPhoneController.text.trim(),
+      emergencyPhone: _role == UserRole.student
+          ? _fatherPhoneController.text.trim()
+          : _emergencyPhoneController.text.trim(),
+      presentAddress: _presentAddressController.text.trim(),
+      permanentAddress: _sameAddress
+          ? _presentAddressController.text.trim()
+          : _permanentAddressController.text.trim(),
       emailVerified: _emailVerified,
       phoneVerified: _phoneVerified,
       boardExams: boardExams,
+      undergradDossier: undergradDossier,
       teacherQualifications: teacherQualifications,
       admissionPayment: admissionPayment,
+      verificationDocuments: verificationDocuments,
+      files: _pickedFiles.isNotEmpty ? _pickedFiles : null,
     );
 
     if (!mounted) return;
@@ -656,9 +868,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     _showMessage(result.message ?? 'Account created successfully!');
     _redirectTimer?.cancel();
-    _redirectTimer = Timer(const Duration(milliseconds: 1000), () {
+    _redirectTimer = Timer(const Duration(milliseconds: 800), () {
       if (!mounted) return;
-      Navigator.of(context).popUntil((route) => route.isFirst);
+      if (SupabaseService.instance.isLiveMode) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(
+            builder: (_) => const AccountStatusScreen(
+              initialState: AuthGateState.pendingApproval,
+            ),
+          ),
+          (_) => false,
+        );
+      } else {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
     });
   }
 
@@ -679,7 +902,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             TweenAnimationBuilder<double>(
               duration: const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,
-              tween: Tween<double>(end: (_currentStep + 1) / 4),
+              tween: Tween<double>(end: (_currentStep + 1) / _totalSteps),
               builder: (context, value, _) {
                 return LinearProgressIndicator(
                   value: value,
@@ -719,7 +942,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     ),
                   ),
                   Text(
-                    'Step ${_currentStep + 1} of 4',
+                    'Step ${_currentStep + 1} of $_totalSteps',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -826,8 +1049,215 @@ class _RegisterScreenState extends State<RegisterScreen> {
       case 1:
         return _buildInfoStep();
       case 2:
-        return _buildAcademicStep();
+        return RegisterIdentityStep(
+          isStudent: _role == UserRole.student,
+          dateOfBirth: _dateOfBirth,
+          onDateOfBirthChanged: (v) => setState(() => _dateOfBirth = v),
+          gender: _gender,
+          onGenderChanged: (v) => setState(() => _gender = v),
+          bloodGroup: _bloodGroup,
+          onBloodGroupChanged: (v) => setState(() => _bloodGroup = v),
+          religion: _religion,
+          onReligionChanged: (v) => setState(() => _religion = v),
+          idDocumentType: _selectedIdDocType,
+          onIdDocumentTypeChanged: (v) => setState(() => _selectedIdDocType = v),
+          nidController: _nidOrBirthCertController,
+          idDocFileName: _pickedFiles[_role == UserRole.student
+                  ? 'studentIdDocFile'
+                  : 'teacherNidFile']
+              ?.name,
+          onIdDocPicked: (file) => setState(() {
+            _pickedFiles[_role == UserRole.student
+                ? 'studentIdDocFile'
+                : 'teacherNidFile'] = file;
+          }),
+          onContinue: () {
+            if (_dateOfBirth.isEmpty ||
+                _nidOrBirthCertController.text.trim().isEmpty) {
+              _showMessage(
+                'Please select your date of birth and enter your ID number',
+                isError: true,
+              );
+              return;
+            }
+            _nextStep();
+          },
+          footer: _buildFooter(),
+        );
       case 3:
+        return RegisterGuardianAddressStep(
+          isStudent: _role == UserRole.student,
+          fatherNameController: _fatherNameController,
+          fatherPhoneController: _fatherPhoneController,
+          fatherNidController: _fatherNidController,
+          fatherNidFileName: _pickedFiles['fatherNidFile']?.name,
+          onFatherNidPicked: (f) =>
+              setState(() => _pickedFiles['fatherNidFile'] = f),
+          motherNameController: _motherNameController,
+          motherPhoneController: _motherPhoneController,
+          motherNidController: _motherNidController,
+          motherNidFileName: _pickedFiles['motherNidFile']?.name,
+          onMotherNidPicked: (f) =>
+              setState(() => _pickedFiles['motherNidFile'] = f),
+          emergencyPhoneController: _emergencyPhoneController,
+          presentAddressController: _presentAddressController,
+          permanentAddressController: _permanentAddressController,
+          sameAddress: _sameAddress,
+          onSameAddressChanged: (v) => setState(() => _sameAddress = v),
+          onContinue: () {
+            if (_role == UserRole.student) {
+              if (_fatherNameController.text.trim().isEmpty ||
+                  _fatherPhoneController.text.trim().isEmpty ||
+                  _motherNameController.text.trim().isEmpty ||
+                  _motherPhoneController.text.trim().isEmpty ||
+                  _presentAddressController.text.trim().isEmpty) {
+                _showMessage(
+                  'Please complete parents\' info and present address',
+                  isError: true,
+                );
+                return;
+              }
+            } else {
+              if (_emergencyPhoneController.text.trim().isEmpty ||
+                  _presentAddressController.text.trim().isEmpty) {
+                _showMessage(
+                  'Please enter emergency contact and present address',
+                  isError: true,
+                );
+                return;
+              }
+            }
+            _nextStep();
+          },
+          footer: _buildFooter(),
+        );
+      case 4:
+        return _buildAcademicStep();
+      case 5:
+        final reqExams = (_selectedProgram?['required_prior_exams']
+                    as List<dynamic>? ??
+                const ['SSC', 'HSC'])
+            .map((e) => e.toString())
+            .toList();
+        return RegisterCredentialsStep(
+          isStudent: _role == UserRole.student,
+          isSchoolOrCollege: _isSchoolOrCollegeProgram,
+          requiredPriorExams: reqExams,
+          prevSchoolController: _prevSchoolController,
+          prevClassController: _prevClassController,
+          transferCertFileName: _pickedFiles['transferCertFile']?.name,
+          onTransferCertPicked: (f) =>
+              setState(() => _pickedFiles['transferCertFile'] = f),
+          sscBoard: _sscBoard,
+          onSscBoardChanged: (v) => setState(() => _sscBoard = v),
+          sscGroup: _sscGroup,
+          onSscGroupChanged: (v) => setState(() => _sscGroup = v),
+          sscYearController: _sscYearController,
+          sscInstController: _sscInstController,
+          sscRollController: _sscRollController,
+          sscRegController: _sscRegController,
+          sscGpaController: _sscGpaController,
+          sscMarksheetFileName: _pickedFiles['sscMarksheetFile']?.name,
+          onSscMarksheetPicked: (f) =>
+              setState(() => _pickedFiles['sscMarksheetFile'] = f),
+          sscRegCardFileName: _pickedFiles['sscRegCardFile']?.name,
+          onSscRegCardPicked: (f) =>
+              setState(() => _pickedFiles['sscRegCardFile'] = f),
+          hscBoard: _hscBoard,
+          onHscBoardChanged: (v) => setState(() => _hscBoard = v),
+          hscGroup: _hscGroup,
+          onHscGroupChanged: (v) => setState(() => _hscGroup = v),
+          hscYearController: _hscYearController,
+          hscInstController: _hscInstController,
+          hscRollController: _hscRollController,
+          hscRegController: _hscRegController,
+          hscGpaController: _hscGpaController,
+          hscMarksheetFileName: _pickedFiles['hscMarksheetFile']?.name,
+          onHscMarksheetPicked: (f) =>
+              setState(() => _pickedFiles['hscMarksheetFile'] = f),
+          hscRegCardFileName: _pickedFiles['hscRegCardFile']?.name,
+          onHscRegCardPicked: (f) =>
+              setState(() => _pickedFiles['hscRegCardFile'] = f),
+          studUgDegreeController: _studUgDegreeController,
+          studUgUniController: _studUgUniController,
+          studUgDeptController: _studUgDeptController,
+          studUgYearController: _studUgYearController,
+          studUgCgpaController: _studUgCgpaController,
+          studUgTranscriptFileName:
+              _pickedFiles['undergradTranscriptFile']?.name,
+          onStudUgTranscriptPicked: (f) =>
+              setState(() => _pickedFiles['undergradTranscriptFile'] = f),
+          studUgCertFileName: _pickedFiles['undergradCertFile']?.name,
+          onStudUgCertPicked: (f) =>
+              setState(() => _pickedFiles['undergradCertFile'] = f),
+          teachUgDegreeController: _qualDegreeController,
+          teachUgUniController: _qualInstitutionController,
+          teachUgYearController: _teachUgYearController,
+          teachUgCgpaController: _teachUgCgpaController,
+          teachPgDegreeController: _teachPgDegreeController,
+          teachPgUniController: _teachPgUniController,
+          teachPgYearController: _teachPgYearController,
+          teachPgCgpaController: _teachPgCgpaController,
+          cvFileName: _pickedFiles['cvFile']?.name,
+          onCvPicked: (f) => setState(() => _pickedFiles['cvFile'] = f),
+          certFileName: _pickedFiles['certificateFile']?.name,
+          onCertPicked: (f) =>
+              setState(() => _pickedFiles['certificateFile'] = f),
+          extraDocFileName: _pickedFiles[_isSchoolOrCollegeProgram
+                  ? 'bedMedFile'
+                  : 'experienceLetterFile']
+              ?.name,
+          onExtraDocPicked: (f) => setState(() {
+            _pickedFiles[_isSchoolOrCollegeProgram
+                ? 'bedMedFile'
+                : 'experienceLetterFile'] = f;
+          }),
+          onContinue: () {
+            if (_role == UserRole.teacher) {
+              if (_qualDegreeController.text.trim().isEmpty ||
+                  _qualInstitutionController.text.trim().isEmpty ||
+                  _pickedFiles['cvFile'] == null ||
+                  _pickedFiles['certificateFile'] == null) {
+                _showMessage(
+                  'Please complete Undergrad info and upload CV & Degree Certificate',
+                  isError: true,
+                );
+                return;
+              }
+            }
+            _nextStep();
+          },
+          footer: _buildFooter(),
+        );
+      case 6:
+        if (_role == UserRole.student) {
+          return RegisterPaymentStep(
+            paymentMethod: _selectedAdmPayMethod,
+            onPaymentMethodChanged: (v) =>
+                setState(() => _selectedAdmPayMethod = v),
+            trxController: _admPayTrxController,
+            amountController: _admPayAmountController,
+            paidDate: _admPaidDate,
+            onPaidDateChanged: (v) => setState(() => _admPaidDate = v),
+            slipFileName: _pickedFiles['paymentSlipFile']?.name,
+            onSlipPicked: (f) =>
+                setState(() => _pickedFiles['paymentSlipFile'] = f),
+            onContinue: () {
+              if (_admPayTrxController.text.trim().isEmpty ||
+                  _pickedFiles['paymentSlipFile'] == null) {
+                _showMessage(
+                  'Please enter TrxID and upload your Admission Pay Slip',
+                  isError: true,
+                );
+                return;
+              }
+              _nextStep();
+            },
+            footer: _buildFooter(),
+          );
+        }
+        return _buildPasswordStep();
+      case 7:
       default:
         return _buildPasswordStep();
     }
@@ -1234,12 +1664,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
               setState(() => _selectedSemesterName = val);
             },
           ),
-          if (_isSchoolOrCollegeProgram) ...[
+          if (_isSchoolOrCollegeProgram &&
+              (_selectedProgram?['tier_category'] ?? '').toString().toLowerCase() != 'primary') ...[
             const SizedBox(height: 16),
             AuthTextField(
               label: 'Academic Group',
               hintText: 'Select group (optional)',
-              dropdownItems: const ['Science', 'Commerce', 'Humanities'],
+              dropdownItems: const ['Science', 'Business Studies', 'Humanities'],
               selectedDropdownValue: _selectedAcademicGroup,
               onDropdownChanged: (val) {
                 setState(() => _selectedAcademicGroup = val);
@@ -1269,122 +1700,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
             hintText: 'Enter NID or Birth Registration number',
             controller: _nidOrBirthCertController,
           ),
-          const SizedBox(height: 12),
-          TextButton.icon(
-            onPressed: () =>
-                setState(() => _showExtraCredentials = !_showExtraCredentials),
-            icon: Icon(
-              _showExtraCredentials
-                  ? Icons.expand_less
-                  : Icons.school_outlined,
-              size: 18,
+          if (_isSchoolOrCollegeProgram) ...[
+            const SizedBox(height: 16),
+            AuthTextField(
+              label: 'Version / Medium',
+              hintText: 'Select version',
+              dropdownItems: const ['Bangla Version', 'English Version'],
+              selectedDropdownValue: _selectedVersionMedium,
+              onDropdownChanged: (val) {
+                if (val != null) setState(() => _selectedVersionMedium = val);
+              },
             ),
-            label: Text(
-              _showExtraCredentials
-                  ? 'Hide Board Exam & Admission Payment'
-                  : 'Board Exams & Admission Payment (Optional)',
-            ),
-          ),
-          if (_showExtraCredentials) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.surface2,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: colors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Previous Board Exam (SSC / HSC / Equivalent)',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: colors.fg,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Exam Type',
-                    hintText: 'Select exam',
-                    dropdownItems: const ['SSC', 'HSC', 'Dakhil', 'Alim'],
-                    selectedDropdownValue: _selectedBoardExamType,
-                    onDropdownChanged: (val) {
-                      if (val != null) {
-                        setState(() => _selectedBoardExamType = val);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Education Board',
-                    hintText: 'e.g. Dhaka, Rajshahi, Technical',
-                    controller: _boardNameController,
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Passing Year',
-                    hintText: 'e.g. 2024',
-                    controller: _boardYearController,
-                    keyboardType: TextInputType.number,
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Board Roll No.',
-                    hintText: 'Enter board roll',
-                    controller: _boardRollController,
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Board GPA',
-                    hintText: 'e.g. 5.00',
-                    controller: _boardGpaController,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                  ),
-                  const SizedBox(height: 14),
-                  Text(
-                    'Admission Fee Payment (Optional)',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: colors.fg,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Admission Payment Method',
-                    hintText: 'Select payment method',
-                    dropdownItems: const [
-                      'bKash',
-                      'Nagad',
-                      'SSLCommerz',
-                      'Bank Transfer',
-                    ],
-                    selectedDropdownValue: _selectedAdmPayMethod,
-                    onDropdownChanged: (val) {
-                      if (val != null) {
-                        setState(() => _selectedAdmPayMethod = val);
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Admission Payment TrxID',
-                    hintText: 'Enter TrxID / Bank Slip No.',
-                    controller: _admPayTrxController,
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Admission Amount (BDT)',
-                    hintText: 'e.g. 5000',
-                    controller: _admPayAmountController,
-                    keyboardType: TextInputType.number,
-                  ),
-                ],
-              ),
+            const SizedBox(height: 16),
+            AuthTextField(
+              label: 'Shift',
+              hintText: 'Select shift',
+              dropdownItems: const ['Morning', 'Day'],
+              selectedDropdownValue: _selectedShift,
+              onDropdownChanged: (val) {
+                if (val != null) setState(() => _selectedShift = val);
+              },
             ),
           ],
         ] else ...[
@@ -1422,62 +1757,18 @@ class _RegisterScreenState extends State<RegisterScreen> {
             hintText: 'Enter NID number',
             controller: _nidOrBirthCertController,
           ),
-          const SizedBox(height: 12),
-          TextButton.icon(
-            onPressed: () =>
-                setState(() => _showExtraCredentials = !_showExtraCredentials),
-            icon: Icon(
-              _showExtraCredentials
-                  ? Icons.expand_less
-                  : Icons.workspace_premium_outlined,
-              size: 18,
-            ),
-            label: Text(
-              _showExtraCredentials
-                  ? 'Hide Academic Qualifications'
-                  : 'Academic Qualifications (Optional)',
-            ),
+          const SizedBox(height: 16),
+          AuthTextField(
+            label: _isSchoolOrCollegeProgram
+                ? 'NTRCA Reg. / MPO Index No. (Optional)'
+                : 'Google Scholar / ORCID URL (Optional)',
+            hintText: _isSchoolOrCollegeProgram
+                ? 'e.g. NTRCA-2019-10482'
+                : 'https://scholar.google.com/...',
+            controller: _isSchoolOrCollegeProgram
+                ? _ntrcaController
+                : _researchUrlController,
           ),
-          if (_showExtraCredentials) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.surface2,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: colors.line),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AuthTextField(
-                    label: 'Highest Degree',
-                    hintText: 'e.g. Ph.D. in CSE / M.Sc.',
-                    controller: _qualDegreeController,
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Awarding Institution',
-                    hintText: 'e.g. BUET / University of Dhaka',
-                    controller: _qualInstitutionController,
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Specialization',
-                    hintText: 'e.g. Distributed Systems',
-                    controller: _qualSpecController,
-                  ),
-                  const SizedBox(height: 10),
-                  AuthTextField(
-                    label: 'Teaching Experience (Years)',
-                    hintText: 'e.g. 5',
-                    controller: _qualExpController,
-                    keyboardType: TextInputType.number,
-                  ),
-                ],
-              ),
-            ),
-          ],
         ],
         const SizedBox(height: 28),
         UcButton(

@@ -57,12 +57,12 @@ export default function TeacherAssignmentsPage() {
     if (!isDemoMode && source.length > 0) {
       return source.map((s) => ({
         value: s.code,
-        label: `${s.code} — ${s.title}`,
+        label: `${s.code} · ${s.title}`,
       }));
     }
     return CANONICAL_COURSES_LIST.map((c) => ({
       value: c.code,
-      label: `${c.code} — ${c.title}`,
+      label: `${c.code} · ${c.title}`,
     }));
   }, [faculty.departmentId, isDemoMode, metaTick]);
 

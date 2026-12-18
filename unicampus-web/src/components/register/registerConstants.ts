@@ -220,6 +220,35 @@ export const ADMISSION_PAYMENT_METHODS = [
   "Bank Deposit / Pay Slip",
 ] as const;
 
+export const VERSION_MEDIUMS = ["Bangla Version", "English Version"] as const;
+export const SHIFT_OPTIONS = ["Morning", "Day"] as const;
+
+export function validateBdPhone(phone: string): boolean {
+  const digits = phone.replace(/\D/g, "");
+  return /^(880)?0?1[3-9]\d{8}$/.test(digits);
+}
+
+export function validateNidOrBirthCert(
+  value: string,
+  docType: "NID" | "Birth Certificate" = "NID"
+): boolean {
+  const digits = value.replace(/\D/g, "");
+  if (docType === "Birth Certificate") {
+    return digits.length === 17;
+  }
+  return digits.length === 10 || digits.length === 13 || digits.length === 17;
+}
+
+export function validateGpa5(value: string): boolean {
+  const n = Number(value.trim());
+  return Number.isFinite(n) && n >= 0 && n <= 5.0;
+}
+
+export function validateCgpa4(value: string): boolean {
+  const n = Number(value.trim());
+  return Number.isFinite(n) && n >= 0 && n <= 4.0;
+}
+
 export interface StudentRegistrationForm {
   firstName: string;
   lastName: string;
@@ -233,10 +262,19 @@ export interface StudentRegistrationForm {
   nationality: string;
   idDocumentType: "Birth Certificate" | "NID";
   nidOrBirthCert: string;
+  studentIdDocName: string;
   fatherName: string;
   fatherPhone: string;
+  fatherNidNo: string;
+  fatherNidDocName: string;
   motherName: string;
   motherPhone: string;
+  motherNidNo: string;
+  motherNidDocName: string;
+  localGuardianName: string;
+  localGuardianRelation: string;
+  localGuardianPhone: string;
+  localGuardianNid: string;
   presentAddress: string;
   permanentAddress: string;
   // Program & Academic Placement
@@ -245,6 +283,8 @@ export interface StudentRegistrationForm {
   programName: string;
   academicGroup: string;
   semesterName: AcademicTermName;
+  versionMedium: string;
+  shiftName: string;
   // Optional Previous School / Transfer Certificate (Primary & Secondary)
   previousSchoolName: string;
   previousClass: string;
@@ -263,6 +303,7 @@ export interface StudentRegistrationForm {
   sscRegNo: string;
   sscGpa: string;
   sscMarksheetName: string;
+  sscRegCardName: string;
   // HSC
   hscBoard: string;
   hscGroup: string;
@@ -272,6 +313,8 @@ export interface StudentRegistrationForm {
   hscRegNo: string;
   hscGpa: string;
   hscMarksheetName: string;
+  hscRegCardName: string;
+  testimonialName: string;
   // Undergraduate Dossier (MSc / Postgraduate)
   undergradDegree: string;
   undergradUniversity: string;
@@ -279,6 +322,7 @@ export interface StudentRegistrationForm {
   undergradYear: string;
   undergradCgpa: string;
   undergradTranscriptName: string;
+  undergradCertName: string;
   // Admission Fee Payment Verification
   paymentMethod: "bKash" | "Nagad" | "Rocket" | "Bank Deposit / Pay Slip";
   paymentTrxId: string;
@@ -298,8 +342,10 @@ export interface TeacherRegistrationForm {
   dateOfBirth: string;
   gender: string;
   bloodGroup: string;
+  religion: string;
   nationality: string;
   nidNumber: string;
+  teacherNidDocName: string;
   presentAddress: string;
   permanentAddress: string;
   programId: string;
@@ -308,6 +354,8 @@ export interface TeacherRegistrationForm {
   employmentType: "Full-Time" | "Adjunct" | "Visiting";
   experienceYears: string;
   specialization: string;
+  ntrcaOrIndexNo: string;
+  researchProfileUrl: string;
   highestDegree: string;
   undergradDegree: string;
   undergradUniversity: string;
@@ -316,8 +364,11 @@ export interface TeacherRegistrationForm {
   postgradDegree: string;
   postgradUniversity: string;
   postgradYear: string;
+  postgradCgpa: string;
   cvFilename: string;
   certificateFilename: string;
+  bedMedDocName: string;
+  experienceLetterDocName: string;
 }
 
 export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
@@ -333,10 +384,19 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   nationality: "Bangladeshi",
   idDocumentType: "Birth Certificate",
   nidOrBirthCert: "",
+  studentIdDocName: "",
   fatherName: "",
   fatherPhone: "",
+  fatherNidNo: "",
+  fatherNidDocName: "",
   motherName: "",
   motherPhone: "",
+  motherNidNo: "",
+  motherNidDocName: "",
+  localGuardianName: "",
+  localGuardianRelation: "",
+  localGuardianPhone: "",
+  localGuardianNid: "",
   presentAddress: "",
   permanentAddress: "",
   programId: "",
@@ -344,6 +404,8 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   programName: "",
   academicGroup: "Science",
   semesterName: "1st Semester",
+  versionMedium: "Bangla Version",
+  shiftName: "Morning",
   previousSchoolName: "",
   previousClass: "",
   transferCertFilename: "",
@@ -359,6 +421,7 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   sscRegNo: "",
   sscGpa: "",
   sscMarksheetName: "",
+  sscRegCardName: "",
   hscBoard: "Dhaka",
   hscGroup: "Science",
   hscYear: "2024",
@@ -367,12 +430,15 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   hscRegNo: "",
   hscGpa: "",
   hscMarksheetName: "",
+  hscRegCardName: "",
+  testimonialName: "",
   undergradDegree: "",
   undergradUniversity: "",
   undergradDepartment: "",
   undergradYear: "2025",
   undergradCgpa: "",
   undergradTranscriptName: "",
+  undergradCertName: "",
   paymentMethod: "bKash",
   paymentTrxId: "",
   paymentAmount: "15000",
@@ -391,8 +457,10 @@ export const INITIAL_TEACHER_FORM: TeacherRegistrationForm = {
   dateOfBirth: "",
   gender: "Male",
   bloodGroup: "O+",
+  religion: "Islam",
   nationality: "Bangladeshi",
   nidNumber: "",
+  teacherNidDocName: "",
   presentAddress: "",
   permanentAddress: "",
   programId: "",
@@ -409,6 +477,11 @@ export const INITIAL_TEACHER_FORM: TeacherRegistrationForm = {
   postgradDegree: "",
   postgradUniversity: "",
   postgradYear: "",
+  postgradCgpa: "",
   cvFilename: "",
   certificateFilename: "",
+  bedMedDocName: "",
+  experienceLetterDocName: "",
+  ntrcaOrIndexNo: "",
+  researchProfileUrl: "",
 };

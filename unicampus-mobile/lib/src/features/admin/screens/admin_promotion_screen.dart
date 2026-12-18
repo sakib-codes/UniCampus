@@ -668,22 +668,6 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('Annual Class Promotion'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh Promotion Queue',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _isLoading
-                ? null
-                : () {
-                    if (SupabaseService.instance.isLiveMode) {
-                      _loadLiveData();
-                    } else {
-                      setState(() {});
-                    }
-                  },
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(
@@ -714,7 +698,7 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                                 (d) => DropdownMenuItem<String>(
                                   value: (d['id'] ?? '').toString(),
                                   child: Text(
-                                    '${d['code']} — ${d['name']}',
+                                    '${d['code']} · ${d['name']}',
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),

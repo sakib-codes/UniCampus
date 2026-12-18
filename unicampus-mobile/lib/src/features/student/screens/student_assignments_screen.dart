@@ -12,7 +12,8 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
-import '../../../widgets/common/uc_chip_bar.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
+import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
 import '../../auth/controllers/auth_controller.dart';
@@ -209,17 +210,9 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
       valueListenable: AppLocale.localeNotifier,
       builder: (context, _, _) => Scaffold(
         backgroundColor: colors.canvas,
-        appBar: AppBar(
-          title: Text(AppLocale.pick('Assignments & Labs', 'অ্যাসাইনমেন্ট ও ল্যাব')),
-          actions: [
-          IconButton(
-            tooltip: 'Refresh assignments',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadData,
-          ),
-        ],
-      ),
+        appBar: UcSubAppBar(
+          title: AppLocale.pick('Assignments & Labs', 'অ্যাসাইনমেন্ট ও ল্যাব'),
+        ),
       body: SafeArea(
         child: _loading
             ? const UcLoadingIndicator()
@@ -267,13 +260,15 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
                       ),
                     ),
                     SliverToBoxAdapter(
-                      child: UcChipBar(
-                        chips: _filters,
-                        selectedIndex: _filterIdx,
-                        onSelected: (idx) {
-                          AppHaptics.selection();
-                          setState(() => _filterIdx = idx);
-                        },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.lg,
+                        ),
+                        child: UcSegmentedTabs(
+                          tabs: _filters,
+                          selectedIndex: _filterIdx,
+                          onSelected: (idx) => setState(() => _filterIdx = idx),
+                        ),
                       ),
                     ),
                     const SliverToBoxAdapter(
@@ -330,31 +325,31 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
                 variant: UcBadgeVariant.warning,
               ));
 
-    return UcCard(
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        border: Border.all(color: colors.line),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.xs,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: colors.brandSoft,
-                  borderRadius: BorderRadius.circular(AppRadius.xs),
-                ),
+              Expanded(
                 child: Text(
-                  asg.courseCode,
-                  style: AppTypography.monospace(
-                    context,
+                  '${asg.courseCode} · ${asg.type}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
                     fontSize: 12,
+                    fontWeight: FontWeight.w600,
                     color: colors.brand,
                   ),
                 ),
               ),
-              UcBadge(label: asg.type),
+              const SizedBox(width: AppSpacing.sm),
               statusBadge,
             ],
           ),
@@ -363,24 +358,13 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
           const SizedBox(height: 4),
           Text(
             asg.description,
-            maxLines: 3,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: AppTypography.metadata(context),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Wrap(
-            spacing: AppSpacing.md,
-            runSpacing: AppSpacing.xs,
-            children: [
-              Text(
-                'Instructor: ${asg.instructorName}',
-                style: AppTypography.metadata(context),
-              ),
-              Text(
-                'Due: ${asg.dueDate} • Max: ${asg.maxMarks.toStringAsFixed(0)} pts',
-                style: AppTypography.metadata(context),
-              ),
-            ],
+            style: TextStyle(
+              fontSize: 13,
+              color: colors.fgMuted,
+              height: 1.4,
+            ),
           ),
           if (sub != null) ...[
             const SizedBox(height: AppSpacing.md),
@@ -445,23 +429,27 @@ class _StudentAssignmentsScreenState extends State<StudentAssignmentsScreen> {
               ),
             ),
           ],
-          const SizedBox(height: AppSpacing.md),
-          UcButton(
-            label: isGraded
-                ? 'View Submission'
-                : (isSubmitted ? 'Update Submission' : 'Submit Work'),
-            height: 44,
-            width: double.infinity,
-            variant: isGraded
-                ? UcButtonVariant.secondary
-                : UcButtonVariant.primary,
-            icon: Icon(
-              isGraded
-                  ? Icons.visibility_outlined
-                  : Icons.cloud_upload_outlined,
-              size: 18,
-            ),
-            onPressed: () => _openSubmissionSheet(asg),
+          Divider(height: AppSpacing.lg, thickness: 1, color: colors.line),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${asg.instructorName} · ${asg.maxMarks.toStringAsFixed(0)} pts',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              UcButton(
+                label: isGraded ? 'View' : (isSubmitted ? 'Update' : 'Submit'),
+                height: 40,
+                variant: isGraded
+                    ? UcButtonVariant.secondary
+                    : UcButtonVariant.primary,
+                onPressed: () => _openSubmissionSheet(asg),
+              ),
+            ],
           ),
         ],
       ),

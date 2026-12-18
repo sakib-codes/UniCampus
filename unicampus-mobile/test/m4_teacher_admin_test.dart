@@ -747,7 +747,7 @@ void main() {
       await tester.drag(find.byType(ListView), const Offset(0, -600));
       await tester.pumpAndSettle();
       expect(
-        find.text('EEE — Electrical & Electronic Engineering'),
+        find.text('EEE · Electrical & Electronic Engineering'),
         findsOneWidget,
       );
 
@@ -756,7 +756,7 @@ void main() {
       await tester.tap(find.byTooltip('Delete Department').last);
       await tester.pumpAndSettle();
       expect(
-        find.text('EEE — Electrical & Electronic Engineering'),
+        find.text('EEE · Electrical & Electronic Engineering'),
         findsNothing,
       );
     });
@@ -967,7 +967,7 @@ void main() {
       await tester.ensureVisible(find.text('Create Department & Semesters'));
       await tester.tap(find.text('Create Department & Semesters'));
       await tester.pumpAndSettle();
-      expect(find.text('CE — Civil Engineering'), findsOneWidget);
+      expect(find.text('CE · Civil Engineering'), findsOneWidget);
     });
 
     testWidgets(

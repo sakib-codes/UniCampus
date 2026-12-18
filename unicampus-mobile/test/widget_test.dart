@@ -36,5 +36,37 @@ void main() {
     expect(darkColors, isNotNull);
     expect(lightColors!.brand, AppColors.light.brand);
     expect(darkColors!.brand, AppColors.dark.brand);
+    expect(AppColors.dark.brandFill, const Color(0xFF605BFF));
+    expect(AppColors.dark.surfaceElevated, isNot(equals(AppColors.dark.surface)));
+  });
+
+  testWidgets('Account Quick Sheet updates BottomSheet surface reactively on theme toggle',
+      (WidgetTester tester) async {
+    AppTheme.currentThemeMode = ThemeMode.light;
+    addTearDown(() => AppTheme.currentThemeMode = ThemeMode.system);
+
+    await tester.pumpWidget(const UniCampusApp());
+    await tester.pumpAndSettle();
+
+    // Open Account Quick Sheet via TopAppBar avatar
+    await tester.tap(find.byType(GestureDetector).last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Account'), findsOneWidget);
+    expect(find.text('Dark Mode'), findsOneWidget);
+
+    BottomSheet sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
+    expect(sheet.backgroundColor ?? AppTheme.lightTheme.bottomSheetTheme.modalBackgroundColor,
+        AppColors.light.surface);
+
+    // Toggle Dark Mode ON
+    await tester.tap(find.text('Dark Mode'));
+    await tester.pumpAndSettle();
+
+    expect(AppTheme.currentThemeMode, ThemeMode.dark);
+    sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
+    final ctx = tester.element(find.byType(BottomSheet));
+    expect(Theme.of(ctx).bottomSheetTheme.modalBackgroundColor,
+        AppColors.dark.surface);
   });
 }

@@ -265,7 +265,7 @@ export function NotificationsMenu({
       title:
         deptCount > 0
           ? `${ACTIVE_TERM} timetable and room allocations active across ${deptCount} ${deptCount === 1 ? "department" : "departments"}.`
-          : "No academic departments configured yet — create or seed departments to begin.",
+          : "No academic departments configured yet. Create or seed departments to begin.",
       href: deptCount > 0 ? "/admin/routine" : "/admin/departments",
     });
     return list;
@@ -353,7 +353,7 @@ export function NotificationsMenu({
             <div className="py-2 divide-y divide-line max-h-80 overflow-y-auto">
               {items.length === 0 ? (
                 <p className="py-6 text-center text-xs text-fg-muted">
-                  You&apos;re all caught up — no new alerts right now.
+                  You&apos;re all caught up. No new alerts right now.
                 </p>
               ) : (
                 items.map((item) => {

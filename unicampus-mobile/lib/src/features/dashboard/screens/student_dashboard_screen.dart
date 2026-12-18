@@ -670,7 +670,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
           peerRole: profile?.designation ?? profile?.role.label ?? 'Campus Peer',
           avatar: profile?.avatarUrl ?? '',
           lastMessage: body.isNotEmpty ? body : '📎 Attachment',
-          timestamp: 'Recent',
+          timestamp: _formatConversationTime(latestAt),
           unreadCount: msgs
               .where((m) => m['recipient_id'] == uid && m['is_read'] != true)
               .length,
@@ -816,7 +816,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 22,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: FontWeight.w600,
                                     color: colors.fg,
                                     letterSpacing: -0.4,
                                   ),
@@ -979,7 +979,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             courseTitle,
             style: TextStyle(
               fontSize: 17,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
               color: colors.fg,
               letterSpacing: -0.2,
             ),
@@ -1131,7 +1131,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             title,
             style: TextStyle(
               fontSize: 17,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
               color: colors.fg,
               letterSpacing: -0.2,
             ),
@@ -1238,7 +1238,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
@@ -1377,7 +1376,6 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
@@ -1513,13 +1511,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
         itemBuilder: (context, index) {
           final item = actions[index];
           final isDark = Theme.of(context).brightness == Brightness.dark;
-          final borderCol =
-              Color.lerp(colors.line, colors.fg, isDark ? 0.08 : 0.07) ??
-                  colors.line;
           return Container(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(AppRadius.md),
-              boxShadow: AppShadows.subtle(context),
+              boxShadow: isDark ? null : AppShadows.subtle(context),
             ),
             child: Material(
               color: colors.surface,
@@ -1536,7 +1531,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: borderCol, width: 1.0),
+                    border: Border.all(color: colors.line, width: 1.0),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1683,8 +1678,8 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: colors.brand,
+                      fontWeight: cgpa > 0 ? FontWeight.w600 : FontWeight.w500,
+                      color: cgpa > 0 ? colors.brand : colors.fgMuted,
                     ),
                   ),
                 ],
@@ -1836,6 +1831,89 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     );
   }
 
+  String _formatConversationTime(DateTime dt) {
+    if (dt.millisecondsSinceEpoch <= 0) return '';
+    final local = dt.toLocal();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final date = DateTime(local.year, local.month, local.day);
+    final diffDays = today.difference(date).inDays;
+    if (diffDays == 0) {
+      final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+      final minute = local.minute.toString().padLeft(2, '0');
+      final period = local.hour >= 12 ? 'PM' : 'AM';
+      return '$hour12:$minute $period';
+    }
+    if (diffDays == 1) return 'Yesterday';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[local.month - 1]} ${local.day}';
+  }
+
+  Widget _buildSectionHeader({
+    required AppColors colors,
+    required String title,
+    required String actionLabel,
+    required VoidCallback onAction,
+  }) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.2,
+              color: colors.fg,
+            ),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.sm),
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: onAction,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    actionLabel,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: colors.brand,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildTodayRoutineSection(BuildContext context, AppColors colors) {
     final isLive = SupabaseService.instance.isLiveMode;
     final todayDayIdx = DateTime.now().weekday % 7;
@@ -1846,40 +1924,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: Text(
-                'Today\'s Routine',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: colors.fg,
-                ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            GestureDetector(
-              onTap: () {
-                if (widget.onNavigate != null) {
-                  widget.onNavigate!('/student/routine');
-                }
-              },
-              child: Text(
-                'Full Schedule →',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: colors.brand,
-                ),
-              ),
-            ),
-          ],
+        _buildSectionHeader(
+          colors: colors,
+          title: 'Today\'s Routine',
+          actionLabel: 'Full Schedule',
+          onAction: () => widget.onNavigate?.call('/student/routine'),
         ),
-        const SizedBox(height: AppSpacing.md),
+        const SizedBox(height: AppSpacing.sm),
         if (todaySlots.isEmpty)
           _buildEmptySectionCard(
             colors: colors,
@@ -1991,40 +2042,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: Text(
-                'Campus Notices',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: colors.fg,
-                ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            GestureDetector(
-              onTap: () {
-                if (widget.onNavigate != null) {
-                  widget.onNavigate!('/notices');
-                }
-              },
-              child: Text(
-                'See All →',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: colors.brand,
-                ),
-              ),
-            ),
-          ],
+        _buildSectionHeader(
+          colors: colors,
+          title: 'Campus Notices',
+          actionLabel: 'See All',
+          onAction: () => widget.onNavigate?.call('/notices'),
         ),
-        const SizedBox(height: AppSpacing.md),
+        const SizedBox(height: AppSpacing.sm),
         if (items.isEmpty)
           _buildEmptySectionCard(
             colors: colors,
@@ -2034,79 +2058,120 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             onTap: () => widget.onNavigate?.call('/student/notices'),
           )
         else
-          ...items.map((notice) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-              child: UcCard(
-                padding: const EdgeInsets.all(AppSpacing.md),
-                onTap: () {
-                  if (isLive) {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => NoticeDetailScreen(notice: notice),
-                      ),
-                    );
-                  } else if (widget.onNavigate != null) {
-                    widget.onNavigate!('/notices');
-                  }
-                },
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          UcCard(
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: List.generate(items.length, (index) {
+                final notice = items[index];
+                final rawCategory = notice.category.trim();
+                final categoryLabel = rawCategory.isEmpty
+                    ? 'Notice'
+                    : '${rawCategory[0].toUpperCase()}${rawCategory.substring(1).toLowerCase()}';
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              UcBadge(
-                                label: notice.category.toUpperCase(),
-                                variant: notice.isUrgent
-                                    ? UcBadgeVariant.danger
-                                    : UcBadgeVariant.brand,
-                              ),
-                              if (notice.isPinned)
-                                UcBadge(
-                                  label: 'PINNED',
-                                  variant: UcBadgeVariant.neutral,
-                                  icon: Icons.push_pin,
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          notice.date,
-                          style: TextStyle(fontSize: 12, color: colors.fgSubtle),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      notice.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: colors.fg,
-                        height: 1.3,
+                    if (index > 0)
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        indent: AppSpacing.md,
+                        endIndent: AppSpacing.md,
+                        color: colors.line,
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${notice.author} • ${notice.authorRole}',
-                      style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                    InkWell(
+                      borderRadius: BorderRadius.vertical(
+                        top: index == 0
+                            ? const Radius.circular(AppRadius.lg)
+                            : Radius.zero,
+                        bottom: index == items.length - 1
+                            ? const Radius.circular(AppRadius.lg)
+                            : Radius.zero,
+                      ),
+                      onTap: () {
+                        if (isLive) {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  NoticeDetailScreen(notice: notice),
+                            ),
+                          );
+                        } else if (widget.onNavigate != null) {
+                          widget.onNavigate!('/notices');
+                        }
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.md,
+                          vertical: 14,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Text(
+                                  categoryLabel,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: notice.isUrgent
+                                        ? colors.danger
+                                        : colors.brand,
+                                  ),
+                                ),
+                                if (notice.isPinned) ...[
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    Icons.push_pin_rounded,
+                                    size: 12,
+                                    color: colors.fgSubtle,
+                                  ),
+                                ],
+                                const Spacer(),
+                                Text(
+                                  notice.date,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.fgSubtle,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              notice.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: colors.fg,
+                                height: 1.35,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${notice.author} · ${notice.authorRole}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.fgMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
-                ),
-              ),
-            );
-          }),
+                );
+              }),
+            ),
+          ),
       ],
     );
   }
@@ -2122,41 +2187,56 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
       width: double.infinity,
       child: UcCard(
         padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.lg,
-          vertical: AppSpacing.xl,
+          horizontal: AppSpacing.md,
+          vertical: 14,
         ),
         onTap: onTap,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: Row(
           children: [
             Container(
-              width: 42,
-              height: 42,
+              width: 36,
+              height: 36,
               decoration: BoxDecoration(
                 color: colors.surface2,
-                shape: BoxShape.circle,
+                borderRadius: BorderRadius.circular(10),
               ),
-              child: Icon(icon, size: 20, color: colors.fgMuted),
+              child: Icon(icon, size: 18, color: colors.fgMuted),
             ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: colors.fg,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: colors.fg,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.fgMuted,
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 3),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12,
-                color: colors.fgMuted,
+            if (onTap != null) ...[
+              const SizedBox(width: 8),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: colors.fgSubtle,
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -2171,40 +2251,13 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Expanded(
-              child: Text(
-                'Recent Conversations',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: colors.fg,
-                ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            GestureDetector(
-              onTap: () {
-                if (widget.onNavigate != null) {
-                  widget.onNavigate!('/messages');
-                }
-              },
-              child: Text(
-                'Open Inbox →',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: colors.brand,
-                ),
-              ),
-            ),
-          ],
+        _buildSectionHeader(
+          colors: colors,
+          title: 'Recent Conversations',
+          actionLabel: 'Open Inbox',
+          onAction: () => widget.onNavigate?.call('/messages'),
         ),
-        const SizedBox(height: AppSpacing.md),
+        const SizedBox(height: AppSpacing.sm),
         if (items.isEmpty)
           _buildEmptySectionCard(
             colors: colors,
@@ -2217,47 +2270,97 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
           UcCard(
             padding: EdgeInsets.zero,
             child: Column(
-              children: items.map((conv) {
-                return ListTile(
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => ChatThreadScreen(
-                          conversation: conv,
+              children: List.generate(items.length, (index) {
+                final conv = items[index];
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (index > 0)
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        indent: 72,
+                        endIndent: AppSpacing.md,
+                        color: colors.line,
+                      ),
+                    ListTile(
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ChatThreadScreen(
+                              conversation: conv,
+                            ),
+                          ),
+                        );
+                      },
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: 4,
+                      ),
+                      leading: UcAvatar(
+                        name: conv.peerName,
+                        imageUrl: conv.avatar,
+                        size: 44,
+                        showOnlineDot: conv.isOnline,
+                        isOnline: conv.isOnline,
+                      ),
+                      title: Text(
+                        conv.peerName,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: colors.fg,
                         ),
                       ),
-                    );
-                  },
-                  contentPadding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.md, vertical: 4),
-                  leading: UcAvatar(
-                    name: conv.peerName,
-                    imageUrl: conv.avatar,
-                    size: 44,
-                    showOnlineDot: true,
-                    isOnline: conv.isOnline,
-                  ),
-                  title: Text(
-                    conv.peerName,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: colors.fg,
+                      subtitle: Text(
+                        conv.lastMessage,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                      ),
+                      trailing: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (conv.timestamp.isNotEmpty)
+                            Text(
+                              conv.timestamp,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.fgSubtle,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          if (conv.unreadCount > 0) ...[
+                            const SizedBox(height: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.brand,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${conv.unreadCount}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  ),
-                  subtitle: Text(
-                    conv.lastMessage,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: colors.fgMuted),
-                  ),
-                  trailing: Text(
-                    conv.timestamp,
-                    style: TextStyle(fontSize: 12, color: colors.fgSubtle),
-                  ),
+                  ],
                 );
-              }).toList(),
+              }),
             ),
           ),
       ],

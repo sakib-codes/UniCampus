@@ -114,7 +114,7 @@ export function ProgramSeedModal({
           <div className="flex items-center gap-2 text-xs text-success">
             <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>
-              Safe &amp; idempotent — existing units or subject codes will never be duplicated.
+              Safe &amp; idempotent. Existing units or subject codes will never be duplicated.
             </span>
           </div>
         </div>

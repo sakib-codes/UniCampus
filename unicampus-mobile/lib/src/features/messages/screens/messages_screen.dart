@@ -11,6 +11,7 @@ import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../auth/controllers/auth_controller.dart';
 import 'chat_thread_screen.dart';
 
@@ -24,6 +25,7 @@ class MessagesScreen extends StatefulWidget {
 class _MessagesScreenState extends State<MessagesScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
+  int _categoryIndex = 0; // 0: Inbox, 1: Faculty, 2: Peers, 3: Offices
 
   List<UserProfile> _directory = const [];
   List<PeerStudent> _activePeers = List.from(MockData.peers);
@@ -240,7 +242,6 @@ class _MessagesScreenState extends State<MessagesScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius:
             BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
@@ -374,7 +375,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                                     name: c.name,
                                     imageUrl: c.avatar,
                                     size: 42,
-                                    showOnlineDot: true,
+                                    showOnlineDot: c.isOnline,
                                     isOnline: c.isOnline,
                                   ),
                                   title: Text(
@@ -441,157 +442,240 @@ class _MessagesScreenState extends State<MessagesScreen> {
     );
   }
 
+  bool _matchesCategory(Conversation conv) {
+    if (_categoryIndex == 0) return true;
+    final role = '${conv.peerRole} ${conv.peerName}'.toLowerCase();
+    switch (_categoryIndex) {
+      case 1: // Faculty
+        return role.contains('faculty') ||
+            role.contains('teacher') ||
+            role.contains('prof') ||
+            role.contains('dr.') ||
+            role.contains('lecturer');
+      case 2: // Peers
+        return role.contains('student') ||
+            role.contains('peer') ||
+            role.contains('semester') ||
+            role.contains('cse-') ||
+            role.contains('batch');
+      case 3: // Offices
+        return role.contains('admin') ||
+            role.contains('registrar') ||
+            role.contains('office') ||
+            role.contains('accounts') ||
+            role.contains('support');
+      default:
+        return true;
+    }
+  }
+
+  String _shortFirstName(String fullName) {
+    final cleaned = fullName
+        .trim()
+        .replaceFirst(RegExp(r'^(Dr\.|Prof\.|Engr\.|Ms\.|Mr\.)\s+', caseSensitive: false), '');
+    final first = cleaned.split(RegExp(r'\s+')).first;
+    return first.isNotEmpty ? first : fullName;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
     final q = _searchQuery.trim().toLowerCase();
     final filteredConversations = _conversations.where((conv) {
+      if (!_matchesCategory(conv)) return false;
       if (q.isEmpty) return true;
       return conv.peerName.toLowerCase().contains(q) ||
           conv.peerRole.toLowerCase().contains(q) ||
           conv.lastMessage.toLowerCase().contains(q);
     }).toList();
+    final onlinePeers = _activePeers.where((p) => p.isOnline).toList();
 
     return ValueListenableBuilder<String>(
       valueListenable: AppLocale.localeNotifier,
       builder: (context, _, _) => Scaffold(
-        backgroundColor: colors.canvas,
+        backgroundColor: colors.surface,
         appBar: AppBar(
-          title: Text(AppLocale.pick('Campus Messages', 'ক্যাম্পাস বার্তা')),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_note_outlined),
-            tooltip: 'New Direct Message',
-            onPressed: () {
-              AppHaptics.light();
-              _showNewMessageSheet(context, colors);
-            },
+          backgroundColor: colors.surface,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          title: Text(
+            AppLocale.pick('Chats', 'মেসেজ'),
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.3,
+              color: colors.fg,
+            ),
           ),
-        ],
-      ),
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: Column(
-              children: [
-                // Search input
-                Padding(
-                  padding: const EdgeInsets.all(AppSpacing.lg),
-                  child: UcSearchInput(
-                    controller: _searchController,
-                    hintText: 'Search conversations & groups...',
-                    onChanged: (val) => setState(() => _searchQuery = val),
-                    onClear: () {
-                      _searchController.clear();
-                      setState(() => _searchQuery = '');
-                    },
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpacing.sm),
+              child: IconButton(
+                tooltip: 'New Conversation',
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                style: IconButton.styleFrom(
+                  backgroundColor: colors.surface2,
+                  foregroundColor: colors.fg,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: AppRadius.roundedMd,
                   ),
                 ),
-                // Online Active Notes Rail (Instagram Style)
-                if (_activePeers.isNotEmpty) ...[
-                  SizedBox(
-                    height: 104,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                      itemCount: _activePeers.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(width: AppSpacing.md),
-                      itemBuilder: (context, index) {
-                        final peer = _activePeers[index];
-                        return GestureDetector(
-                          onTap: () {
-                            final uid = _currentUid;
-                            final isLive = SupabaseService.instance.isLiveMode;
-                            final threadId = isLive &&
-                                    SupabaseService.isValidUuid(uid) &&
-                                    SupabaseService.isValidUuid(peer.id)
-                                ? SupabaseService.buildCanonicalThreadId(
-                                    uid, peer.id)
-                                : null;
-                            _openConversation(
-                              Conversation(
-                                id: peer.id,
-                                peerId: peer.id,
-                                threadId: threadId,
-                                peerName: peer.name,
-                                peerRole: '${peer.roll} • ${peer.department}',
-                                avatar: peer.avatar,
-                                lastMessage: peer.note.isNotEmpty
-                                    ? peer.note
-                                    : 'Start a conversation...',
-                                timestamp: 'Now',
-                                isOnline: peer.isOnline,
-                              ),
-                            );
-                          },
-                          child: Column(
-                            children: [
-                              Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  UcAvatar(
-                                    name: peer.name,
-                                    imageUrl: peer.avatar,
-                                    size: 52,
-                                    showOnlineDot: true,
-                                    isOnline: peer.isOnline,
-                                  ),
-                                  if (peer.note.isNotEmpty)
-                                    Positioned(
-                                      top: -6,
-                                      right: -10,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 6, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: colors.surface,
-                                          borderRadius: BorderRadius.circular(
-                                              AppRadius.pill),
-                                          border: Border.all(
-                                              color: colors.line, width: 1.0),
-                                        ),
-                                        child: Text(
-                                          peer.note.length > 12
-                                              ? '${peer.note.substring(0, 10)}..'
-                                              : peer.note,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            color: colors.fg,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              SizedBox(
-                                width: 60,
-                                child: Text(
-                                  peer.name.split(' ')[0],
-                                  textAlign: TextAlign.center,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                    color: colors.fg,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
+                icon: const Icon(Icons.edit_outlined, size: 20),
+                onPressed: () {
+                  AppHaptics.light();
+                  _showNewMessageSheet(context, colors);
+                },
+              ),
+            ),
+          ],
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(1),
+            child: Container(height: 1, color: colors.line),
+          ),
+        ),
+        body: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  // Search + Segmented Category Tabs (matching Web ConversationList)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.md,
+                      AppSpacing.lg,
+                      AppSpacing.sm,
+                    ),
+                    child: UcSearchInput(
+                      controller: _searchController,
+                      hintText: 'Search chats…',
+                      onChanged: (val) => setState(() => _searchQuery = val),
+                      onClear: () {
+                        _searchController.clear();
+                        setState(() => _searchQuery = '');
                       },
                     ),
                   ),
-                  const Divider(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      0,
+                      AppSpacing.lg,
+                      AppSpacing.md,
+                    ),
+                    child: UcSegmentedTabs(
+                      tabs: const ['Inbox', 'Faculty', 'Peers', 'Offices'],
+                      selectedIndex: _categoryIndex,
+                      onSelected: (idx) => setState(() => _categoryIndex = idx),
+                      height: 40,
+                    ),
+                  ),
+                  Divider(height: 1, thickness: 1, color: colors.line),
+
+                  // Active Now Strip (shown only when contacts are actually online)
+                  if (onlinePeers.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(
+                        AppSpacing.lg,
+                        AppSpacing.sm + 2,
+                        AppSpacing.lg,
+                        4,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'ACTIVE NOW',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.6,
+                              color: colors.fgMuted,
+                            ),
+                          ),
+                          Text(
+                            '${onlinePeers.length} online',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: colors.fgMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    SizedBox(
+                      height: 82,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.lg,
+                          vertical: 6,
+                        ),
+                        itemCount: onlinePeers.length,
+                        separatorBuilder: (context, index) =>
+                            const SizedBox(width: AppSpacing.md),
+                        itemBuilder: (context, index) {
+                          final peer = onlinePeers[index];
+                          return GestureDetector(
+                            onTap: () {
+                              final uid = _currentUid;
+                              final isLive = SupabaseService.instance.isLiveMode;
+                              final threadId = isLive &&
+                                      SupabaseService.isValidUuid(uid) &&
+                                      SupabaseService.isValidUuid(peer.id)
+                                  ? SupabaseService.buildCanonicalThreadId(
+                                      uid, peer.id)
+                                  : null;
+                              _openConversation(
+                                Conversation(
+                                  id: peer.id,
+                                  peerId: peer.id,
+                                  threadId: threadId,
+                                  peerName: peer.name,
+                                  peerRole: '${peer.roll} • ${peer.department}',
+                                  avatar: peer.avatar,
+                                  lastMessage: 'Start a conversation...',
+                                  timestamp: 'Now',
+                                  isOnline: true,
+                                ),
+                              );
+                            },
+                            child: Column(
+                              children: [
+                                UcAvatar(
+                                  name: peer.name,
+                                  imageUrl: peer.avatar,
+                                  size: 46,
+                                  showOnlineDot: true,
+                                  isOnline: true,
+                                ),
+                                const SizedBox(height: 5),
+                                SizedBox(
+                                  width: 56,
+                                  child: Text(
+                                    _shortFirstName(peer.name),
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: colors.fgMuted,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    Divider(height: 1, thickness: 1, color: colors.line),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
           // Conversation List (WhatsApp Style)
           if (_loadError != null && _conversations.isNotEmpty)
             SliverPadding(
@@ -677,8 +761,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
                   leading: UcAvatar(
                     name: conv.peerName,
                     imageUrl: conv.avatar,
-                    size: 50,
-                    showOnlineDot: true,
+                    size: 48,
+                    showOnlineDot: conv.isOnline,
                     isOnline: conv.isOnline,
                   ),
                   title: Row(

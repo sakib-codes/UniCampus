@@ -106,7 +106,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
           <School className="w-5 h-5" aria-hidden="true" />
         )
       }
-      title={`${branding.name} — Official Academic Grade Sheet`}
+      title={`${branding.name}: Official Academic Grade Sheet`}
       description={`${branding.tagline} • Issued for ${studentName}`}
       footer={
         <div className="w-full flex items-center justify-between text-xs font-sans gap-3 flex-wrap">
@@ -114,7 +114,7 @@ export const TranscriptPreviewModal = memo(function TranscriptPreviewModal({
             <span className="text-fg-muted">Status: </span>
             {isHoldRestricted ? (
               <span className="text-danger font-semibold">
-                Official Issuance Blocked — Active Hold
+                Official Issuance Blocked (Active Hold)
               </span>
             ) : (
               <span className="text-success font-semibold">

@@ -28,6 +28,18 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>UniCampus needs camera access to scan attendance QR codes.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>io.unicampus.app</string>
+				<string>unicampus</string>
+			</array>
+		</dict>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

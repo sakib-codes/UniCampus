@@ -175,7 +175,7 @@ export function SectionsManagerModal({
       open={Boolean(dept)}
       onClose={onClose}
       size="lg"
-      title={`Shifts, Sections & Class Teachers${dept ? ` — ${dept.name}` : ""}`}
+      title={`Shifts, Sections & Class Teachers${dept ? `: ${dept.name}` : ""}`}
       description="Create unlimited sections per class or term across Morning, Day, or Evening shifts with dedicated Class Teachers."
     >
       <div className="space-y-5">
@@ -248,8 +248,8 @@ export function SectionsManagerModal({
             <div className="flex items-center justify-between gap-2">
               <div className="text-sm font-semibold text-fg">
                 {editingSectionId
-                  ? `Edit Section — ${activeTerm}`
-                  : `New Section — ${activeTerm}`}
+                  ? `Edit Section (${activeTerm})`
+                  : `New Section (${activeTerm})`}
               </div>
               <button
                 type="button"

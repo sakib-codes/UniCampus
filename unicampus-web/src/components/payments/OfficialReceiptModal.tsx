@@ -68,7 +68,7 @@ export function OfficialReceiptModal({
   const handleDownload = () => {
     if (typeof window === "undefined") return;
     const content = [
-      `${branding.name.toUpperCase()} — PAYMENT RECEIPT`,
+      `${branding.name.toUpperCase()} · PAYMENT RECEIPT`,
       `Receipt No      : ${transaction.receipt_number}`,
       `Transaction ID  : ${transaction.transaction_id}`,
       `Date            : ${new Date(transaction.created_at).toLocaleString()}`,

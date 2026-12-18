@@ -287,7 +287,7 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
                         children: [
                           Expanded(
                             child: Text(
-                              '${d['code']} — ${d['name']}',
+                              '${d['code']} · ${d['name']}',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -604,7 +604,7 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
         await supabase.insertAuditLog({
           'category': 'Curriculum',
           'title': 'Updated Department',
-          'description': 'Updated $code — $name',
+          'description': 'Updated $code ($name)',
           if (SupabaseService.isValidUuid(adminUid)) 'actor_id': adminUid,
           'actor_name': AuthController.instance.user.name,
         });
@@ -630,7 +630,7 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
           'category': 'Curriculum',
           'title': 'Created Department',
           'description':
-              'Created $code — $name with $requestedSemesters term(s)',
+              'Created $code ($name) with $requestedSemesters term(s)',
           if (SupabaseService.isValidUuid(adminUid)) 'actor_id': adminUid,
           'actor_name': AuthController.instance.user.name,
         });

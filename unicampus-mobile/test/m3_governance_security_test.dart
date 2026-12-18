@@ -312,7 +312,7 @@ void main() {
       await tester.ensureVisible(find.text('Create Department & Semesters'));
       await tester.tap(find.text('Create Department & Semesters'));
       await tester.pumpAndSettle();
-      expect(find.text('HSC — HSC Science'), findsOneWidget);
+      expect(find.text('HSC · HSC Science'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Edit Department').first);
       await tester.pumpAndSettle();

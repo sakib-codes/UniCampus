@@ -92,7 +92,7 @@ export async function POST(req: NextRequest) {
     const { data: existingRow, error: fetchErr } = await supabaseAdmin
       .from("profiles")
       .select(
-        "id, email, phone, father_phone, mother_phone, emergency_phone, nid_or_birth_cert, student_id, teacher_code, account_status, is_approved, role, department_id, semester_id, avatar_url, board_exams, undergrad_dossier, teacher_qualifications, admission_payment"
+        "id, email, phone, father_phone, mother_phone, emergency_phone, nid_or_birth_cert, student_id, teacher_code, account_status, is_approved, role, department_id, semester_id, avatar_url, board_exams, undergrad_dossier, teacher_qualifications, admission_payment, verification_documents"
       )
       .ilike("email", email)
       .maybeSingle();
@@ -193,6 +193,31 @@ export async function POST(req: NextRequest) {
           : {};
     }
 
+    const hasVerificationDocFiles = Boolean(
+      files.transferCertFile ||
+        files.studentIdDocFile ||
+        files.fatherNidFile ||
+        files.motherNidFile ||
+        files.sscRegCardFile ||
+        files.hscRegCardFile ||
+        files.testimonialFile ||
+        files.undergradCertFile ||
+        files.teacherNidFile ||
+        files.bedMedFile ||
+        files.experienceLetterFile
+    );
+    if (
+      (!hasPayloadField("verification_documents") ||
+        !payload.verification_documents) &&
+      hasVerificationDocFiles
+    ) {
+      uploadPayload.verification_documents =
+        rawExisting.verification_documents &&
+        typeof rawExisting.verification_documents === "object"
+          ? rawExisting.verification_documents
+          : {};
+    }
+
     const uploaded = await applyServerRegistrationUploads(
       supabaseAdmin,
       existingRow.id,
@@ -237,6 +262,9 @@ export async function POST(req: NextRequest) {
     if (hasPayloadField("admission_payment") || Boolean(files.paymentSlipFile)) {
       updatePatch.admission_payment = uploaded.admissionPayment;
     }
+    if (hasPayloadField("verification_documents") || hasVerificationDocFiles) {
+      updatePatch.verification_documents = uploaded.verificationDocuments;
+    }
 
     const stringAllowlist = [
       "full_name",
@@ -258,6 +286,9 @@ export async function POST(req: NextRequest) {
       "program_name",
       "academic_group",
       "academic_year",
+      "version_medium",
+      "shift_name",
+      "section_name",
     ] as const;
 
     for (const field of stringAllowlist) {

@@ -101,7 +101,7 @@ export function TeacherMetricBento({
           <p className="text-xs text-fg-muted mt-2 font-normal truncate">
             {pendingGradingCount > 0
               ? pendingGradingLabel || "Awaiting grade entry"
-              : "All caught up — nothing pending"}
+              : "All caught up. Nothing pending."}
           </p>
         </div>
 

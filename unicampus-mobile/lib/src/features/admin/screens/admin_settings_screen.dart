@@ -484,22 +484,6 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('System Settings'),
-        actions: [
-          IconButton(
-            tooltip: 'Refresh Settings',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            icon: const Icon(Icons.refresh),
-            onPressed: _isLoading
-                ? null
-                : () {
-                    if (SupabaseService.instance.isLiveMode) {
-                      _loadLiveData();
-                    } else {
-                      setState(() {});
-                    }
-                  },
-          ),
-        ],
       ),
       body: SafeArea(
         child: Column(
@@ -1000,7 +984,7 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'UNICAMPUS_API_BASE_URL not configured — server gateway probe disabled.',
+              'UNICAMPUS_API_BASE_URL not configured. Server gateway probe disabled.',
               style: TextStyle(fontSize: 13, color: colors.fg),
             ),
           ],

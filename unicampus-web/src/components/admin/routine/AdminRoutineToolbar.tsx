@@ -136,7 +136,7 @@ export function AdminRoutineToolbar({
               ...(!isDeptAdmin ? [{ value: "all", label: "All Departments" }] : []),
               ...departments.map((d) => ({
                 value: d.code.toLowerCase(),
-                label: `${d.code} — ${d.name}`,
+                label: `${d.code} · ${d.name}`,
               })),
             ]}
           />

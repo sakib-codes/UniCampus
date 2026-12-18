@@ -60,7 +60,7 @@ export function PaymentOutcomeBanner({
           icon: <AlertTriangle className="w-5 h-5" />,
           badgeVariant: "warning" as const,
           badgeLabel: "Cancelled",
-          title: "Checkout Cancelled — No Charge Made",
+          title: "Checkout Cancelled (No Charge Made)",
           description:
             "You returned from Moneybag before completing the payment. Your pending due remains unchanged.",
         }

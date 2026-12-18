@@ -68,6 +68,7 @@ class UserProfile {
   final String? shiftName;
   final bool isApproved;
   final String accountStatus;
+  final String? rejectionReason;
   final bool academicHold;
   final bool financialHold;
   final String? holdReason;
@@ -124,6 +125,7 @@ class UserProfile {
     this.shiftName,
     this.isApproved = true,
     this.accountStatus = 'active',
+    this.rejectionReason,
     this.academicHold = false,
     this.financialHold = false,
     this.holdReason,
@@ -181,6 +183,7 @@ class UserProfile {
     String? shiftName,
     bool? isApproved,
     String? accountStatus,
+    String? rejectionReason,
     bool? academicHold,
     bool? financialHold,
     String? holdReason,
@@ -237,6 +240,7 @@ class UserProfile {
       shiftName: shiftName ?? this.shiftName,
       isApproved: isApproved ?? this.isApproved,
       accountStatus: accountStatus ?? this.accountStatus,
+      rejectionReason: rejectionReason ?? this.rejectionReason,
       academicHold: academicHold ?? this.academicHold,
       financialHold: financialHold ?? this.financialHold,
       holdReason: holdReason ?? this.holdReason,
@@ -341,6 +345,7 @@ class UserProfile {
       shiftName: _nullableText(row['shift_name']),
       isApproved: row['is_approved'] is bool ? row['is_approved'] as bool : false,
       accountStatus: _nullableText(row['account_status']) ?? 'pending',
+      rejectionReason: _nullableText(row['rejection_reason']),
       academicHold: row['academic_hold'] == true,
       financialHold: row['financial_hold'] == true,
       holdReason: _nullableText(row['hold_reason']),

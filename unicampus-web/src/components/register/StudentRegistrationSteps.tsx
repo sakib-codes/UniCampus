@@ -29,10 +29,14 @@ import {
   BD_EDUCATION_BOARDS,
   BLOOD_GROUPS,
   GENDERS,
+  RELIGIONS,
   SCHOOL_ACADEMIC_GROUPS,
+  SHIFT_OPTIONS,
+  VERSION_MEDIUMS,
   getProgramsForDepartment,
   type StudentRegistrationForm,
 } from "./registerConstants";
+import { CompactFileUploadRow } from "./CompactFileUploadRow";
 import type { RegistrationFileKey } from "@/lib/supabase/syncBridge";
 
 interface StudentStepsProps {
@@ -88,6 +92,10 @@ export function StudentRegistrationSteps({
     !form.permanentAddress || form.permanentAddress === form.presentAddress
   );
   const [activeExamTab, setActiveExamTab] = useState<ExamTab>("SSC");
+  const [activeGuardianTab, setActiveGuardianTab] = useState<"Parents" | "Address">("Parents");
+  const [showLocalGuardian, setShowLocalGuardian] = useState(
+    Boolean(form.localGuardianName || form.localGuardianPhone)
+  );
 
   // Step 1: Account Basics (First Name, Last Name, Email, Mobile — Google / Meta style)
   if (step === 1) {
@@ -257,126 +265,342 @@ export function StudentRegistrationSteps({
             onChange={(e) => onChange("nidOrBirthCert", e.target.value)}
             placeholder={
               form.idDocumentType === "NID"
-                ? "10 or 17 digit NID number"
+                ? "10, 13, or 17 digit NID number"
                 : "17 digit Birth Registration number"
             }
             className={`${INPUT_CLASS} font-mono`}
           />
         </div>
+
+        <CompactFileUploadRow
+          label={`${form.idDocumentType === "NID" ? "NID Card" : "Birth Certificate"} Scan`}
+          fileName={form.studentIdDocName}
+          placeholder="Upload NID or Birth Certificate (PDF/JPG/PNG)"
+          onSelect={(file) => {
+            onChange("studentIdDocName", file.name);
+            onFileSelect?.("studentIdDocFile", file);
+          }}
+        />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label htmlFor="stud-religion" className={LABEL_CLASS}>
+              Religion
+            </label>
+            <Select
+              id="stud-religion"
+              size="lg"
+              variant="surface"
+              value={form.religion}
+              onChange={(v) => onChange("religion", v)}
+              options={RELIGIONS.map((r) => ({ value: r, label: r }))}
+            />
+          </div>
+          <div>
+            <label htmlFor="stud-nationality" className={LABEL_CLASS}>
+              Nationality
+            </label>
+            <input
+              id="stud-nationality"
+              type="text"
+              value={form.nationality}
+              onChange={(e) => onChange("nationality", e.target.value)}
+              placeholder="Bangladeshi"
+              className={INPUT_CLASS}
+            />
+          </div>
+        </div>
       </div>
     );
   }
 
-  // Step 3: Parents & Address (compact guardian & address details)
+  // Step 3: Parents & Address (Tabbed: Parents | Address)
   if (step === 3) {
+    const parentsDone = Boolean(
+      form.fatherName.trim() &&
+        form.fatherPhone.trim() &&
+        form.motherName.trim() &&
+        form.motherPhone.trim()
+    );
+    const addressDone = Boolean(form.presentAddress.trim());
+
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div>
-            <label htmlFor="stud-father-name" className={LABEL_CLASS}>
-              Father&apos;s Name *
-            </label>
-            <input
-              id="stud-father-name"
-              type="text"
-              required
-              value={form.fatherName}
-              onChange={(e) => onChange("fatherName", e.target.value)}
-              placeholder="e.g. Md. Rafiqul Islam"
-              className={INPUT_CLASS}
-            />
-          </div>
-          <div>
-            <label htmlFor="stud-father-phone" className={LABEL_CLASS}>
-              Father&apos;s Phone *
-            </label>
-            <input
-              id="stud-father-phone"
-              type="tel"
-              required
-              value={form.fatherPhone}
-              onChange={(e) => onChange("fatherPhone", e.target.value)}
-              placeholder="+880 17XX-XXXXXX"
-              className={INPUT_CLASS}
-            />
-          </div>
-          <div>
-            <label htmlFor="stud-mother-name" className={LABEL_CLASS}>
-              Mother&apos;s Name *
-            </label>
-            <input
-              id="stud-mother-name"
-              type="text"
-              required
-              value={form.motherName}
-              onChange={(e) => onChange("motherName", e.target.value)}
-              placeholder="e.g. Mrs. Fatema Begum"
-              className={INPUT_CLASS}
-            />
-          </div>
-          <div>
-            <label htmlFor="stud-mother-phone" className={LABEL_CLASS}>
-              Mother&apos;s Phone *
-            </label>
-            <input
-              id="stud-mother-phone"
-              type="tel"
-              required
-              value={form.motherPhone}
-              onChange={(e) => onChange("motherPhone", e.target.value)}
-              placeholder="+880 18XX-XXXXXX"
-              className={INPUT_CLASS}
-            />
-          </div>
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-2 border border-line">
+          {(
+            [
+              { id: "Parents" as const, label: "Parents & NID *", done: parentsDone },
+              { id: "Address" as const, label: "Address *", done: addressDone },
+            ] as const
+          ).map((tab) => {
+            const active = activeGuardianTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveGuardianTab(tab.id)}
+                className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
+                  active ? "text-fg" : "text-fg-muted hover:text-fg"
+                }`}
+              >
+                {active && (
+                  <motion.div
+                    layoutId="reg-student-guardian-tab"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { duration: 0.16, ease: [0.22, 1, 0.36, 1] }
+                    }
+                    className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
+                  />
+                )}
+                <span>{tab.label}</span>
+                {tab.done && (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        <div>
-          <label htmlFor="stud-present-addr" className={LABEL_CLASS}>
-            Present Address *
-          </label>
-          <input
-            id="stud-present-addr"
-            type="text"
-            required
-            value={form.presentAddress}
-            onChange={(e) => {
-              onChange("presentAddress", e.target.value);
-              if (sameAddress) onChange("permanentAddress", e.target.value);
-            }}
-            placeholder="House, Road, Thana, District (e.g. Dhanmondi, Dhaka)"
-            className={INPUT_CLASS}
-          />
-        </div>
+        {activeGuardianTab === "Parents" && (
+          <div className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="stud-father-name" className={LABEL_CLASS}>
+                  Father&apos;s Name *
+                </label>
+                <input
+                  id="stud-father-name"
+                  type="text"
+                  required
+                  value={form.fatherName}
+                  onChange={(e) => onChange("fatherName", e.target.value)}
+                  placeholder="e.g. Md. Rafiqul Islam"
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div>
+                <label htmlFor="stud-father-phone" className={LABEL_CLASS}>
+                  Father&apos;s Phone *
+                </label>
+                <input
+                  id="stud-father-phone"
+                  type="tel"
+                  required
+                  value={form.fatherPhone}
+                  onChange={(e) => onChange("fatherPhone", e.target.value)}
+                  placeholder="017XX-XXXXXX"
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div>
+                <label htmlFor="stud-father-nid" className={LABEL_CLASS}>
+                  Father&apos;s NID No.
+                </label>
+                <input
+                  id="stud-father-nid"
+                  type="text"
+                  value={form.fatherNidNo}
+                  onChange={(e) => onChange("fatherNidNo", e.target.value)}
+                  placeholder="10 or 17 digit NID"
+                  className={`${INPUT_CLASS} font-mono`}
+                />
+              </div>
+              <CompactFileUploadRow
+                label="Father's NID Scan"
+                fileName={form.fatherNidDocName}
+                placeholder="Upload NID (PDF/JPG)"
+                onSelect={(file) => {
+                  onChange("fatherNidDocName", file.name);
+                  onFileSelect?.("fatherNidFile", file);
+                }}
+              />
+            </div>
 
-        <label className="inline-flex items-center gap-2 text-xs text-fg-muted cursor-pointer select-none min-h-[36px]">
-          <input
-            type="checkbox"
-            checked={sameAddress}
-            onChange={(e) => {
-              const checked = e.target.checked;
-              setSameAddress(checked);
-              if (checked) onChange("permanentAddress", form.presentAddress);
-            }}
-            className="w-4 h-4 rounded accent-[var(--brand)] border-line cursor-pointer"
-          />
-          <span>Permanent address is the same as present address</span>
-        </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-line/60">
+              <div>
+                <label htmlFor="stud-mother-name" className={LABEL_CLASS}>
+                  Mother&apos;s Name *
+                </label>
+                <input
+                  id="stud-mother-name"
+                  type="text"
+                  required
+                  value={form.motherName}
+                  onChange={(e) => onChange("motherName", e.target.value)}
+                  placeholder="e.g. Mrs. Fatema Begum"
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div>
+                <label htmlFor="stud-mother-phone" className={LABEL_CLASS}>
+                  Mother&apos;s Phone *
+                </label>
+                <input
+                  id="stud-mother-phone"
+                  type="tel"
+                  required
+                  value={form.motherPhone}
+                  onChange={(e) => onChange("motherPhone", e.target.value)}
+                  placeholder="018XX-XXXXXX"
+                  className={INPUT_CLASS}
+                />
+              </div>
+              <div>
+                <label htmlFor="stud-mother-nid" className={LABEL_CLASS}>
+                  Mother&apos;s NID No.
+                </label>
+                <input
+                  id="stud-mother-nid"
+                  type="text"
+                  value={form.motherNidNo}
+                  onChange={(e) => onChange("motherNidNo", e.target.value)}
+                  placeholder="10 or 17 digit NID"
+                  className={`${INPUT_CLASS} font-mono`}
+                />
+              </div>
+              <CompactFileUploadRow
+                label="Mother's NID Scan"
+                fileName={form.motherNidDocName}
+                placeholder="Upload NID (PDF/JPG)"
+                onSelect={(file) => {
+                  onChange("motherNidDocName", file.name);
+                  onFileSelect?.("motherNidFile", file);
+                }}
+              />
+            </div>
 
-        <Collapse open={!sameAddress} suppressStackMargin spacingClassName="pt-2">
-          <div>
-            <label htmlFor="stud-perm-addr" className={LABEL_CLASS}>
-              Permanent Address
-            </label>
-            <input
-              id="stud-perm-addr"
-              type="text"
-              value={form.permanentAddress}
-              onChange={(e) => onChange("permanentAddress", e.target.value)}
-              placeholder="Village / Area, Upazila, District"
-              className={INPUT_CLASS}
-            />
+            <button
+              type="button"
+              onClick={() => setShowLocalGuardian((prev) => !prev)}
+              className="text-xs font-semibold text-brand hover:underline cursor-pointer"
+            >
+              {showLocalGuardian
+                ? "− Hide Local Guardian"
+                : "+ Add Local Guardian (Optional)"}
+            </button>
+
+            <Collapse open={showLocalGuardian} suppressStackMargin spacingClassName="pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-surface-2 border border-line">
+                <div>
+                  <label htmlFor="stud-lg-name" className={LABEL_CLASS}>
+                    Guardian Name
+                  </label>
+                  <input
+                    id="stud-lg-name"
+                    type="text"
+                    value={form.localGuardianName}
+                    onChange={(e) => onChange("localGuardianName", e.target.value)}
+                    placeholder="Full name"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="stud-lg-rel" className={LABEL_CLASS}>
+                    Relation
+                  </label>
+                  <input
+                    id="stud-lg-rel"
+                    type="text"
+                    value={form.localGuardianRelation}
+                    onChange={(e) => onChange("localGuardianRelation", e.target.value)}
+                    placeholder="e.g. Uncle / Sister"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="stud-lg-phone" className={LABEL_CLASS}>
+                    Guardian Phone
+                  </label>
+                  <input
+                    id="stud-lg-phone"
+                    type="tel"
+                    value={form.localGuardianPhone}
+                    onChange={(e) => onChange("localGuardianPhone", e.target.value)}
+                    placeholder="017XX-XXXXXX"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="stud-lg-nid" className={LABEL_CLASS}>
+                    Guardian NID No.
+                  </label>
+                  <input
+                    id="stud-lg-nid"
+                    type="text"
+                    value={form.localGuardianNid}
+                    onChange={(e) => onChange("localGuardianNid", e.target.value)}
+                    placeholder="Optional"
+                    className={`${INPUT_CLASS} font-mono`}
+                  />
+                </div>
+              </div>
+            </Collapse>
+
+            {parentsDone && !addressDone && (
+              <button
+                type="button"
+                onClick={() => setActiveGuardianTab("Address")}
+                className="text-xs font-semibold text-brand hover:underline cursor-pointer block"
+              >
+                Parents complete &rarr; Fill Address next
+              </button>
+            )}
           </div>
-        </Collapse>
+        )}
+
+        {activeGuardianTab === "Address" && (
+          <div className="space-y-3.5">
+            <div>
+              <label htmlFor="stud-present-addr" className={LABEL_CLASS}>
+                Present Address *
+              </label>
+              <input
+                id="stud-present-addr"
+                type="text"
+                required
+                value={form.presentAddress}
+                onChange={(e) => {
+                  onChange("presentAddress", e.target.value);
+                  if (sameAddress) onChange("permanentAddress", e.target.value);
+                }}
+                placeholder="House, Road, Thana, District (e.g. Dhanmondi, Dhaka)"
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-fg-muted cursor-pointer select-none min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={sameAddress}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setSameAddress(checked);
+                  if (checked) onChange("permanentAddress", form.presentAddress);
+                }}
+                className="w-4 h-4 rounded accent-[var(--brand)] border-line cursor-pointer"
+              />
+              <span>Permanent address is the same as present address</span>
+            </label>
+
+            <Collapse open={!sameAddress} suppressStackMargin spacingClassName="pt-1">
+              <div>
+                <label htmlFor="stud-perm-addr" className={LABEL_CLASS}>
+                  Permanent Address
+                </label>
+                <input
+                  id="stud-perm-addr"
+                  type="text"
+                  value={form.permanentAddress}
+                  onChange={(e) => onChange("permanentAddress", e.target.value)}
+                  placeholder="Village / Area, Upazila, District"
+                  className={INPUT_CLASS}
+                />
+              </div>
+            </Collapse>
+          </div>
+        )}
       </div>
     );
   }
@@ -665,6 +889,37 @@ export function StudentRegistrationSteps({
               {programTermLabels[Math.min(activeSemCount, programTermLabels.length) - 1]}
               ).
             </p>
+          )}
+
+          {isSchoolOrHsc && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+              <div>
+                <label htmlFor="stud-version" className={LABEL_CLASS}>
+                  Version / Medium *
+                </label>
+                <Select
+                  id="stud-version"
+                  size="lg"
+                  variant="surface"
+                  value={form.versionMedium}
+                  onChange={(v) => onChange("versionMedium", v)}
+                  options={VERSION_MEDIUMS.map((m) => ({ value: m, label: m }))}
+                />
+              </div>
+              <div>
+                <label htmlFor="stud-shift" className={LABEL_CLASS}>
+                  Shift *
+                </label>
+                <Select
+                  id="stud-shift"
+                  size="lg"
+                  variant="surface"
+                  value={form.shiftName}
+                  onChange={(v) => onChange("shiftName", v)}
+                  options={SHIFT_OPTIONS.map((s) => ({ value: s, label: s }))}
+                />
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -1065,36 +1320,40 @@ export function StudentRegistrationSteps({
             </div>
           </div>
 
-          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
-              {form.sscMarksheetName ? (
-                <>
-                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
-                  <span className="truncate">{form.sscMarksheetName}</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4 text-brand shrink-0" />
-                  <span>Upload SSC Marksheet / Transcript (PDF/JPG)</span>
-                </>
-              )}
-            </span>
-            <span className="text-[11px] font-semibold text-brand shrink-0">
-              {form.sscMarksheetName ? "Change" : "Browse"}
-            </span>
+          <div>
+            <label htmlFor="ssc-inst" className={LABEL_CLASS}>
+              School / Institution Name
+            </label>
             <input
-              type="file"
-              accept=".pdf,image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onChange("sscMarksheetName", file.name);
-                  onFileSelect?.("sscMarksheetFile", file);
-                }
-              }}
-              className="hidden"
+              id="ssc-inst"
+              type="text"
+              value={form.sscInstitution}
+              onChange={(e) => onChange("sscInstitution", e.target.value)}
+              placeholder="e.g. Dhaka Residential Model College"
+              className={INPUT_CLASS}
             />
-          </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <CompactFileUploadRow
+              label="SSC Marksheet / Transcript"
+              fileName={form.sscMarksheetName}
+              placeholder="Upload Marksheet (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("sscMarksheetName", file.name);
+                onFileSelect?.("sscMarksheetFile", file);
+              }}
+            />
+            <CompactFileUploadRow
+              label="SSC Registration Card"
+              fileName={form.sscRegCardName}
+              placeholder="Upload Reg Card (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("sscRegCardName", file.name);
+                onFileSelect?.("sscRegCardFile", file);
+              }}
+            />
+          </div>
 
           {requiresHsc && sscDone && !hscDone && (
             <button
@@ -1194,36 +1453,40 @@ export function StudentRegistrationSteps({
             </div>
           </div>
 
-          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
-              {form.hscMarksheetName ? (
-                <>
-                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
-                  <span className="truncate">{form.hscMarksheetName}</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4 text-brand shrink-0" />
-                  <span>Upload HSC Marksheet / Transcript (PDF/JPG)</span>
-                </>
-              )}
-            </span>
-            <span className="text-[11px] font-semibold text-brand shrink-0">
-              {form.hscMarksheetName ? "Change" : "Browse"}
-            </span>
+          <div>
+            <label htmlFor="hsc-inst" className={LABEL_CLASS}>
+              College / Institution Name
+            </label>
             <input
-              type="file"
-              accept=".pdf,image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onChange("hscMarksheetName", file.name);
-                  onFileSelect?.("hscMarksheetFile", file);
-                }
-              }}
-              className="hidden"
+              id="hsc-inst"
+              type="text"
+              value={form.hscInstitution}
+              onChange={(e) => onChange("hscInstitution", e.target.value)}
+              placeholder="e.g. Notre Dame College, Dhaka"
+              className={INPUT_CLASS}
             />
-          </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <CompactFileUploadRow
+              label="HSC Marksheet / Transcript"
+              fileName={form.hscMarksheetName}
+              placeholder="Upload Marksheet (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("hscMarksheetName", file.name);
+                onFileSelect?.("hscMarksheetFile", file);
+              }}
+            />
+            <CompactFileUploadRow
+              label="HSC Reg Card / Testimonial"
+              fileName={form.hscRegCardName || form.testimonialName}
+              placeholder="Upload Reg Card (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("hscRegCardName", file.name);
+                onFileSelect?.("hscRegCardFile", file);
+              }}
+            />
+          </div>
 
           {requiresUndergrad && hscDone && !ugDone && (
             <button
@@ -1253,18 +1516,33 @@ export function StudentRegistrationSteps({
             />
           </div>
 
-          <div>
-            <label htmlFor="stud-ug-uni" className={LABEL_CLASS}>
-              University / Institution *
-            </label>
-            <input
-              id="stud-ug-uni"
-              type="text"
-              value={form.undergradUniversity}
-              onChange={(e) => onChange("undergradUniversity", e.target.value)}
-              placeholder="e.g. University of Dhaka / BUET"
-              className={INPUT_CLASS}
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="stud-ug-uni" className={LABEL_CLASS}>
+                University / Institution *
+              </label>
+              <input
+                id="stud-ug-uni"
+                type="text"
+                value={form.undergradUniversity}
+                onChange={(e) => onChange("undergradUniversity", e.target.value)}
+                placeholder="e.g. University of Dhaka / BUET"
+                className={INPUT_CLASS}
+              />
+            </div>
+            <div>
+              <label htmlFor="stud-ug-dept" className={LABEL_CLASS}>
+                Department / Major
+              </label>
+              <input
+                id="stud-ug-dept"
+                type="text"
+                value={form.undergradDepartment}
+                onChange={(e) => onChange("undergradDepartment", e.target.value)}
+                placeholder="e.g. CSE / Finance"
+                className={INPUT_CLASS}
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -1296,43 +1574,33 @@ export function StudentRegistrationSteps({
             </div>
           </div>
 
-          <label className="flex items-center justify-between gap-3 px-3.5 min-h-[44px] py-2.5 rounded-xl bg-surface-2 border border-dashed border-line hover:border-brand cursor-pointer transition-colors">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-fg truncate">
-              {form.undergradTranscriptName ? (
-                <>
-                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
-                  <span className="truncate">{form.undergradTranscriptName}</span>
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4 text-brand shrink-0" />
-                  <span>Upload Undergraduate Transcript / Certificate (PDF/JPG)</span>
-                </>
-              )}
-            </span>
-            <span className="text-[11px] font-semibold text-brand shrink-0">
-              {form.undergradTranscriptName ? "Change" : "Browse"}
-            </span>
-            <input
-              type="file"
-              accept=".pdf,image/*"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  onChange("undergradTranscriptName", file.name);
-                  onFileSelect?.("undergradTranscriptFile", file);
-                }
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <CompactFileUploadRow
+              label="Undergraduate Transcript"
+              fileName={form.undergradTranscriptName}
+              placeholder="Upload Transcript (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("undergradTranscriptName", file.name);
+                onFileSelect?.("undergradTranscriptFile", file);
               }}
-              className="hidden"
             />
-          </label>
+            <CompactFileUploadRow
+              label="Provisional / Main Certificate"
+              fileName={form.undergradCertName}
+              placeholder="Upload Certificate (PDF/JPG)"
+              onSelect={(file) => {
+                onChange("undergradCertName", file.name);
+                onFileSelect?.("undergradCertFile", file);
+              }}
+            />
+          </div>
         </div>
       )}
 
       {currentTab === "JSC" && (
         <div className="space-y-3.5">
           <p className="text-xs text-fg-muted">
-            Optional — provide JSC / JDC details if applicable to your cohort.
+            Optional: provide JSC / JDC details if applicable to your cohort.
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div>

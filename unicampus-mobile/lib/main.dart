@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'src/core/i18n.dart';
 import 'src/core/services/supabase_service.dart';
@@ -19,6 +20,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await CallPushService.instance.initialize();
   await AppLocale.init();
+  await AppTheme.init();
   await SupabaseService.initializeFromEnvironment();
   await AuthController.instance.restoreSession();
   runApp(const UniCampusApp());
@@ -48,16 +50,20 @@ class UniCampusApp extends StatelessWidget {
           darkTheme: AppTheme.darkTheme,
           themeMode: mode,
           builder: (context, child) {
-            return Stack(
-              children: [
-                ?child,
-                Positioned.fill(
-                  child: ListenableBuilder(
-                    listenable: CallSignalingService.instance,
-                    builder: (_, _) => const ActiveCallOverlay(),
+            final brightness = Theme.of(context).brightness;
+            return AnnotatedRegion<SystemUiOverlayStyle>(
+              value: AppTheme.systemUiOverlayStyle(brightness),
+              child: Stack(
+                children: [
+                  ?child,
+                  Positioned.fill(
+                    child: ListenableBuilder(
+                      listenable: CallSignalingService.instance,
+                      builder: (_, _) => const ActiveCallOverlay(),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             );
           },
           initialRoute: '/',

@@ -224,8 +224,8 @@ export const GeneralTab = memo(function GeneralTab({
               value={form.campus}
               onChange={(val) => onUpdateField("campus", val)}
               options={[
-                { value: "permanent", label: `${branding.name} — Main Campus` },
-                { value: "city", label: `${branding.name} — City Campus` },
+                { value: "permanent", label: `${branding.name} (Main Campus)` },
+                { value: "city", label: `${branding.name} (City Campus)` },
               ]}
               size="md"
               variant="surface2"

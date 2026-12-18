@@ -1,11 +1,21 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
+
+enum AuthGateState {
+  authenticated,
+  pendingApproval,
+  rejected,
+  notFound,
+  suspended,
+  unauthenticated,
+}
 
 class AuthController extends ChangeNotifier {
   static final AuthController instance = AuthController._internal();
@@ -23,12 +33,20 @@ class AuthController extends ChangeNotifier {
   bool _isAuthenticated = true;
   bool _isLoading = false;
   String? _errorMessage;
+  AuthGateState _gateState = AuthGateState.unauthenticated;
+  UserProfile? _pendingOrRejectedProfile;
+  String? _oauthUnregisteredEmail;
+  String? _oauthUnregisteredName;
 
   UserRole get currentRole => _currentRole;
   UserProfile get user => _user;
   bool get isAuthenticated => _isAuthenticated;
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
+  AuthGateState get gateState => _gateState;
+  UserProfile? get pendingOrRejectedProfile => _pendingOrRejectedProfile;
+  String? get oauthUnregisteredEmail => _oauthUnregisteredEmail;
+  String? get oauthUnregisteredName => _oauthUnregisteredName;
   bool get isLiveMode => SupabaseService.instance.isLiveMode;
 
   void clearError() {
@@ -187,40 +205,14 @@ class AuthController extends ChangeNotifier {
       if (authUser == null) {
         _errorMessage = 'Sign-in failed. Please verify your credentials.';
         _isAuthenticated = false;
+        _gateState = AuthGateState.unauthenticated;
         _isLoading = false;
         notifyListeners();
         return false;
       }
 
-      var profile = await SupabaseService.instance.fetchProfile(authUser.id);
-      profile ??= await _provisionMissingProfileFromMetadata(authUser);
-
-      if (profile == null) {
-        await SupabaseService.instance.signOut();
-        _errorMessage = 'Account profile could not be loaded.';
-        _isAuthenticated = false;
-        _isLoading = false;
-        notifyListeners();
-        return false;
-      }
-
-      if (!profile.isApproved || profile.accountStatus != 'active') {
-        await SupabaseService.instance.signOut();
-        _errorMessage = profile.accountStatus == 'rejected'
-            ? 'Your account registration was declined by the Registrar.'
-            : 'Your account is pending administrator approval.';
-        _isAuthenticated = false;
-        _isLoading = false;
-        notifyListeners();
-        return false;
-      }
-
-      _user = profile;
-      _currentRole = profile.role;
-      _isAuthenticated = true;
-      _isLoading = false;
-      notifyListeners();
-      return true;
+      final state = await evaluateCurrentSession();
+      return state == AuthGateState.authenticated;
     } on AuthException catch (e) {
       _errorMessage = e.message;
       _isAuthenticated = false;
@@ -234,6 +226,111 @@ class AuthController extends ChangeNotifier {
       notifyListeners();
       return false;
     }
+  }
+
+  Future<AuthGateState> evaluateCurrentSession() async {
+    if (!isLiveMode) {
+      _gateState = AuthGateState.authenticated;
+      return _gateState;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final authUser = SupabaseService.instance.currentUser;
+      if (authUser == null) {
+        _isAuthenticated = false;
+        _gateState = AuthGateState.unauthenticated;
+        return _gateState;
+      }
+
+      var profile = await SupabaseService.instance.fetchProfile(authUser.id);
+      profile ??= await _provisionMissingProfileFromMetadata(authUser);
+
+      if (profile == null) {
+        final meta = authUser.userMetadata ?? const <String, dynamic>{};
+        _oauthUnregisteredEmail = (authUser.email ?? '').trim().toLowerCase();
+        _oauthUnregisteredName =
+            (meta['full_name'] ?? meta['name'] ?? '').toString().trim();
+        _pendingOrRejectedProfile = null;
+        _isAuthenticated = false;
+        _gateState = AuthGateState.notFound;
+        return _gateState;
+      }
+
+      if (profile.accountStatus == 'suspended') {
+        await SupabaseService.instance.signOut();
+        _isAuthenticated = false;
+        _pendingOrRejectedProfile = null;
+        _errorMessage =
+            'This account is currently suspended. Contact the Registrar office.';
+        _gateState = AuthGateState.suspended;
+        return _gateState;
+      }
+
+      if (profile.accountStatus == 'rejected') {
+        _pendingOrRejectedProfile = profile;
+        _isAuthenticated = false;
+        _errorMessage = profile.rejectionReason ??
+            'Your account registration was declined by the Registrar.';
+        _gateState = AuthGateState.rejected;
+        return _gateState;
+      }
+
+      if (!profile.isApproved || profile.accountStatus != 'active') {
+        _pendingOrRejectedProfile = profile;
+        _isAuthenticated = false;
+        _errorMessage = 'Your account is pending administrator approval.';
+        _gateState = AuthGateState.pendingApproval;
+        return _gateState;
+      }
+
+      _user = profile;
+      _currentRole = profile.role;
+      _pendingOrRejectedProfile = null;
+      _oauthUnregisteredEmail = null;
+      _oauthUnregisteredName = null;
+      _isAuthenticated = true;
+      _gateState = AuthGateState.authenticated;
+      return _gateState;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _isAuthenticated = false;
+      _gateState = AuthGateState.unauthenticated;
+      return _gateState;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> signInWithGoogle() async {
+    _errorMessage = null;
+    if (!isLiveMode) {
+      _errorMessage = 'Google Sign-In is available in Live Mode only.';
+      notifyListeners();
+      return false;
+    }
+    try {
+      return await SupabaseService.instance.signInWithGoogleOAuth();
+    } catch (e) {
+      _errorMessage = e.toString();
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> resetAndSignOut() async {
+    await SupabaseService.instance.signOut();
+    _isAuthenticated = false;
+    _gateState = AuthGateState.unauthenticated;
+    _pendingOrRejectedProfile = null;
+    _oauthUnregisteredEmail = null;
+    _oauthUnregisteredName = null;
+    _errorMessage = null;
+    notifyListeners();
   }
 
   Future<({bool success, bool requiresEmailVerification, String? message})>
@@ -255,14 +352,30 @@ class AuthController extends ChangeNotifier {
     String? academicGroup,
     String? sectionName,
     String? shiftName,
+    String? versionMedium,
     String? idDocumentType,
     String? nidOrBirthCert,
     String? academicYear,
+    String? dateOfBirth,
+    String? gender,
+    String? bloodGroup,
+    String? religion,
+    String? nationality,
+    String? fatherName,
+    String? fatherPhone,
+    String? motherName,
+    String? motherPhone,
+    String? emergencyPhone,
+    String? presentAddress,
+    String? permanentAddress,
     bool emailVerified = false,
     bool phoneVerified = false,
     List<Map<String, dynamic>>? boardExams,
+    Map<String, dynamic>? undergradDossier,
     Map<String, dynamic>? teacherQualifications,
     Map<String, dynamic>? admissionPayment,
+    Map<String, dynamic>? verificationDocuments,
+    Map<String, PlatformFile>? files,
   }) async {
     final trimmedName = fullName.trim();
     final trimmedEmail = email.trim();
@@ -373,6 +486,31 @@ class AuthController extends ChangeNotifier {
           'section_name': trimmedSection,
         if (trimmedShift != null && trimmedShift.isNotEmpty)
           'shift_name': trimmedShift,
+        if (versionMedium != null && versionMedium.trim().isNotEmpty)
+          'version_medium': versionMedium.trim(),
+        if (dateOfBirth != null && dateOfBirth.trim().isNotEmpty)
+          'date_of_birth': dateOfBirth.trim(),
+        if (gender != null && gender.trim().isNotEmpty) 'gender': gender.trim(),
+        if (bloodGroup != null && bloodGroup.trim().isNotEmpty)
+          'blood_group': bloodGroup.trim(),
+        if (religion != null && religion.trim().isNotEmpty)
+          'religion': religion.trim(),
+        if (nationality != null && nationality.trim().isNotEmpty)
+          'nationality': nationality.trim(),
+        if (fatherName != null && fatherName.trim().isNotEmpty)
+          'father_name': fatherName.trim(),
+        if (fatherPhone != null && fatherPhone.trim().isNotEmpty)
+          'father_phone': fatherPhone.trim(),
+        if (motherName != null && motherName.trim().isNotEmpty)
+          'mother_name': motherName.trim(),
+        if (motherPhone != null && motherPhone.trim().isNotEmpty)
+          'mother_phone': motherPhone.trim(),
+        if (emergencyPhone != null && emergencyPhone.trim().isNotEmpty)
+          'emergency_phone': emergencyPhone.trim(),
+        if (presentAddress != null && presentAddress.trim().isNotEmpty)
+          'present_address': presentAddress.trim(),
+        if (permanentAddress != null && permanentAddress.trim().isNotEmpty)
+          'permanent_address': permanentAddress.trim(),
         if (idDocumentType == 'NID' || idDocumentType == 'Birth Certificate')
           'id_document_type': idDocumentType,
         if (nidOrBirthCert != null && nidOrBirthCert.trim().isNotEmpty)
@@ -381,10 +519,14 @@ class AuthController extends ChangeNotifier {
           'academic_year': trimmedYear,
         if (boardExams != null && boardExams.isNotEmpty)
           'board_exams': boardExams,
+        if (undergradDossier != null && undergradDossier.isNotEmpty)
+          'undergrad_dossier': undergradDossier,
         if (teacherQualifications != null && teacherQualifications.isNotEmpty)
           'teacher_qualifications': teacherQualifications,
         if (admissionPayment != null && admissionPayment.isNotEmpty)
           'admission_payment': admissionPayment,
+        if (verificationDocuments != null && verificationDocuments.isNotEmpty)
+          'verification_documents': verificationDocuments,
         'email_verified': emailVerified,
         'phone_verified': phoneVerified,
       };
@@ -452,6 +594,7 @@ class AuthController extends ChangeNotifier {
               userId: authUser.id,
               email: trimmedEmail,
               deptCode: deptCode,
+              files: files,
               payload: <String, dynamic>{
                 'full_name': trimmedName,
                 'role': safeRole.dbValue,
@@ -473,6 +616,33 @@ class AuthController extends ChangeNotifier {
                   'section_name': trimmedSection,
                 if (trimmedShift != null && trimmedShift.isNotEmpty)
                   'shift_name': trimmedShift,
+                if (versionMedium != null && versionMedium.trim().isNotEmpty)
+                  'version_medium': versionMedium.trim(),
+                if (dateOfBirth != null && dateOfBirth.trim().isNotEmpty)
+                  'date_of_birth': dateOfBirth.trim(),
+                if (gender != null && gender.trim().isNotEmpty)
+                  'gender': gender.trim(),
+                if (bloodGroup != null && bloodGroup.trim().isNotEmpty)
+                  'blood_group': bloodGroup.trim(),
+                if (religion != null && religion.trim().isNotEmpty)
+                  'religion': religion.trim(),
+                if (nationality != null && nationality.trim().isNotEmpty)
+                  'nationality': nationality.trim(),
+                if (fatherName != null && fatherName.trim().isNotEmpty)
+                  'father_name': fatherName.trim(),
+                if (fatherPhone != null && fatherPhone.trim().isNotEmpty)
+                  'father_phone': fatherPhone.trim(),
+                if (motherName != null && motherName.trim().isNotEmpty)
+                  'mother_name': motherName.trim(),
+                if (motherPhone != null && motherPhone.trim().isNotEmpty)
+                  'mother_phone': motherPhone.trim(),
+                if (emergencyPhone != null && emergencyPhone.trim().isNotEmpty)
+                  'emergency_phone': emergencyPhone.trim(),
+                if (presentAddress != null && presentAddress.trim().isNotEmpty)
+                  'present_address': presentAddress.trim(),
+                if (permanentAddress != null &&
+                    permanentAddress.trim().isNotEmpty)
+                  'permanent_address': permanentAddress.trim(),
                 if (idDocumentType == 'NID' ||
                     idDocumentType == 'Birth Certificate')
                   'id_document_type': idDocumentType,
@@ -491,11 +661,16 @@ class AuthController extends ChangeNotifier {
                   'designation': designation.trim(),
                 if (boardExams != null && boardExams.isNotEmpty)
                   'board_exams': boardExams,
+                if (undergradDossier != null && undergradDossier.isNotEmpty)
+                  'undergrad_dossier': undergradDossier,
                 if (teacherQualifications != null &&
                     teacherQualifications.isNotEmpty)
                   'teacher_qualifications': teacherQualifications,
                 if (admissionPayment != null && admissionPayment.isNotEmpty)
                   'admission_payment': admissionPayment,
+                if (verificationDocuments != null &&
+                    verificationDocuments.isNotEmpty)
+                  'verification_documents': verificationDocuments,
                 'email_verified': emailVerified,
                 'phone_verified': phoneVerified,
               },
@@ -533,8 +708,23 @@ class AuthController extends ChangeNotifier {
         classRoll: parsedClassRoll,
         academicYear: trimmedYear,
         boardExams: boardExams,
+        undergradDossier: undergradDossier,
         teacherQualifications: teacherQualifications,
         admissionPayment: admissionPayment,
+        verificationDocuments: verificationDocuments,
+        dateOfBirth: dateOfBirth,
+        gender: gender,
+        bloodGroup: bloodGroup,
+        religion: religion,
+        nationality: nationality,
+        fatherName: fatherName,
+        fatherPhone: fatherPhone,
+        motherName: motherName,
+        motherPhone: motherPhone,
+        emergencyPhone: emergencyPhone,
+        presentAddress: presentAddress,
+        permanentAddress: permanentAddress,
+        versionMedium: versionMedium,
         emailVerified: emailVerified,
         phoneVerified: phoneVerified,
       );

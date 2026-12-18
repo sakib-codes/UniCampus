@@ -535,14 +535,6 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
       backgroundColor: colors.canvas,
       appBar: AppBar(
         title: const Text('Assignments & Grader'),
-        actions: [
-          IconButton(
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            tooltip: 'Refresh Assignments',
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadData,
-          ),
-        ],
       ),
       body: SafeArea(
         child: RefreshIndicator(
@@ -1063,7 +1055,7 @@ class _CreateAssignmentSheetState extends State<_CreateAssignmentSheet> {
                       (opt) => DropdownMenuItem<String>(
                         value: opt['code'],
                         child: Text(
-                          '${opt['code']} — ${opt['title']}',
+                          '${opt['code']} · ${opt['title']}',
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),

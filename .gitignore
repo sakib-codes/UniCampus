@@ -41,6 +41,8 @@ node_modules/
 !.env.example
 *.pem
 *.key
+**/google-services.json
+**/GoogleService-Info.plist
 
 # Local MCP and Agent configurations
 .agents/

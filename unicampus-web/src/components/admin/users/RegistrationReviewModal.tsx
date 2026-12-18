@@ -12,20 +12,32 @@ import {
   MapPin,
   CreditCard,
   Award,
+  ExternalLink,
+  Eye,
+  CheckSquare,
+  Square,
+  FileCheck2,
 } from "lucide-react";
-import { Badge, Button, Collapse, Modal } from "@/components/ui";
+import { Badge, Button, Collapse, Modal, Select } from "@/components/ui";
 import { formatYearSemester } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import { isSchoolOrCollegeTier } from "@/lib/programTerminology";
 import type { Profile } from "@/types/admin";
 import type { UserRecord } from "./usersData";
 
+export interface ApprovalPlacementOverrides {
+  section_name?: string;
+  shift_name?: string;
+  class_roll?: number | null;
+  base_salary?: number | null;
+}
+
 interface RegistrationReviewModalProps {
   user: UserRecord | null;
   initialRejectMode?: boolean;
   canManage?: boolean;
   onClose: () => void;
-  onApprove: (user: UserRecord) => void;
+  onApprove: (user: UserRecord, placementOverrides?: ApprovalPlacementOverrides) => void;
   onReject: (user: UserRecord, reason: string) => void;
 }
 
@@ -33,6 +45,8 @@ const STUDENT_REJECTION_PRESETS = [
   "Admission payment TrxID or pay slip screenshot could not be verified.",
   "Submitted academic roll or registration number does not match records.",
   "Uploaded marksheet or transcript is unclear or missing. Please re-upload.",
+  "Father/Mother NID scan is missing or unreadable.",
+  "Board Registration Card or Transfer Certificate is missing.",
   "Birth Certificate / NID number is invalid or incomplete.",
   "Guardian (Father/Mother) contact details require correction.",
 ];
@@ -40,9 +54,65 @@ const STUDENT_REJECTION_PRESETS = [
 const TEACHER_REJECTION_PRESETS = [
   "Degree certificate / official transcript is missing or unreadable.",
   "Academic CV is incomplete. Please include teaching history.",
-  "National ID (NID) verification failed. Please re-check your NID number.",
+  "National ID (NID) scan or number verification failed.",
   "Requested designation requires verified academic credentials.",
 ];
+
+function isPdfUrlOrName(url?: string, filename?: string): boolean {
+  const target = (url || filename || "").toLowerCase();
+  return target.includes(".pdf");
+}
+
+function DocumentChip({
+  label,
+  filename,
+  url,
+  onPreviewImage,
+}: {
+  label: string;
+  filename?: string;
+  url?: string;
+  onPreviewImage: (url: string, title: string) => void;
+}) {
+  if (!filename && !url) return null;
+  const display = filename || label;
+  const isPdf = isPdfUrlOrName(url, filename);
+
+  if (url && isPdf) {
+    return (
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-brand-soft text-brand text-xs font-medium border border-brand/20 hover:bg-brand/15 transition-colors"
+      >
+        <FileText className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate max-w-[160px]">{display}</span>
+        <ExternalLink className="w-3 h-3 shrink-0" />
+      </a>
+    );
+  }
+
+  if (url) {
+    return (
+      <button
+        type="button"
+        onClick={() => onPreviewImage(url, `${label}: ${display}`)}
+        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-brand-soft text-brand text-xs font-medium border border-brand/20 hover:bg-brand/15 transition-colors cursor-pointer"
+      >
+        <Eye className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate max-w-[160px]">{display}</span>
+      </button>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-2 text-fg-muted text-xs font-medium border border-line">
+      <FileText className="w-3.5 h-3.5 shrink-0" />
+      <span className="truncate max-w-[160px]">{display}</span>
+    </span>
+  );
+}
 
 function resolveProgramBadgeLabel(profile: Profile): {
   label: string | null;
@@ -105,6 +175,12 @@ export function RegistrationReviewModal({
   const [showRejectBox, setShowRejectBox] = useState(initialRejectMode);
   const [rejectionReason, setRejectionReason] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [previewDoc, setPreviewDoc] = useState<{ url: string; title: string } | null>(null);
+  const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
+  const [sectionOverride, setSectionOverride] = useState("");
+  const [shiftOverride, setShiftOverride] = useState("");
+  const [classRollOverride, setClassRollOverride] = useState("");
+  const [baseSalaryOverride, setBaseSalaryOverride] = useState("");
 
   if (!user) {
     return (
@@ -417,13 +493,13 @@ export function RegistrationReviewModal({
                             {ex.gpa}
                           </td>
                           <td className="py-2 px-3">
-                            {ex.marksheet_filename ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-brand-soft text-brand text-[11px] font-medium">
-                                <FileText className="w-3 h-3 shrink-0" />
-                                <span className="truncate max-w-[140px]">
-                                  {ex.marksheet_filename}
-                                </span>
-                              </span>
+                            {ex.marksheet_filename || ex.marksheet_url ? (
+                              <DocumentChip
+                                label={`${ex.exam} Marksheet`}
+                                filename={ex.marksheet_filename}
+                                url={ex.marksheet_url}
+                                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+                              />
                             ) : (
                               <span className="text-fg-subtle text-[11px]">
                                 Not attached
@@ -489,14 +565,14 @@ export function RegistrationReviewModal({
                     </div>
                   )}
                 </div>
-                {p.undergrad_dossier.transcript_filename && (
+                {(p.undergrad_dossier.transcript_filename || p.undergrad_dossier.transcript_url) && (
                   <div className="pt-1">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-soft text-brand text-xs font-medium border border-brand/20">
-                      <FileText className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">
-                        Transcript: {p.undergrad_dossier.transcript_filename}
-                      </span>
-                    </span>
+                    <DocumentChip
+                      label="Undergrad Transcript"
+                      filename={p.undergrad_dossier.transcript_filename}
+                      url={p.undergrad_dossier.transcript_url}
+                      onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+                    />
                   </div>
                 )}
               </div>
@@ -556,14 +632,33 @@ export function RegistrationReviewModal({
                     </div>
                   )}
                   {p.admission_payment.slip_preview_url && (
-                    <div className="rounded-xl overflow-hidden border border-line bg-surface-2 max-h-52 flex items-center justify-center">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={p.admission_payment.slip_preview_url}
-                        alt="Admission payment slip"
-                        className="max-h-52 w-auto object-contain"
-                      />
-                    </div>
+                    isPdfUrlOrName(p.admission_payment.slip_preview_url, p.admission_payment.slip_filename) ? (
+                      <a
+                        href={p.admission_payment.slip_preview_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-brand-soft text-brand text-xs font-semibold border border-brand/25 hover:bg-brand/15 transition-colors"
+                      >
+                        <FileText className="w-4 h-4 shrink-0" />
+                        <span>Open / Download PDF Pay Slip</span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    ) : (
+                      <div className="rounded-xl overflow-hidden border border-line bg-surface-2 max-h-52 flex items-center justify-center">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={p.admission_payment.slip_preview_url}
+                          alt="Admission payment slip"
+                          className="max-h-52 w-auto object-contain cursor-pointer"
+                          onClick={() =>
+                            setPreviewDoc({
+                              url: p.admission_payment!.slip_preview_url!,
+                              title: "Admission Payment Slip",
+                            })
+                          }
+                        />
+                      </div>
+                    )
                   )}
                 </div>
               </div>
@@ -641,19 +736,265 @@ export function RegistrationReviewModal({
               </div>
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
-              {p.teacher_qualifications.cv_filename && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-brand-soft text-brand text-xs font-medium border border-brand/20">
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>CV: {p.teacher_qualifications.cv_filename}</span>
-                </span>
+              {(p.teacher_qualifications.cv_filename || p.teacher_qualifications.cv_url) && (
+                <DocumentChip
+                  label="Academic CV"
+                  filename={p.teacher_qualifications.cv_filename}
+                  url={p.teacher_qualifications.cv_url}
+                  onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+                />
               )}
-              {p.teacher_qualifications.certificate_filename && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-success-light text-success text-xs font-medium border border-success/20">
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>
-                    Certificate: {p.teacher_qualifications.certificate_filename}
-                  </span>
-                </span>
+              {(p.teacher_qualifications.certificate_filename || p.teacher_qualifications.certificate_url) && (
+                <DocumentChip
+                  label="Degree Certificate"
+                  filename={p.teacher_qualifications.certificate_filename}
+                  url={p.teacher_qualifications.certificate_url}
+                  onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Legal & Supporting Verification Documents */}
+        {p.verification_documents && (
+          <div className="p-4 rounded-xl bg-surface border border-line space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-fg border-b border-line pb-2">
+              <FileCheck2 className="w-4 h-4 text-brand" />
+              <span>Legal &amp; Supporting Verification Documents</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              {p.verification_documents.father_nid_no && (
+                <div>
+                  <span className="text-fg-muted block text-[11px]">Father&apos;s NID</span>
+                  <strong className="font-mono text-fg">{p.verification_documents.father_nid_no}</strong>
+                </div>
+              )}
+              {p.verification_documents.mother_nid_no && (
+                <div>
+                  <span className="text-fg-muted block text-[11px]">Mother&apos;s NID</span>
+                  <strong className="font-mono text-fg">{p.verification_documents.mother_nid_no}</strong>
+                </div>
+              )}
+              {p.verification_documents.previous_school && (
+                <div>
+                  <span className="text-fg-muted block text-[11px]">Previous School</span>
+                  <strong className="text-fg">
+                    {p.verification_documents.previous_school}
+                    {p.verification_documents.previous_class ? ` (${p.verification_documents.previous_class})` : ""}
+                  </strong>
+                </div>
+              )}
+              {p.verification_documents.ntrca_or_index_no && (
+                <div>
+                  <span className="text-fg-muted block text-[11px]">NTRCA / MPO Index</span>
+                  <strong className="font-mono text-fg">{p.verification_documents.ntrca_or_index_no}</strong>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <DocumentChip
+                label="Student ID / Birth Cert"
+                filename={p.verification_documents.student_id_doc?.filename}
+                url={p.verification_documents.student_id_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="Father's NID"
+                filename={p.verification_documents.father_nid_doc?.filename}
+                url={p.verification_documents.father_nid_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="Mother's NID"
+                filename={p.verification_documents.mother_nid_doc?.filename}
+                url={p.verification_documents.mother_nid_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="Transfer Certificate"
+                filename={p.verification_documents.transfer_cert_doc?.filename}
+                url={p.verification_documents.transfer_cert_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="SSC Reg Card"
+                filename={p.verification_documents.ssc_reg_card_doc?.filename}
+                url={p.verification_documents.ssc_reg_card_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="HSC Reg Card"
+                filename={p.verification_documents.hsc_reg_card_doc?.filename}
+                url={p.verification_documents.hsc_reg_card_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="Undergrad Certificate"
+                filename={p.verification_documents.undergrad_certificate_doc?.filename}
+                url={p.verification_documents.undergrad_certificate_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="Teacher NID"
+                filename={p.verification_documents.teacher_nid_doc?.filename}
+                url={p.verification_documents.teacher_nid_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="B.Ed / M.Ed"
+                filename={p.verification_documents.bed_med_doc?.filename}
+                url={p.verification_documents.bed_med_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+              <DocumentChip
+                label="Experience Letter"
+                filename={p.verification_documents.experience_letter_doc?.filename}
+                url={p.verification_documents.experience_letter_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Inline Image Preview Lightbox */}
+        <Collapse open={Boolean(previewDoc)} suppressStackMargin>
+          {previewDoc && (
+            <div className="p-3 rounded-xl bg-surface-2 border border-line space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-fg truncate">{previewDoc.title}</span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="text-fg-muted hover:text-fg font-semibold cursor-pointer px-2 py-1"
+                >
+                  Close Preview
+                </button>
+              </div>
+              <div className="rounded-lg overflow-hidden border border-line bg-surface max-h-72 flex items-center justify-center">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previewDoc.url}
+                  alt={previewDoc.title}
+                  className="max-h-72 w-auto object-contain"
+                />
+              </div>
+            </div>
+          )}
+        </Collapse>
+
+        {/* Admin Verification Checklist & Pre-Approval Placement */}
+        {canManage && user.status !== "active" && (
+          <div className="p-4 rounded-xl bg-surface-2 border border-line space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-fg">Admin Verification Checklist</span>
+              <span className="text-[11px] font-medium text-fg-muted">
+                {Object.values(checkedItems).filter(Boolean).length} verified
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(isStudent
+                ? [
+                    { key: "identity", label: "Identity & NID" },
+                    { key: "guardians", label: "Guardian NIDs" },
+                    { key: "academics", label: "Academic Docs" },
+                    { key: "payment", label: "Payment Proof" },
+                  ]
+                : [
+                    { key: "identity", label: "Identity & NID" },
+                    { key: "academics", label: "Degrees & CV" },
+                  ]
+              ).map((item) => {
+                const checked = Boolean(checkedItems[item.key]);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() =>
+                      setCheckedItems((prev) => ({ ...prev, [item.key]: !checked }))
+                    }
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                      checked
+                        ? "bg-success-light border-success/30 text-success"
+                        : "bg-surface border-line text-fg-muted hover:text-fg"
+                    }`}
+                  >
+                    {checked ? (
+                      <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-line/60">
+              {isStudent ? (
+                <>
+                  <div>
+                    <label className="text-[11px] font-semibold text-fg-muted block mb-1">
+                      Section
+                    </label>
+                    <Select
+                      size="sm"
+                      variant="surface"
+                      value={sectionOverride || p.section_name || "Section A"}
+                      onChange={setSectionOverride}
+                      options={[
+                        { value: "Section A", label: "Section A" },
+                        { value: "Section B", label: "Section B" },
+                        { value: "Section C", label: "Section C" },
+                        { value: "Section D", label: "Section D" },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-fg-muted block mb-1">
+                      Shift
+                    </label>
+                    <Select
+                      size="sm"
+                      variant="surface"
+                      value={shiftOverride || p.shift_name || "Morning"}
+                      onChange={setShiftOverride}
+                      options={[
+                        { value: "Morning", label: "Morning" },
+                        { value: "Day", label: "Day" },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-fg-muted block mb-1">
+                      Class Roll (Optional)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={classRollOverride}
+                      onChange={(e) => setClassRollOverride(e.target.value)}
+                      placeholder={p.class_roll ? String(p.class_roll) : "Auto"}
+                      className="w-full h-9 px-2.5 rounded-lg bg-surface border border-line text-xs text-fg font-mono focus:outline-none focus:border-brand"
+                    />
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <label className="text-[11px] font-semibold text-fg-muted block mb-1">
+                    Base Salary (BDT, Optional)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={baseSalaryOverride}
+                    onChange={(e) => setBaseSalaryOverride(e.target.value)}
+                    placeholder={p.base_salary ? String(p.base_salary) : "e.g. 45000"}
+                    className="w-full h-9 px-2.5 rounded-lg bg-surface border border-line text-xs text-fg font-mono focus:outline-none focus:border-brand"
+                  />
+                </div>
               )}
             </div>
           </div>
@@ -770,7 +1111,21 @@ export function RegistrationReviewModal({
                 variant="primary"
                 size="md"
                 onClick={() => {
-                  onApprove(user);
+                  const overrides: ApprovalPlacementOverrides = {};
+                  if (isStudent) {
+                    if (sectionOverride) overrides.section_name = sectionOverride;
+                    if (shiftOverride) overrides.shift_name = shiftOverride;
+                    const parsedRoll = Number(classRollOverride);
+                    if (classRollOverride.trim() && Number.isInteger(parsedRoll) && parsedRoll > 0) {
+                      overrides.class_roll = parsedRoll;
+                    }
+                  } else if (baseSalaryOverride.trim()) {
+                    const parsedSalary = Number(baseSalaryOverride);
+                    if (Number.isFinite(parsedSalary) && parsedSalary >= 0) {
+                      overrides.base_salary = Math.round(parsedSalary * 100) / 100;
+                    }
+                  }
+                  onApprove(user, Object.keys(overrides).length > 0 ? overrides : undefined);
                   onClose();
                 }}
                 leftIcon={<CheckCircle2 className="w-4 h-4" />}

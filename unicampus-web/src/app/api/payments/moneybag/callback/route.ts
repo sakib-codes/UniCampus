@@ -41,6 +41,84 @@ async function handleCallback(req: NextRequest) {
     }
 
     const { searchParams } = new URL(req.url);
+    const isMobile = (searchParams.get("src") || "").trim().toLowerCase() === "mobile";
+    const buildRedirect = (
+      status: string,
+      extra?: Record<string, string | undefined>
+    ) => {
+      if (!isMobile) {
+        const target = new URL("/payments", req.url);
+        target.searchParams.set("status", status);
+        if (extra) {
+          for (const [key, val] of Object.entries(extra)) {
+            if (val) target.searchParams.set(key, val);
+          }
+        }
+        return NextResponse.redirect(target.toString(), 303);
+      }
+
+      const qs = new URLSearchParams({ status });
+      if (extra) {
+        for (const [key, val] of Object.entries(extra)) {
+          if (val) qs.set(key, val);
+        }
+      }
+      const query = qs.toString();
+      const deepLink = `unicampus://payments?${query}`;
+      const androidIntent = `intent://payments?${query}#Intent;scheme=unicampus;package=com.unicampus.apps;end`;
+      const isOk = status === "VALID";
+      const isCancelled = status === "CANCELLED";
+      const heading = isOk
+        ? "Payment Successful"
+        : isCancelled
+        ? "Payment Cancelled"
+        : "Payment Failed";
+      const subtitle = isOk
+        ? "Your payment has been verified. Returning you to UniCampus..."
+        : isCancelled
+        ? "Your payment was cancelled. You can return to UniCampus now."
+        : "We could not verify this payment. Please return to UniCampus and try again.";
+      const accent = isOk ? "#12A150" : isCancelled ? "#B45309" : "#E5484D";
+
+      const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${heading} | UniCampus</title>
+  <style>
+    body{margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;background:#F5F5FA;font-family:-apple-system,BlinkMacSystemFont,"Inter",sans-serif;color:#14141B;padding:24px;box-sizing:border-box}
+    .card{width:100%;max-width:380px;background:#fff;border:1px solid #E7E7F0;border-radius:20px;padding:28px 24px;text-align:center}
+    .dot{width:48px;height:48px;border-radius:14px;background:${accent}18;color:${accent};display:inline-flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;margin-bottom:14px}
+    h1{margin:0 0 8px;font-size:20px;font-weight:600;letter-spacing:-0.02em}
+    p{margin:0 0 22px;font-size:14px;line-height:1.5;color:#6B6E80}
+    .btn{display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:48px;border-radius:12px;background:#605BFF;color:#fff;font-size:15px;font-weight:600;text-decoration:none;box-sizing:border-box}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="dot">${isOk ? "✓" : "!"}</div>
+    <h1>${heading}</h1>
+    <p>${subtitle}</p>
+    <a id="open-app" class="btn" href="${deepLink}">Open UniCampus App</a>
+  </div>
+  <script>
+    (function(){
+      var isAndroid = /Android/i.test(navigator.userAgent || "");
+      var target = isAndroid ? ${JSON.stringify(androidIntent)} : ${JSON.stringify(deepLink)};
+      var btn = document.getElementById("open-app");
+      if (btn) btn.setAttribute("href", target);
+      window.location.replace(target);
+    })();
+  </script>
+</body>
+</html>`;
+
+      return new NextResponse(html, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    };
     let outcome = (searchParams.get("outcome") || "").trim().toLowerCase();
     let transactionId =
       searchParams.get("transaction_id")?.trim() ||
@@ -83,25 +161,16 @@ async function handleCallback(req: NextRequest) {
     }
 
     if (outcome === "cancel" || outcome === "cancelled" || outcome === "canceled") {
-      const cancelUrl = new URL("/payments", req.url);
-      cancelUrl.searchParams.set("status", "CANCELLED");
-      if (expectedOrderId) cancelUrl.searchParams.set("order_id", expectedOrderId);
-      return NextResponse.redirect(cancelUrl.toString(), 303);
+      return buildRedirect("CANCELLED", { order_id: expectedOrderId || undefined });
     }
 
     if (outcome === "fail" || outcome === "failed" || !transactionId) {
-      const failUrl = new URL("/payments", req.url);
-      failUrl.searchParams.set("status", "FAILED");
-      if (expectedOrderId) failUrl.searchParams.set("order_id", expectedOrderId);
-      return NextResponse.redirect(failUrl.toString(), 303);
+      return buildRedirect("FAILED", { order_id: expectedOrderId || undefined });
     }
 
     const config = getMoneybagConfig();
     if (!config) {
-      return NextResponse.redirect(
-        new URL("/payments?status=FAILED", req.url).toString(),
-        303
-      );
+      return buildRedirect("FAILED");
     }
 
     // Never trust redirect query params as payment proof — verify server-side with Moneybag.
@@ -113,17 +182,11 @@ async function handleCallback(req: NextRequest) {
       !Number.isFinite(verified.amount) ||
       verified.amount <= 0
     ) {
-      return NextResponse.redirect(
-        new URL("/payments?status=FAILED", req.url).toString(),
-        303
-      );
+      return buildRedirect("FAILED");
     }
 
     if (expectedOrderId && verified.orderId && verified.orderId !== expectedOrderId) {
-      return NextResponse.redirect(
-        new URL("/payments?status=FAILED", req.url).toString(),
-        303
-      );
+      return buildRedirect("FAILED");
     }
 
     if (isSupabaseConfigured() && process.env.SUPABASE_SERVICE_ROLE_KEY) {
@@ -139,14 +202,12 @@ async function handleCallback(req: NextRequest) {
       });
     }
 
-    const redirectUrl = new URL("/payments", req.url);
-    redirectUrl.searchParams.set("status", "VALID");
-    redirectUrl.searchParams.set("tran_id", verified.transactionId);
-    redirectUrl.searchParams.set("gateway", "moneybag");
-    redirectUrl.searchParams.set("amount", String(verified.amount));
-    if (invoiceNo) redirectUrl.searchParams.set("invoice_no", invoiceNo);
-
-    return NextResponse.redirect(redirectUrl.toString(), 303);
+    return buildRedirect("VALID", {
+      tran_id: verified.transactionId,
+      gateway: "moneybag",
+      amount: String(verified.amount),
+      invoice_no: invoiceNo || undefined,
+    });
   } catch {
     return NextResponse.redirect(
       new URL("/payments?status=FAILED", req.url).toString(),
