@@ -2,12 +2,12 @@ import 'dart:async';
 import '../../../widgets/common/uc_loading_indicator.dart';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../../core/models/mock_data.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
+import '../../../widgets/common/uc_academic_id_card.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
@@ -339,8 +339,12 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
                         ),
                         const SizedBox(height: AppSpacing.md),
                       ],
-                      // Digital ID Front/Back Card
-                      _buildDigitalIdCard(colors, user, latest),
+                      // Digital ID Front/Back Card (CR80 Portrait matching Web)
+                      UcAcademicIdCard(
+                        user: user,
+                        showFront: _showFront,
+                        validThroughOverride: latest?.validThrough,
+                      ),
                       const SizedBox(height: AppSpacing.sm),
                       UcButton(
                         label: _showFront
@@ -386,172 +390,6 @@ class _IdCardRequestScreenState extends State<IdCardRequestScreen> {
     );
   }
 
-  Widget _buildDigitalIdCard(
-    AppColors colors,
-    UserProfile user,
-    IdCardRequestItem? latest,
-  ) {
-    final termParts = [
-      if (user.semesterName?.trim().isNotEmpty == true)
-        user.semesterName!.trim(),
-      if (user.sectionName?.trim().isNotEmpty == true) user.sectionName!.trim(),
-    ];
-    final termDisplay = termParts.isNotEmpty ? termParts.join(' • ') : 'Not set';
-
-    return UcCard(
-      borderRadius: AppRadius.xl,
-      borderColor: colors.brand.withValues(alpha: 0.35),
-      child: _showFront
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: AppSpacing.xs,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    UcBadge(
-                      label:
-                          SupabaseService.instance.institutionName.toUpperCase(),
-                      variant: UcBadgeVariant.brand,
-                    ),
-                    UcBadge(
-                      label: user.role.badgeLabel,
-                      variant: UcBadgeVariant.success,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.md),
-                Text(
-                  user.name.isNotEmpty ? user.name : 'Campus Member',
-                  style: AppTypography.screenTitle(context),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  user.department.isNotEmpty
-                      ? user.department
-                      : (user.departmentCode ?? '—'),
-                  style: AppTypography.metadata(context),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.surface2,
-                    borderRadius: AppRadius.roundedSm,
-                    border: Border.all(color: colors.line),
-                  ),
-                  child: Text(
-                    'ID: ${user.campusId.isNotEmpty ? user.campusId : '—'}',
-                    style: AppTypography.monospace(
-                      context,
-                      color: colors.brand,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.md),
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: AppRadius.roundedMd,
-                      border: Border.all(color: colors.line),
-                    ),
-                    child: QrImageView(
-                      data: 'UNICAMPUS:ID:${user.campusId}:${user.id}',
-                      version: QrVersions.auto,
-                      size: 124,
-                      backgroundColor: Colors.white,
-                    ),
-                  ),
-                ),
-              ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const UcBadge(
-                  label: 'EMERGENCY & LIBRARY DETAILS',
-                  variant: UcBadgeVariant.brand,
-                ),
-                const SizedBox(height: AppSpacing.md),
-                _detailRow(
-                  colors,
-                  'Blood Group',
-                  (user.bloodGroup?.trim().isNotEmpty == true)
-                      ? user.bloodGroup!.trim()
-                      : 'Not set',
-                ),
-                const SizedBox(height: 6),
-                _detailRow(
-                  colors,
-                  'Emergency Phone',
-                  user.emergencyPhone ?? user.phone ?? 'Not provided',
-                ),
-                const SizedBox(height: 6),
-                _detailRow(
-                  colors,
-                  user.role == UserRole.teacher
-                      ? 'Designation'
-                      : 'Semester / Section',
-                  user.role == UserRole.teacher
-                      ? (user.designation ?? 'Faculty Member')
-                      : termDisplay,
-                ),
-                const SizedBox(height: 6),
-                _detailRow(
-                  colors,
-                  'Valid Through',
-                  latest?.validThrough ?? 'Active Enrollment',
-                ),
-                const SizedBox(height: AppSpacing.md),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(AppSpacing.sm),
-                  decoration: BoxDecoration(
-                    color: colors.surface2,
-                    borderRadius: AppRadius.roundedSm,
-                    border: Border.all(color: colors.line),
-                  ),
-                  child: Text(
-                    '*LIB-${user.campusId.isNotEmpty ? user.campusId : '—'}*',
-                    textAlign: TextAlign.center,
-                    style: AppTypography.monospace(context),
-                  ),
-                ),
-              ],
-            ),
-    );
-  }
-
-  Widget _detailRow(AppColors colors, String label, String value) {
-    return Row(
-      children: [
-        Flexible(
-          child: Text(
-            label,
-            style: TextStyle(fontSize: 12, color: colors.fgMuted),
-          ),
-        ),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.end,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: colors.fg,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
 
   Widget _buildStatusTracker(AppColors colors, IdCardRequestItem req) {
     final currentIdx = IdCardRequestItem.allowedStatuses.indexOf(req.status);

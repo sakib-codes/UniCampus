@@ -63,8 +63,12 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => ({}));
     const gatewayRaw = String(body.gateway || "").toLowerCase();
-    const gateway: "bKash" | "SSLCommerz" =
-      gatewayRaw === "sslcommerz" ? "SSLCommerz" : "bKash";
+    const gateway: "bKash" | "SSLCommerz" | "Moneybag" =
+      gatewayRaw === "moneybag"
+        ? "Moneybag"
+        : gatewayRaw === "sslcommerz"
+        ? "SSLCommerz"
+        : "bKash";
 
     const amount = Number(body.amount || 0);
     if (!Number.isFinite(amount) || amount <= 0) {

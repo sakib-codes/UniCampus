@@ -445,7 +445,7 @@ export function AcademicIdFormatsPanel({
                     onClick={() => handleDeleteFormat(fmt)}
                     aria-label={`Delete ${fmt.name} format`}
                     title="Delete format"
-                    className="min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer shrink-0"
+                    className="min-w-[44px] min-h-[44px] rounded-xl inline-flex items-center justify-center bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

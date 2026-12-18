@@ -219,7 +219,7 @@ export function StudentEditProfileModal({
                   <button
                     type="button"
                     onClick={handleRemovePhoto}
-                    className="inline-flex items-center gap-1.5 text-xs text-danger hover:underline cursor-pointer font-medium py-1"
+                    className="inline-flex items-center gap-1.5 text-xs bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 rounded-xl px-3 py-1.5 transition-colors cursor-pointer font-medium"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Remove custom photo</span>

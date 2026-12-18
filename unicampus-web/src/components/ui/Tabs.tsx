@@ -49,7 +49,7 @@ export function Tabs<T extends string = string>({
 
   const transition = shouldReduceMotion
     ? { duration: 0 }
-    : ({ type: "spring", stiffness: 440, damping: 28, mass: 0.8 } as const);
+    : ({ duration: 0.16, ease: [0.22, 1, 0.36, 1] } as const);
 
   const isUnderline = variant === "underline";
 
@@ -60,8 +60,8 @@ export function Tabs<T extends string = string>({
       aria-label={ariaLabel}
       className={cn(
         isUnderline
-          ? "flex items-center gap-1 border-b border-line overflow-x-auto max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          : "inline-flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line overflow-x-auto max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+          ? "flex items-center gap-1 border-b border-line overflow-x-auto overflow-y-hidden max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          : "inline-flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line overflow-x-auto overflow-y-hidden max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
         className
       )}
     >

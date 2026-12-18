@@ -6,7 +6,6 @@ import {
   CreditCard,
   FileText,
   Receipt,
-  Smartphone,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -20,7 +19,7 @@ export interface SemesterFeesTabProps {
   onOpenGateway: (
     invoice: SemesterInvoice,
     amount: number,
-    gateway: "bkash" | "sslcommerz"
+    gateway: "moneybag"
   ) => void;
   onViewReceipt: (invoice: SemesterInvoice) => void;
 }
@@ -313,36 +312,22 @@ export function SemesterFeesTab({
                       </div>
                     )}
 
-                    {/* Gateway Launch CTAs */}
+                    {/* Gateway Launch CTA */}
                     <div className="pt-2">
                       <p className="text-xs font-medium text-fg-muted mb-2.5">
-                        Select Payment Gateway to Proceed:
+                        Proceed with Moneybag Hosted Checkout:
                       </p>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="md"
-                          disabled={!isAmountValid || isMaintenanceLocked}
-                          leftIcon={<Smartphone className="w-4 h-4 text-white" />}
-                          onClick={() => onOpenGateway(inv, resolvedPayable, "bkash")}
-                          className="bg-[#E2136E] hover:bg-[#C90E5E] text-white min-h-[44px]"
-                        >
-                          Pay ৳{resolvedPayable.toLocaleString()} via bKash
-                        </Button>
-
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="md"
-                          disabled={!isAmountValid || isMaintenanceLocked}
-                          leftIcon={<CreditCard className="w-4 h-4 text-brand" />}
-                          onClick={() => onOpenGateway(inv, resolvedPayable, "sslcommerz")}
-                          className="min-h-[44px] border-line hover:border-brand"
-                        >
-                          Pay ৳{resolvedPayable.toLocaleString()} via SSLCommerz
-                        </Button>
-                      </div>
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="md"
+                        disabled={!isAmountValid || isMaintenanceLocked}
+                        leftIcon={<CreditCard className="w-4 h-4 text-on-brand" />}
+                        onClick={() => onOpenGateway(inv, resolvedPayable, "moneybag")}
+                        className="w-full sm:w-auto min-h-[44px]"
+                      >
+                        Pay ৳{resolvedPayable.toLocaleString()} via Moneybag
+                      </Button>
                     </div>
                   </div>
                 )}

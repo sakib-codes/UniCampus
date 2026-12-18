@@ -1,8 +1,10 @@
 "use client";
 
-import React, { memo } from "react";
+import React, { memo, useCallback, useEffect, useRef } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   CheckCheck,
+  Copy,
   Download,
   FileText,
   Maximize2,
@@ -10,6 +12,7 @@ import {
   Pin,
   Play,
   Reply,
+  Trash2,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import {
@@ -33,6 +36,8 @@ interface MessageBubbleProps {
   onToggleReaction: (messageId: string, emoji: string) => void;
   onReplyTo: (msg: MessageItem) => void;
   onTogglePin: (messageId: string) => void;
+  onCopyMessage: (msg: MessageItem) => void;
+  onDeleteMessage?: (messageId: string) => void;
   onPlayVoice: (id: string | null) => void;
   onOpenLightbox: (imageUrl: string) => void;
 }
@@ -51,19 +56,64 @@ export const MessageBubble = memo(function MessageBubble({
   onToggleReaction,
   onReplyTo,
   onTogglePin,
+  onCopyMessage,
+  onDeleteMessage,
   onPlayVoice,
   onOpenLightbox,
 }: MessageBubbleProps) {
   const activeTheme = THEME_GRADIENTS[themeColor || "classic"];
   const isReactionToolbarVisible = activeReactionMessageId === msg.id;
+  const shouldReduceMotion = useReducedMotion();
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearLongPress = useCallback(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  const clearHoverClose = useCallback(() => {
+    if (hoverCloseTimerRef.current) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearLongPress();
+      clearHoverClose();
+    };
+  }, [clearLongPress, clearHoverClose]);
+
+  const handleMouseEnter = useCallback(() => {
+    clearHoverClose();
+    onHoverReaction(msg.id);
+  }, [clearHoverClose, msg.id, onHoverReaction]);
+
+  const handleMouseLeave = useCallback(() => {
+    clearHoverClose();
+    hoverCloseTimerRef.current = setTimeout(() => {
+      onHoverReaction(null);
+    }, 180);
+  }, [clearHoverClose, onHoverReaction]);
+
+  const handleTouchStart = useCallback(() => {
+    clearLongPress();
+    longPressTimerRef.current = setTimeout(() => {
+      onHoverReaction(msg.id);
+    }, 420);
+  }, [clearLongPress, msg.id, onHoverReaction]);
 
   return (
     <div
-      onMouseEnter={() => onHoverReaction(msg.id)}
-      onMouseLeave={() => onHoverReaction(null)}
-      className={`relative group flex items-end gap-2 ${
+      className={`relative flex items-end gap-2 ${
         isMe ? "justify-end" : "justify-start"
-      } ${isHighlighted ? "bg-warning-light p-1 rounded-xl" : ""}`}
+      } ${isReactionToolbarVisible ? "z-30" : "z-0"} ${
+        isHighlighted ? "bg-warning-light p-1 rounded-xl" : ""
+      }`}
     >
       {/* Contact Avatar for Incoming Messages */}
       {!isMe && (
@@ -74,56 +124,111 @@ export const MessageBubble = memo(function MessageBubble({
         />
       )}
 
-      {/* Floating Reaction Bar + Reply + Pin Actions (Messenger Style) */}
-      {isReactionToolbarVisible && (
-        <div
-          className={`absolute -top-9 z-20 flex items-center gap-1 px-2 py-1 rounded-full bg-surface border border-line shadow-lg ${
-            isMe ? "right-0" : "left-9"
-          }`}
-        >
-          {EMOJI_REACTIONS_LIST.map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              onClick={() => onToggleReaction(msg.id, emoji)}
-              className="hover:scale-125 transition-transform p-0.5 text-sm cursor-pointer"
-              title={`React ${emoji}`}
-              aria-label={`React with ${emoji}`}
-            >
-              {emoji}
-            </button>
-          ))}
-
-          <span className="w-px h-3.5 bg-line mx-0.5" />
-
-          <button
-            type="button"
-            onClick={() => onReplyTo(msg)}
-            className="p-1 hover:bg-surface-2 rounded-full text-fg-muted hover:text-brand cursor-pointer"
-            title="Reply"
-            aria-label="Reply to message"
-          >
-            <Reply className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onTogglePin(msg.id)}
-            className="p-1 hover:bg-surface-2 rounded-full text-fg-muted hover:text-warning cursor-pointer"
-            title="Pin message"
-            aria-label="Pin message"
-          >
-            <Pin className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Message Bubble Container */}
+      {/* Message Bubble + Action Toolbar Wrapper (Hover/Long-Press Zone) */}
       <div
-        className={`relative max-w-[82%] sm:max-w-md ${
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={clearLongPress}
+        onTouchMove={clearLongPress}
+        onTouchCancel={clearLongPress}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          clearHoverClose();
+          onHoverReaction(msg.id);
+        }}
+        className={`relative max-w-[82%] sm:max-w-md flex flex-col ${
           isMe ? "items-end" : "items-start"
         }`}
       >
+        {/* Floating Reaction & Action Bar (Messenger Style, zero-gap hover bridge) */}
+        <AnimatePresence>
+          {isReactionToolbarVisible && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute bottom-full z-30 pb-2 ${
+                isMe ? "right-0" : "left-0"
+              }`}
+            >
+              <motion.div
+                initial={
+                  shouldReduceMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, y: 4, scale: 0.96 }
+                }
+                animate={
+                  shouldReduceMotion
+                    ? { opacity: 1 }
+                    : { opacity: 1, y: 0, scale: 1 }
+                }
+                exit={
+                  shouldReduceMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, y: 4, scale: 0.96 }
+                }
+                transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
+                className="flex items-center gap-0.5 px-2 py-1 rounded-full bg-surface border border-line shadow-lg ring-1 ring-black/5 dark:ring-white/5 whitespace-nowrap"
+              >
+                {EMOJI_REACTIONS_LIST.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => onToggleReaction(msg.id, emoji)}
+                    className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-surface-2 hover:scale-125 active:scale-95 transition-transform duration-150 text-base leading-none cursor-pointer"
+                    title={`React ${emoji}`}
+                    aria-label={`React with ${emoji}`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+
+                <span className="w-px h-5 bg-line mx-1 shrink-0" />
+
+                <button
+                  type="button"
+                  onClick={() => onReplyTo(msg)}
+                  className="w-7 h-7 flex items-center justify-center hover:bg-surface-2 rounded-full text-fg-muted hover:text-brand transition-colors cursor-pointer"
+                  title="Reply"
+                  aria-label="Reply to message"
+                >
+                  <Reply className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onTogglePin(msg.id)}
+                  className="w-7 h-7 flex items-center justify-center hover:bg-surface-2 rounded-full text-fg-muted hover:text-warning transition-colors cursor-pointer"
+                  title="Pin message"
+                  aria-label="Pin message"
+                >
+                  <Pin className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onCopyMessage(msg)}
+                  className="w-7 h-7 flex items-center justify-center hover:bg-surface-2 rounded-full text-fg-muted hover:text-brand transition-colors cursor-pointer"
+                  title="Copy message"
+                  aria-label="Copy message"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+
+                {isMe && onDeleteMessage && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteMessage(msg.id)}
+                    className="w-7 h-7 flex items-center justify-center hover:bg-danger-light rounded-full text-fg-muted hover:text-danger transition-colors cursor-pointer"
+                    title="Delete message"
+                    aria-label="Delete message"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
         {/* Quoted Message Preview if replying */}
         {msg.replyTo && (
           <div

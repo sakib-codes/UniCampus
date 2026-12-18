@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { AlertCircle, ArrowRight, Search, X, BookOpen, Lock } from "lucide-react";
-import { Badge, Collapse, MotionSection, Toast } from "@/components/ui";
+import { Badge, Collapse, MotionSection, Tabs, Toast } from "@/components/ui";
 import { AdvisingHeader } from "@/components/advising/AdvisingHeader";
 import { CourseOfferingCard } from "@/components/advising/CourseOfferingCard";
 import { SelectedCoursesBasket } from "@/components/advising/SelectedCoursesBasket";
@@ -742,34 +742,19 @@ export default function AdvisingPage() {
             </div>
 
             {/* Category Segmented Tabs */}
-            <div className="flex items-center overflow-x-auto p-1 rounded-xl bg-surface-2 border border-line gap-1 shrink-0 [scrollbar-width:none]">
-              {categories.map((cat) => {
-                const isActive = categoryFilter === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat.id)}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                      isActive
-                        ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                        : "text-fg-muted hover:text-fg"
-                    }`}
-                  >
-                    <span>{cat.label}</span>
-                    <span
-                      className={`text-[12px] leading-none px-1.5 py-0.5 rounded-full tabular-nums ${
-                        isActive
-                          ? "bg-brand-soft text-brand font-semibold"
-                          : "bg-surface text-fg-muted"
-                      }`}
-                    >
-                      {cat.count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <Tabs
+              tabs={categories.map((cat) => ({
+                id: cat.id,
+                label: cat.label,
+                count: cat.count,
+              }))}
+              value={categoryFilter}
+              onChange={(v) => setCategoryFilter(v as typeof categoryFilter)}
+              layoutId="advising-category-tabs"
+              size="sm"
+              ariaLabel="Filter courses by category"
+              className="shrink-0"
+            />
           </section>
 
           {/* Offerings List */}

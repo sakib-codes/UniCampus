@@ -70,6 +70,9 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
         ? call.remoteScreenRenderer
         : call.localScreenRenderer;
 
+    final isEnded = call.phase == CallPhase.ended;
+    final statusColor = isEnded ? colors.danger : colors.success;
+    final statusBg = isEnded ? colors.dangerSoft : colors.successSoft;
     final statusText = switch (call.phase) {
       CallPhase.ringingIn => call.incomingInvite?.withScreenShare == true
           ? 'Incoming Audio + Screen Share'
@@ -79,6 +82,7 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
       CallPhase.connected => hasScreen
           ? 'Screen Share • ${_formatDuration(_elapsedSeconds)}'
           : 'Audio Call • ${_formatDuration(_elapsedSeconds)}',
+      CallPhase.ended => call.error ?? 'Call ended',
       _ => '',
     };
 
@@ -102,7 +106,7 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: colors.successSoft,
+                      color: statusBg,
                       borderRadius: BorderRadius.circular(AppRadius.pill),
                     ),
                     child: Row(
@@ -112,7 +116,7 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
                           width: 8,
                           height: 8,
                           decoration: BoxDecoration(
-                            color: colors.success,
+                            color: statusColor,
                             shape: BoxShape.circle,
                           ),
                         ),
@@ -122,7 +126,7 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
-                            color: colors.success,
+                            color: statusColor,
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
@@ -254,7 +258,20 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
                 color: colors.surface,
                 border: Border(top: BorderSide(color: colors.line)),
               ),
-              child: call.phase == CallPhase.ringingIn
+              child: isEnded
+                  ? Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        _CallCircleButton(
+                          icon: Icons.close_rounded,
+                          label: 'Close',
+                          bg: colors.surface2,
+                          fg: colors.fg,
+                          onTap: () => call.dismissEndedState(),
+                        ),
+                      ],
+                    )
+                  : call.phase == CallPhase.ringingIn
                   ? Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [

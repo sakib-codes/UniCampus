@@ -487,7 +487,7 @@ export function TeacherRegistrationSteps({
                   transition={
                     prefersReducedMotion
                       ? { duration: 0 }
-                      : { type: "spring", stiffness: 460, damping: 30, mass: 0.7 }
+                      : { duration: 0.16, ease: [0.22, 1, 0.36, 1] }
                   }
                   className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
                 />

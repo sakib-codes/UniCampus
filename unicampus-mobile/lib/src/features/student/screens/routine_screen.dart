@@ -839,8 +839,8 @@ class _RoutineScreenState extends State<RoutineScreen> {
                             ),
                             if (status == 'pending')
                               IconButton(
-                                icon: Icon(Icons.close,
-                                    size: 16, color: colors.danger),
+                                style: ucDangerIconStyle(colors),
+                                icon: const Icon(Icons.close, size: 16),
                                 tooltip: 'Cancel Request',
                                 onPressed: () async {
                                   if (SupabaseService.instance.isLiveMode) {

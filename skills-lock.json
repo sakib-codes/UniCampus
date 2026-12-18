@@ -1,0 +1,40 @@
+{
+  "skills": {
+    "moneybag-checkout": {
+      "computedHash": "a757880dab02f43c59d2976d7e02e7ff3818397eb1f73b20ecb22dd4ed01d4fa",
+      "source": "developers.moneybag.com.bd",
+      "sourceType": "well-known",
+      "sourceUrl": "https://developers.moneybag.com.bd/",
+      "wellKnownDigest": "sha256:17cb932f275037f3e8c39cfbdfa94e730543e639cf62ebb9e1025b2812385c8b"
+    },
+    "moneybag-emi": {
+      "computedHash": "82c8b42ac03e8fde9a54050f9ad959b1eb2adbd986fbfd9e507fcfef57b6309c",
+      "source": "developers.moneybag.com.bd",
+      "sourceType": "well-known",
+      "sourceUrl": "https://developers.moneybag.com.bd/",
+      "wellKnownDigest": "sha256:feb8adaf1cddd06de88b063737d0f7122655cc14b0f484cdd93f6ca4aa4d26c0"
+    },
+    "moneybag-integration-review": {
+      "computedHash": "6b8a77a7832f375ebb8d9a711e153a8474dd06a5369de8964bacd9ea25d98014",
+      "source": "developers.moneybag.com.bd",
+      "sourceType": "well-known",
+      "sourceUrl": "https://developers.moneybag.com.bd/",
+      "wellKnownDigest": "sha256:8b620fde6fff956080d07d0cdba422519159b7178ff571ca78bcd74adbf45111"
+    },
+    "moneybag-subscriptions": {
+      "computedHash": "e1b029f97ac631b640c245b1308be76762cfab5acd590a0544fd1932c8108d80",
+      "source": "developers.moneybag.com.bd",
+      "sourceType": "well-known",
+      "sourceUrl": "https://developers.moneybag.com.bd/",
+      "wellKnownDigest": "sha256:133f8feb5fe107951bede3050a779cfc1be2f54b27d3acf33fe88e31965a03c9"
+    },
+    "moneybag-webhooks": {
+      "computedHash": "5b992913d18cf6a8f0c42131b5255a0f5502b7327e4ba50ac0aa600de95e5534",
+      "source": "developers.moneybag.com.bd",
+      "sourceType": "well-known",
+      "sourceUrl": "https://developers.moneybag.com.bd/",
+      "wellKnownDigest": "sha256:a34a9da682fc7a7f4c3bc90acfa9e7c04de7d17acdfa496f9a87d51974aaa8e9"
+    }
+  },
+  "version": 2
+}

@@ -908,11 +908,8 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
                   if (!fmt.isBuiltIn && roleFormats.length > 1)
                     IconButton(
                       tooltip: 'Delete Format',
-                      constraints: const BoxConstraints(
-                        minWidth: 44,
-                        minHeight: 44,
-                      ),
-                      icon: Icon(Icons.delete_outline, color: colors.danger),
+                      style: ucDangerIconStyle(colors),
+                      icon: const Icon(Icons.delete_outline, size: 18),
                       onPressed: () {
                         setState(() {
                           final remainingAll = _settings.academicIdFormats

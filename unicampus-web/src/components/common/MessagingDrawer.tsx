@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { useChatAutoScroll } from "@/hooks/useChatAutoScroll";
 import {
   X,
   Send,
@@ -9,6 +10,9 @@ import {
   MessageSquare,
   Maximize2,
   ArrowLeft,
+  Copy,
+  Check,
+  Trash2,
 } from "lucide-react";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
 import { useAdminAuth } from "@/context/AdminAuthContext";
@@ -45,7 +49,31 @@ export function MessagingDrawer({
   const [sendError, setSendError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [isMobileThreadOpen, setIsMobileThreadOpen] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [activeActionMsgId, setActiveActionMsgId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const drawerLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const drawerHoverCloseRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearDrawerLongPress = () => {
+    if (drawerLongPressRef.current) {
+      clearTimeout(drawerLongPressRef.current);
+      drawerLongPressRef.current = null;
+    }
+  };
+
+  const clearDrawerHoverClose = () => {
+    if (drawerHoverCloseRef.current) {
+      clearTimeout(drawerHoverCloseRef.current);
+      drawerHoverCloseRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      clearDrawerLongPress();
+      clearDrawerHoverClose();
+    };
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -91,11 +119,12 @@ export function MessagingDrawer({
   const activeConv =
     conversations.find((c) => c.id === activeConvId) || conversations[0] || null;
 
-  useEffect(() => {
-    if (isOpen) {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [isOpen, activeConv?.messages]);
+  const { scrollContainerRef, messagesEndRef, handleScroll } =
+    useChatAutoScroll({
+      conversationId: activeConv?.id,
+      messages: activeConv?.messages ?? [],
+      isActive: isOpen,
+    });
 
   useEffect(() => {
     if (!isOpen || !activeConv || activeConv.unreadCount <= 0) return;
@@ -219,7 +248,7 @@ export function MessagingDrawer({
             <button
               type="button"
               onClick={onClose}
-              className="min-w-[44px] min-h-[44px] text-fg-muted hover:text-fg rounded-xl hover:bg-surface-2 flex items-center justify-center transition-colors cursor-pointer"
+              className="min-w-[44px] min-h-[44px] bg-surface-2/70 text-fg-muted border border-line/60 hover:bg-danger-light hover:text-danger hover:border-danger/25 rounded-xl flex items-center justify-center transition-colors cursor-pointer"
               title="Close messenger"
               aria-label="Close messenger"
             >
@@ -371,7 +400,7 @@ export function MessagingDrawer({
                   onClick={onClose}
                   title="Close messenger"
                   aria-label="Close messenger"
-                  className="min-w-[44px] min-h-[44px] text-fg-muted hover:text-fg rounded-xl hover:bg-surface-2 flex items-center justify-center transition-colors cursor-pointer"
+                  className="min-w-[44px] min-h-[44px] bg-surface-2/70 text-fg-muted border border-line/60 hover:bg-danger-light hover:text-danger hover:border-danger/25 rounded-xl flex items-center justify-center transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -380,7 +409,14 @@ export function MessagingDrawer({
           ) : null}
 
           {/* Message Bubbles Area */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-3.5 bg-canvas/40">
+          <div
+            ref={scrollContainerRef}
+            onScroll={handleScroll}
+            onClick={() => {
+              if (activeActionMsgId) setActiveActionMsgId(null);
+            }}
+            className="flex-1 overflow-y-auto p-4 space-y-3.5 bg-canvas/40"
+          >
             {activeConv && activeConv.messages.length === 0 ? (
               <div className="h-full flex items-center justify-center text-center text-xs text-fg-muted p-6">
                 Send a message to start your direct thread with {activeConv.name}.
@@ -388,21 +424,110 @@ export function MessagingDrawer({
             ) : (
               activeConv?.messages.map((msg) => {
                 const isMe = msg.sender === "me";
+                const showActions = activeActionMsgId === msg.id;
                 return (
                   <div
                     key={msg.id}
-                    className={`flex flex-col ${
+                    className={`relative flex flex-col ${
                       isMe ? "items-end" : "items-start"
-                    }`}
+                    } ${showActions ? "z-30" : "z-0"}`}
                   >
                     <div
-                      className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-                        isMe
-                          ? "bg-brand text-on-brand rounded-br-xs"
-                          : "bg-surface-2 border border-line text-fg rounded-bl-xs"
+                      onMouseEnter={() => {
+                        clearDrawerHoverClose();
+                        setActiveActionMsgId(msg.id);
+                      }}
+                      onMouseLeave={() => {
+                        clearDrawerHoverClose();
+                        drawerHoverCloseRef.current = setTimeout(() => {
+                          setActiveActionMsgId(null);
+                        }, 180);
+                      }}
+                      onTouchStart={() => {
+                        clearDrawerLongPress();
+                        drawerLongPressRef.current = setTimeout(() => {
+                          setActiveActionMsgId(msg.id);
+                        }, 420);
+                      }}
+                      onTouchEnd={clearDrawerLongPress}
+                      onTouchMove={clearDrawerLongPress}
+                      onTouchCancel={clearDrawerLongPress}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        clearDrawerHoverClose();
+                        setActiveActionMsgId(msg.id);
+                      }}
+                      className={`relative max-w-[82%] flex flex-col ${
+                        isMe ? "items-end" : "items-start"
                       }`}
                     >
-                      {msg.text}
+                      {showActions && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute bottom-full z-30 pb-1.5 ${
+                            isMe ? "right-0" : "left-0"
+                          }`}
+                        >
+                          <div className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-surface border border-line shadow-md ring-1 ring-black/5 dark:ring-white/5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (
+                                  typeof navigator !== "undefined" &&
+                                  navigator.clipboard?.writeText
+                                ) {
+                                  void navigator.clipboard.writeText(msg.text);
+                                }
+                                setCopiedMsgId(msg.id);
+                                setTimeout(() => setCopiedMsgId(null), 1500);
+                              }}
+                              className="w-7 h-7 flex items-center justify-center rounded-full text-fg-muted hover:text-brand hover:bg-surface-2 transition-colors cursor-pointer"
+                              title="Copy message"
+                              aria-label="Copy message"
+                            >
+                              {copiedMsgId === msg.id ? (
+                                <Check className="w-3.5 h-3.5 text-success" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            {isMe && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isMaintenanceLocked) {
+                                    setSendError(maintenanceReason);
+                                    return;
+                                  }
+                                  const { conversations: updated, deleted } =
+                                    messagesService.deleteMessage(
+                                      currentUser,
+                                      isDemoMode,
+                                      activeConv.id,
+                                      msg.id
+                                    );
+                                  setActiveActionMsgId(null);
+                                  if (deleted) setConversations(updated);
+                                }}
+                                className="w-7 h-7 flex items-center justify-center rounded-full text-fg-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer"
+                                title="Delete message"
+                                aria-label="Delete message"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      <div
+                        className={`rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+                          isMe
+                            ? "bg-brand text-on-brand rounded-br-xs"
+                            : "bg-surface-2 border border-line text-fg rounded-bl-xs"
+                        }`}
+                      >
+                        {msg.text}
+                      </div>
                     </div>
                     <span className="text-xs text-fg-muted mt-1 px-1">
                       {msg.time}

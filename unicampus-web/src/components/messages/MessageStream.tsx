@@ -1,8 +1,9 @@
 "use client";
 
-import React, { memo, RefObject } from "react";
+import React, { memo } from "react";
 import { MessageSquare, Pin } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { useChatAutoScroll } from "@/hooks/useChatAutoScroll";
 import { MessageBubble } from "./MessageBubble";
 import { Conversation, MessageItem } from "./types";
 
@@ -12,11 +13,12 @@ interface MessageStreamProps {
   isTyping: boolean;
   activeReactionMessageId: string | null;
   playingVoiceId: string | null;
-  messagesEndRef: RefObject<HTMLDivElement | null>;
   onHoverReaction: (id: string | null) => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onReplyTo: (msg: MessageItem) => void;
   onTogglePin: (messageId: string) => void;
+  onCopyMessage: (msg: MessageItem) => void;
+  onDeleteMessage: (messageId: string) => void;
   onPlayVoice: (id: string | null) => void;
   onOpenLightbox: (imageUrl: string) => void;
 }
@@ -27,14 +29,22 @@ export const MessageStream = memo(function MessageStream({
   isTyping,
   activeReactionMessageId,
   playingVoiceId,
-  messagesEndRef,
   onHoverReaction,
   onToggleReaction,
   onReplyTo,
   onTogglePin,
+  onCopyMessage,
+  onDeleteMessage,
   onPlayVoice,
   onOpenLightbox,
 }: MessageStreamProps) {
+  const { scrollContainerRef, messagesEndRef, handleScroll } =
+    useChatAutoScroll({
+      conversationId: activeConv.id,
+      messages: activeConv.messages,
+      isTyping,
+    });
+
   const pinnedMessage = activeConv.messages.find(
     (m) => m.id === activeConv.pinnedMessageId
   );
@@ -62,7 +72,14 @@ export const MessageStream = memo(function MessageStream({
       )}
 
       {/* Message History Canvas */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 [scrollbar-gutter:stable]">
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        onClick={() => {
+          if (activeReactionMessageId) onHoverReaction(null);
+        }}
+        className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 [scrollbar-gutter:stable]"
+      >
         <div className="max-w-4xl mx-auto space-y-4">
         {activeConv.messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
@@ -111,6 +128,8 @@ export const MessageStream = memo(function MessageStream({
                   onToggleReaction={onToggleReaction}
                   onReplyTo={onReplyTo}
                   onTogglePin={onTogglePin}
+                  onCopyMessage={onCopyMessage}
+                  onDeleteMessage={onDeleteMessage}
                   onPlayVoice={onPlayVoice}
                   onOpenLightbox={onOpenLightbox}
                 />

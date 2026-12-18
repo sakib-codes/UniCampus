@@ -459,7 +459,7 @@ export default function AdminFinancePage() {
                 <motion.div
                   layoutId="admin-finance-tab-pill"
                   className="absolute inset-0 bg-surface-2 border border-line rounded-xl -z-10"
-                  transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 />
               )}
               <Icon className="w-3.5 h-3.5" />

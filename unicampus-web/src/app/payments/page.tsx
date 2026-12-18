@@ -27,6 +27,10 @@ import { PaymentHistoryTab } from "@/components/payments/PaymentHistoryTab";
 import { PaymentMethodsGuideTab } from "@/components/payments/PaymentMethodsGuideTab";
 import { PaymentGatewayModal } from "@/components/payments/PaymentGatewayModal";
 import { OfficialReceiptModal } from "@/components/payments/OfficialReceiptModal";
+import {
+  PaymentOutcomeBanner,
+  type PaymentOutcomeState,
+} from "@/components/payments/PaymentOutcomeBanner";
 
 type PaymentTabKey = "semesters" | "history" | "guide";
 
@@ -38,6 +42,8 @@ export default function PaymentsPage() {
   const [invoices, setInvoices] = useState<SemesterInvoice[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [gatewayOutcome, setGatewayOutcome] =
+    useState<PaymentOutcomeState | null>(null);
   const [profileTick, setProfileTick] = useState(0);
 
   const departments = useMemo(() => {
@@ -121,9 +127,9 @@ export default function PaymentsPage() {
   const [isGatewayOpen, setIsGatewayOpen] = useState(false);
   const [gatewayInvoice, setGatewayInvoice] = useState<SemesterInvoice | null>(null);
   const [gatewayAmount, setGatewayAmount] = useState<number>(0);
-  const [gatewayInitialChannel, setGatewayInitialChannel] = useState<
-    "bkash" | "sslcommerz"
-  >("bkash");
+  const [gatewayInitialChannel, setGatewayInitialChannel] = useState<"moneybag">(
+    "moneybag"
+  );
 
   // Receipt Modal State
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
@@ -200,21 +206,25 @@ export default function PaymentsPage() {
     let isReturningValid = false;
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      const status = params.get("status");
-      const tranId = params.get("tran_id");
-      if (status === "VALID") {
-        isReturningValid = true;
+      const status = (params.get("status") || "").toUpperCase();
+      const tranId = params.get("tran_id")?.trim() || undefined;
+      const orderId = params.get("order_id")?.trim() || undefined;
+      const rawAmount = Number(params.get("amount") || 0);
+      const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : undefined;
+
+      if (status === "VALID" || status === "FAILED" || status === "CANCELLED") {
+        if (status === "VALID") {
+          isReturningValid = true;
+        }
         queueMicrotask(() => {
-          setToastMessage(
-            `Payment completed successfully! Transaction ID: ${tranId || "Verified"}`
-          );
-          setTimeout(() => setToastMessage(null), 4000);
+          setGatewayOutcome({
+            status,
+            tranId,
+            orderId,
+            amount,
+          });
         });
-      } else if (status === "FAILED" || status === "CANCELLED") {
-        queueMicrotask(() => {
-          setToastMessage("Payment transaction was cancelled or declined.");
-          setTimeout(() => setToastMessage(null), 4000);
-        });
+        window.history.replaceState(null, "", window.location.pathname);
       }
     }
 
@@ -266,7 +276,7 @@ export default function PaymentsPage() {
     (
       invoice: SemesterInvoice,
       amount: number,
-      gateway: "bkash" | "sslcommerz" = "bkash"
+      gateway: "moneybag" = "moneybag"
     ) => {
       if (isMaintenanceLocked) {
         showToast(maintenanceReason);
@@ -287,7 +297,7 @@ export default function PaymentsPage() {
       return;
     }
     if (currentSemesterInvoice && currentSemesterDue > 0) {
-      handleOpenGateway(currentSemesterInvoice, currentSemesterDue, "bkash");
+      handleOpenGateway(currentSemesterInvoice, currentSemesterDue, "moneybag");
     }
   };
 
@@ -443,6 +453,29 @@ export default function PaymentsPage() {
           )}
         </div>
       </div>
+
+      {/* Gateway Return Outcome Banner */}
+      <PaymentOutcomeBanner
+        outcome={gatewayOutcome}
+        canRetry={currentSemesterDue > 0 && !isMaintenanceLocked}
+        hasMatchingReceipt={Boolean(
+          gatewayOutcome?.tranId &&
+            transactions.some((t) => t.transaction_id === gatewayOutcome.tranId)
+        )}
+        onRetry={() => {
+          setGatewayOutcome(null);
+          handleTopCtaPay();
+        }}
+        onViewReceipt={() => {
+          const match = gatewayOutcome?.tranId
+            ? transactions.find((t) => t.transaction_id === gatewayOutcome.tranId)
+            : undefined;
+          if (match) {
+            handleViewTransactionReceipt(match);
+          }
+        }}
+        onDismiss={() => setGatewayOutcome(null)}
+      />
 
       {/* 2. Top KPI Summary Strip */}
       <PaymentKpiStrip invoices={invoices} transactions={transactions} />

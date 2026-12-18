@@ -179,7 +179,7 @@ const MaterialCard = memo(function MaterialCard({
           onClick={() => onDelete(item.id)}
           title={disabled ? "Disabled during Maintenance Lockdown" : "Remove Document"}
           aria-label={`Remove ${item.title}`}
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-danger/80 hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
         >
           <Trash2 className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -916,7 +916,7 @@ export default function TeacherMaterialsPage() {
                       if (fileInputRef.current) fileInputRef.current.value = "";
                     }}
                     aria-label="Remove attached file"
-                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                   </button>

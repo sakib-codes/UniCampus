@@ -121,7 +121,7 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-surface-2 text-fg-muted cursor-pointer"
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2/70 text-fg-muted border border-line/60 hover:bg-danger-light hover:text-danger hover:border-danger/25 flex items-center justify-center transition-colors cursor-pointer"
             title="Close details"
             aria-label="Close details"
           >

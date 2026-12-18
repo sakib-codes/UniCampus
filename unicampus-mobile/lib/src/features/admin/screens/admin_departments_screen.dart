@@ -364,13 +364,10 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
                           if (!isDeptAdmin)
                             IconButton(
                               tooltip: 'Delete Department',
-                              constraints: const BoxConstraints(
-                                minWidth: 44,
-                                minHeight: 44,
-                              ),
-                              icon: Icon(
+                              style: ucDangerIconStyle(colors),
+                              icon: const Icon(
                                 Icons.delete_outline,
-                                color: colors.danger,
+                                size: 18,
                               ),
                               onPressed: () => _deleteDepartment(d),
                             ),

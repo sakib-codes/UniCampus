@@ -337,7 +337,7 @@ export interface Notice {
 }
 
 export type TransactionType = 'student_fee' | 'teacher_wage' | 'late_fine';
-export type PaymentMethod = 'bKash' | 'SSLCommerz' | 'Nagad' | 'Bank Transfer' | 'Card';
+export type PaymentMethod = 'bKash' | 'SSLCommerz' | 'Moneybag' | 'Nagad' | 'Bank Transfer' | 'Card';
 export type PaymentStatus = 'Paid' | 'Pending' | 'Overdue';
 
 export type FeeCategory = 'Tuition' | 'Lab' | 'Library' | 'Exam' | 'Late Fine' | 'Transport';
@@ -378,7 +378,7 @@ export interface SemesterInvoice {
 }
 
 export interface GatewaySessionRequest {
-  gateway: 'bkash' | 'sslcommerz';
+  gateway: 'moneybag';
   mode?: 'live_sandbox' | 'interactive_demo';
   paymentId?: string;
   amount: number;
@@ -389,15 +389,13 @@ export interface GatewaySessionRequest {
 }
 
 export interface GatewaySessionResponse {
-  gateway: 'bkash' | 'sslcommerz';
+  gateway: 'moneybag';
   mode: 'live_sandbox' | 'interactive_demo';
   paymentId: string;
   redirectUrl?: string;
   amount: number;
   invoiceId: string;
   sessionKey?: string;
-  bkashURL?: string;
-  gatewayPageURL?: string;
   tran_id?: string;
 }
 

@@ -2,11 +2,27 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/services/supabase_service.dart';
+import 'call_push_service.dart';
+import 'call_tones.dart';
+
+/// Max wait for the callee to answer before auto-cancelling.
+const Duration _ringTimeout = Duration(seconds: 45);
+
+/// Max wait for ICE/DTLS to connect after the call is accepted.
+const Duration _connectTimeout = Duration(seconds: 30);
+
+/// `disconnected` is often transient on mobile networks; allow recovery.
+const Duration _disconnectGrace = Duration(seconds: 8);
+
+const String _noRelayFailureMessage =
+    'Could not connect audio — the network blocks direct calls. '
+    'Configure a TURN relay server.';
 
 enum CallPhase {
   idle,
@@ -58,12 +74,21 @@ class CallSignalingService extends ChangeNotifier {
   String _currentUserName = 'UniCampus User';
   RealtimeChannel? _signalChannel;
   final Set<String> _processedSignalIds = <String>{};
+  IncomingCallInvite? _pendingPushAcceptInvite;
 
   RTCPeerConnection? _pc;
   MediaStream? _localAudioStream;
   MediaStream? _localScreenStream;
   RTCRtpSender? _screenSender;
   final List<RTCIceCandidate> _pendingIce = <RTCIceCandidate>[];
+
+  /// Serializes realtime signal handling so ICE never races the offer/answer.
+  Future<void> _signalQueue = Future<void>.value();
+  Timer? _ringTimer;
+  Timer? _connectTimer;
+  Timer? _disconnectTimer;
+  Timer? _pollTimer;
+  Timer? _endedTimer;
 
   final RTCVideoRenderer remoteScreenRenderer = RTCVideoRenderer();
   final RTCVideoRenderer localScreenRenderer = RTCVideoRenderer();
@@ -86,8 +111,92 @@ class CallSignalingService extends ChangeNotifier {
   bool get isRemoteScreenSharing => _isRemoteScreenSharing;
   String? get error => _error;
   IncomingCallInvite? get incomingInvite => _incomingInvite;
-  bool get hasActiveOverlay =>
-      _phase != CallPhase.idle && _phase != CallPhase.ended;
+  bool get hasActiveOverlay => _phase != CallPhase.idle;
+
+  void dismissEndedState() {
+    if (_phase != CallPhase.ended) return;
+    _endedTimer?.cancel();
+    _endedTimer = null;
+    _phase = CallPhase.idle;
+    _peerName = '';
+    _error = null;
+    notifyListeners();
+  }
+
+  @override
+  void notifyListeners() {
+    _syncTones();
+    super.notifyListeners();
+  }
+
+  void _syncTones() {
+    switch (_phase) {
+      case CallPhase.ringingOut:
+        unawaited(CallTonePlayer.instance.play(CallToneKind.ringback));
+      case CallPhase.ringingIn:
+        unawaited(CallTonePlayer.instance.play(CallToneKind.ringtone));
+      default:
+        unawaited(CallTonePlayer.instance.stop());
+    }
+  }
+
+  void _startRingTimeout(String callId) {
+    _ringTimer?.cancel();
+    _ringTimer = Timer(_ringTimeout, () {
+      if (_callId != callId) return;
+      if (_phase == CallPhase.ringingOut) {
+        unawaited(endCall(errorMessage: 'No answer.'));
+      } else if (_phase == CallPhase.ringingIn) {
+        _cleanupCall('Missed call.');
+      }
+    });
+  }
+
+  void _startConnectTimeout(String callId) {
+    _ringTimer?.cancel();
+    _ringTimer = null;
+    _connectTimer?.cancel();
+    _connectTimer = Timer(_connectTimeout, () {
+      if (_callId != callId || _phase != CallPhase.connecting) return;
+      unawaited(endCall(
+        errorMessage: _hasTurnRelay
+            ? 'Could not connect audio. Please check your network and try again.'
+            : _noRelayFailureMessage,
+      ));
+    });
+  }
+
+  void _markConnected() {
+    _connectTimer?.cancel();
+    _connectTimer = null;
+    _disconnectTimer?.cancel();
+    _disconnectTimer = null;
+    if (_phase == CallPhase.connected) return;
+    _phase = CallPhase.connected;
+    _error = null;
+    notifyListeners();
+    if (_pendingAutoScreenShare && !_isIncoming) {
+      _pendingAutoScreenShare = false;
+      unawaited(_startScreenShare());
+    }
+  }
+
+  void _scheduleDisconnect(RTCPeerConnection pc) {
+    if (_disconnectTimer != null) return;
+    _disconnectTimer = Timer(_disconnectGrace, () async {
+      _disconnectTimer = null;
+      if (!identical(_pc, pc)) return;
+      final state = await pc.getConnectionState();
+      final ice = await pc.getIceConnectionState();
+      final recovered =
+          state == RTCPeerConnectionState.RTCPeerConnectionStateConnected ||
+              ice == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+              ice == RTCIceConnectionState.RTCIceConnectionStateCompleted;
+      if (!recovered && identical(_pc, pc)) {
+        unawaited(endCall(errorMessage: 'Call disconnected.'));
+      }
+    });
+  }
 
   Future<void> _initNotifications() async {
     if (_notificationsInitialized) return;
@@ -142,10 +251,30 @@ class CallSignalingService extends ChangeNotifier {
     _renderersReady = true;
   }
 
+  static String _envValue(String key, String compileTime) {
+    if (compileTime.isNotEmpty) return compileTime.trim();
+    if (!dotenv.isInitialized) return '';
+    return (dotenv.env[key] ?? '').trim();
+  }
+
+  /// Comma-separated TURN URLs (same values as web `NEXT_PUBLIC_TURN_URL`).
+  List<String> get _turnUrls => _envValue(
+        'TURN_URL',
+        const String.fromEnvironment('TURN_URL'),
+      ).split(',').map((u) => u.trim()).where((u) => u.isNotEmpty).toList();
+
+  bool get _hasTurnRelay => _turnUrls.isNotEmpty;
+
   Map<String, dynamic> _iceConfig() {
-    const turnUrl = String.fromEnvironment('TURN_URL');
-    const turnUser = String.fromEnvironment('TURN_USERNAME');
-    const turnPass = String.fromEnvironment('TURN_CREDENTIAL');
+    final turnUrls = _turnUrls;
+    final turnUser = _envValue(
+      'TURN_USERNAME',
+      const String.fromEnvironment('TURN_USERNAME'),
+    );
+    final turnPass = _envValue(
+      'TURN_CREDENTIAL',
+      const String.fromEnvironment('TURN_CREDENTIAL'),
+    );
     final servers = <Map<String, dynamic>>[
       {
         'urls': [
@@ -153,14 +282,14 @@ class CallSignalingService extends ChangeNotifier {
           'stun:stun1.l.google.com:19302',
         ],
       },
-      if (turnUrl.isNotEmpty)
+      if (turnUrls.isNotEmpty)
         {
-          'urls': turnUrl,
+          'urls': turnUrls,
           if (turnUser.isNotEmpty) 'username': turnUser,
           if (turnPass.isNotEmpty) 'credential': turnPass,
         },
     ];
-    return {'iceServers': servers};
+    return {'iceServers': servers, 'sdpSemantics': 'unified-plan'};
   }
 
   String _generateUuid() {
@@ -185,6 +314,7 @@ class CallSignalingService extends ChangeNotifier {
     stopListeningForIncomingCalls();
     _currentUserId = userId;
     unawaited(_initNotifications());
+    unawaited(CallPushService.instance.registerDeviceToken(userId));
 
     final ch = client
         .channel('unicampus-call-signals-$userId')
@@ -202,12 +332,22 @@ class CallSignalingService extends ChangeNotifier {
             final id = (row['id'] ?? '').toString();
             if (id.isEmpty || _processedSignalIds.contains(id)) return;
             _processedSignalIds.add(id);
-            _handleIncomingSignal(row);
+            _signalQueue = _signalQueue
+                .then((_) => _handleIncomingSignal(row))
+                .catchError((_) {});
           },
         )
         .subscribe();
 
     _signalChannel = ch;
+
+    final pending = _pendingPushAcceptInvite;
+    if (pending != null) {
+      _pendingPushAcceptInvite = null;
+      unawaited(acceptIncomingFromPush(pending));
+    } else {
+      unawaited(CallPushService.instance.checkPendingAcceptedCall());
+    }
   }
 
   void stopListeningForIncomingCalls() {
@@ -227,16 +367,34 @@ class CallSignalingService extends ChangeNotifier {
     Map<String, dynamic> payload = const {},
   }) async {
     final client = SupabaseService.instance.client;
-    if (client == null || _currentUserId == null) return;
+    final senderId = _currentUserId ?? SupabaseService.instance.currentUser?.id;
+    if (client == null || senderId == null || senderId.isEmpty) return;
     await client.from('call_signals').insert({
       'call_id': callId,
       'thread_id': threadId ?? _threadId ?? '',
-      'sender_id': _currentUserId,
+      'sender_id': senderId,
       'sender_name': _currentUserName,
       'recipient_id': recipientId,
       'signal_type': signalType,
       'payload': payload,
     });
+    if (signalType == 'invite' || signalType == 'cancel') {
+      unawaited(
+        client.functions
+            .invoke(
+              'send-call-push',
+              body: {
+                'type': signalType == 'invite' ? 'call_invite' : 'call_cancel',
+                'callId': callId,
+                'threadId': threadId ?? _threadId ?? '',
+                'recipientId': recipientId,
+                'callerName': _currentUserName,
+                'withScreenShare': payload['withScreenShare'] == true,
+              },
+            )
+            .catchError((_) => FunctionResponse(status: 500)),
+      );
+    }
   }
 
   Future<void> _handleIncomingSignal(Map<String, dynamic> row) async {
@@ -280,6 +438,7 @@ class CallSignalingService extends ChangeNotifier {
         _error = null;
         notifyListeners();
         unawaited(_showIncomingCallNotification(invite));
+        _startRingTimeout(invite.callId);
         return;
 
       case 'cancel':
@@ -290,12 +449,14 @@ class CallSignalingService extends ChangeNotifier {
 
       case 'accept':
         if (callId != _callId || _isIncoming) return;
+        if (_phase != CallPhase.ringingOut) return;
         _phase = CallPhase.connecting;
         notifyListeners();
-        await _createAndSendOffer();
-        if (_pendingAutoScreenShare) {
-          _pendingAutoScreenShare = false;
-          await _startScreenShare();
+        _startConnectTimeout(callId);
+        try {
+          await _createAndSendOffer();
+        } catch (_) {
+          await endCall(errorMessage: 'Failed to start call audio.');
         }
         return;
 
@@ -326,7 +487,7 @@ class CallSignalingService extends ChangeNotifier {
             payload: {'sdp': answer.sdp, 'type': answer.type},
           );
         } catch (_) {
-          _cleanupCall('Failed to negotiate call audio.');
+          await endCall(errorMessage: 'Failed to negotiate call audio.');
         }
         return;
 
@@ -354,7 +515,9 @@ class CallSignalingService extends ChangeNotifier {
         );
         final remoteDesc = await _pc!.getRemoteDescription();
         if (remoteDesc != null) {
-          await _pc!.addCandidate(candidate);
+          try {
+            await _pc!.addCandidate(candidate);
+          } catch (_) {}
         } else {
           _pendingIce.add(candidate);
         }
@@ -390,7 +553,9 @@ class CallSignalingService extends ChangeNotifier {
       return;
     }
 
-    if (_phase != CallPhase.idle) {
+    _endedTimer?.cancel();
+    _endedTimer = null;
+    if (_phase != CallPhase.idle && _phase != CallPhase.ended) {
       await endCall();
     }
 
@@ -409,6 +574,7 @@ class CallSignalingService extends ChangeNotifier {
     _error = null;
     _incomingInvite = null;
     notifyListeners();
+    _startOutgoingPoll(newCallId);
 
     try {
       await _ensureRenderers();
@@ -421,9 +587,77 @@ class CallSignalingService extends ChangeNotifier {
         signalType: 'invite',
         payload: {'withScreenShare': withScreenShare},
       );
+      _startRingTimeout(newCallId);
     } catch (e) {
       _cleanupCall('Could not start call: $e');
     }
+  }
+
+  /// Called when the user taps Accept on the native lock-screen CallKit UI.
+  Future<void> acceptIncomingFromPush(IncomingCallInvite invite) async {
+    if (_currentUserId == null) {
+      _pendingPushAcceptInvite = invite;
+      return;
+    }
+    if (_phase == CallPhase.connecting || _phase == CallPhase.connected) {
+      if (_callId == invite.callId) return;
+    }
+    if (_phase == CallPhase.idle) {
+      _phase = CallPhase.ringingIn;
+      _callId = invite.callId;
+      _threadId = invite.threadId;
+      _peerId = invite.callerId;
+      _peerName = invite.callerName;
+      _isIncoming = true;
+      _incomingInvite = invite;
+      _error = null;
+      notifyListeners();
+    }
+    await acceptIncomingCall();
+  }
+
+  void _startOutgoingPoll(String callId) {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
+      if (_callId != callId || _phase != CallPhase.ringingOut) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        return;
+      }
+      final client = SupabaseService.instance.client;
+      final uid = _currentUserId ?? SupabaseService.instance.currentUser?.id;
+      if (client == null || uid == null) return;
+      try {
+        final rows = await client
+            .from('call_signals')
+            .select()
+            .eq('call_id', callId)
+            .eq('recipient_id', uid)
+            .inFilter('signal_type', ['reject', 'accept', 'hangup'])
+            .order('created_at', ascending: true);
+        for (final row in rows) {
+          final id = (row['id'] ?? '').toString();
+          if (id.isEmpty || _processedSignalIds.contains(id)) continue;
+          _processedSignalIds.add(id);
+          await _handleIncomingSignal(row);
+        }
+      } catch (_) {}
+    });
+  }
+
+  /// Called when the user taps Decline on the native lock-screen CallKit UI.
+  Future<void> rejectIncomingFromPush(IncomingCallInvite invite) async {
+    if (SupabaseService.instance.client == null) {
+      await SupabaseService.initializeFromEnvironment();
+    }
+    _currentUserId ??= SupabaseService.instance.currentUser?.id;
+    if (_incomingInvite == null) {
+      _incomingInvite = invite;
+      _callId = invite.callId;
+      _threadId = invite.threadId;
+      _peerId = invite.callerId;
+    }
+    await rejectIncomingCall();
   }
 
   Future<void> acceptIncomingCall() async {
@@ -434,6 +668,7 @@ class CallSignalingService extends ChangeNotifier {
     _error = null;
     notifyListeners();
     unawaited(_cancelIncomingCallNotification());
+    _startConnectTimeout(invite.callId);
 
     try {
       await _ensureRenderers();
@@ -452,11 +687,17 @@ class CallSignalingService extends ChangeNotifier {
 
   Future<void> rejectIncomingCall({String reason = 'declined'}) async {
     final invite = _incomingInvite;
-    if (invite != null && _currentUserId != null) {
+    final activeCallId = invite?.callId ?? _callId;
+    final targetPeer = invite?.callerId ?? _peerId;
+    final activeThreadId = invite?.threadId ?? _threadId;
+    if (activeCallId != null &&
+        activeCallId.isNotEmpty &&
+        targetPeer != null &&
+        targetPeer.isNotEmpty) {
       await _sendSignal(
-        callId: invite.callId,
-        threadId: invite.threadId,
-        recipientId: invite.callerId,
+        callId: activeCallId,
+        threadId: activeThreadId,
+        recipientId: targetPeer,
         signalType: 'reject',
         payload: {'reason': reason},
       ).catchError((_) {});
@@ -464,7 +705,7 @@ class CallSignalingService extends ChangeNotifier {
     _cleanupCall();
   }
 
-  Future<void> endCall() async {
+  Future<void> endCall({String? errorMessage}) async {
     final activeId = _callId;
     final targetPeer = _peerId;
     if (activeId != null && targetPeer != null && _currentUserId != null) {
@@ -475,7 +716,7 @@ class CallSignalingService extends ChangeNotifier {
         signalType: signalType,
       ).catchError((_) {});
     }
-    _cleanupCall();
+    _cleanupCall(errorMessage);
   }
 
   void toggleMute() {
@@ -646,14 +887,32 @@ class CallSignalingService extends ChangeNotifier {
     };
 
     pc.onConnectionState = (RTCPeerConnectionState state) {
-      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        _phase = CallPhase.connected;
-        _error = null;
-        notifyListeners();
+      if (!identical(_pc, pc)) return;
+      switch (state) {
+        case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+          _markConnected();
+        case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
+          _scheduleDisconnect(pc);
+        case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+          unawaited(endCall(
+            errorMessage: _phase == CallPhase.connected || _hasTurnRelay
+                ? 'Call connection lost.'
+                : _noRelayFailureMessage,
+          ));
+        default:
+          break;
+      }
+    };
+
+    // Fallback: some Android builds report ICE state before connection state.
+    pc.onIceConnectionState = (RTCIceConnectionState state) {
+      if (!identical(_pc, pc)) return;
+      if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
+          state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+        _markConnected();
       } else if (state ==
-              RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-          state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
-        _cleanupCall('Call disconnected.');
+          RTCIceConnectionState.RTCIceConnectionStateDisconnected) {
+        _scheduleDisconnect(pc);
       }
     };
 
@@ -689,7 +948,20 @@ class CallSignalingService extends ChangeNotifier {
   }
 
   void _cleanupCall([String? errorMessage]) {
+    final wasActive = _phase != CallPhase.idle && _phase != CallPhase.ended;
+    final lastPeerName = _peerName;
     unawaited(_cancelIncomingCallNotification());
+    unawaited(CallPushService.instance.endCallkitUi(_callId));
+    _ringTimer?.cancel();
+    _ringTimer = null;
+    _connectTimer?.cancel();
+    _connectTimer = null;
+    _disconnectTimer?.cancel();
+    _disconnectTimer = null;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _endedTimer?.cancel();
+    _endedTimer = null;
     _pendingAutoScreenShare = false;
     if (_localAudioStream != null) {
       for (final t in _localAudioStream!.getTracks()) {
@@ -716,17 +988,33 @@ class CallSignalingService extends ChangeNotifier {
     }
     _pendingIce.clear();
 
-    _phase = CallPhase.idle;
     _callId = null;
     _threadId = null;
     _peerId = null;
-    _peerName = '';
     _isIncoming = false;
     _isMuted = false;
     _isSpeakerOn = false;
     _isLocalScreenSharing = false;
     _isRemoteScreenSharing = false;
     _incomingInvite = null;
+
+    if (wasActive && errorMessage != null && errorMessage.isNotEmpty) {
+      _phase = CallPhase.ended;
+      _peerName = lastPeerName;
+      _error = errorMessage;
+      notifyListeners();
+      _endedTimer = Timer(const Duration(milliseconds: 1800), () {
+        if (_phase != CallPhase.ended) return;
+        _phase = CallPhase.idle;
+        _peerName = '';
+        _error = null;
+        notifyListeners();
+      });
+      return;
+    }
+
+    _phase = CallPhase.idle;
+    _peerName = '';
     _error = errorMessage;
     notifyListeners();
   }

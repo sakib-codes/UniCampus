@@ -112,7 +112,7 @@ export function KeyboardShortcutsModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="min-w-[40px] min-h-[40px] rounded-xl text-fg-muted hover:text-fg hover:bg-surface flex items-center justify-center transition-colors cursor-pointer"
+                className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2/70 text-fg-muted border border-line/60 hover:bg-danger-light hover:text-danger hover:border-danger/25 flex items-center justify-center transition-colors cursor-pointer"
                 title="Close shortcuts guide"
                 aria-label="Close shortcuts guide"
               >

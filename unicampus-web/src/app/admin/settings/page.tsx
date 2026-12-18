@@ -345,7 +345,7 @@ export default function AdminSettingsPage() {
                     <motion.div
                       layoutId="admin-settings-tab"
                       className="absolute inset-0 bg-surface border border-line rounded-xl -z-10 shadow-2xs"
-                      transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     />
                   )}
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -529,7 +529,7 @@ export default function AdminSettingsPage() {
                           </Button>
                           {settings.institutionLogoUrl && (
                             <Button
-                              variant="ghost"
+                              variant="danger"
                               size="sm"
                               leftIcon={<Trash2 className="w-4 h-4" />}
                               onClick={() =>

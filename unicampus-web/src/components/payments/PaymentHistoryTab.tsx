@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { Tabs } from "@/components/ui/Tabs";
 import { PaymentTransaction } from "@/types/admin";
 import { adminService } from "@/lib/services/adminService";
 
@@ -147,29 +148,19 @@ export function PaymentHistoryTab({
           {/* Quick Date Presets */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs text-fg-muted mr-1">Presets:</span>
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line">
-              {(
-                [
-                  { id: "all", label: "All Time" },
-                  { id: "30", label: "Last 30 Days" },
-                  { id: "90", label: "Last 90 Days" },
-                  { id: "year", label: "This Year" },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handlePresetChange(p.id)}
-                  className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                    datePreset === p.id
-                      ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                      : "text-fg-muted hover:text-fg"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+            <Tabs
+              tabs={[
+                { id: "all", label: "All Time" },
+                { id: "30", label: "Last 30 Days" },
+                { id: "90", label: "Last 90 Days" },
+                { id: "year", label: "This Year" },
+              ]}
+              value={datePreset}
+              onChange={(v) => handlePresetChange(v as typeof datePreset)}
+              layoutId="payment-history-date-tabs"
+              size="sm"
+              ariaLabel="Filter payment history by date"
+            />
           </div>
 
           {/* Export CSV CTA */}

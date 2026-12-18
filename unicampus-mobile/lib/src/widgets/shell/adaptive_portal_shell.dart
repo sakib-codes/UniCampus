@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:animations/animations.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -76,6 +79,57 @@ class AdaptivePortalShell extends StatefulWidget {
     'live_attendance': 0,
   });
 
+  static const FlutterSecureStorage _seenStorage = FlutterSecureStorage();
+  static String? _seenNoticeUserId;
+  static final Set<String> _persistedSeenNoticeIds = <String>{};
+  static List<String> _latestTargetedNoticeIds = <String>[];
+
+  static Future<void> _loadPersistedSeenNotices(String uid) async {
+    if (uid.isEmpty) return;
+    if (_seenNoticeUserId == uid && _persistedSeenNoticeIds.isNotEmpty) return;
+    _seenNoticeUserId = uid;
+    _persistedSeenNoticeIds.clear();
+    try {
+      final raw = await _seenStorage.read(key: 'uc_seen_notices_$uid');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            final id = item?.toString() ?? '';
+            if (id.isNotEmpty) _persistedSeenNoticeIds.add(id);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Marks all currently targeted notices as read (Facebook-style) and persists
+  /// them so the badge clears immediately and stays 0 until a new notice arrives.
+  static void markAllNoticesSeen() {
+    var added = false;
+    for (final id in _latestTargetedNoticeIds) {
+      if (id.isNotEmpty && _persistedSeenNoticeIds.add(id)) {
+        added = true;
+      }
+    }
+    final next = Map<String, int>.from(notificationBadges.value);
+    if ((next['notices'] ?? 0) != 0) {
+      next['notices'] = 0;
+      notificationBadges.value = next;
+    }
+    final uid = _seenNoticeUserId;
+    if (added && uid != null && uid.isNotEmpty) {
+      unawaited(
+        _seenStorage
+            .write(
+              key: 'uc_seen_notices_$uid',
+              value: jsonEncode(_persistedSeenNoticeIds.toList()),
+            )
+            .catchError((_) {}),
+      );
+    }
+  }
+
   /// Maps an incoming push notification category to the matching shell badge key.
   @visibleForTesting
   static String resolvePushBadgeKey(
@@ -100,6 +154,118 @@ class AdaptivePortalShell extends StatefulWidget {
       return 'pending_users';
     }
     return 'notices';
+  }
+
+  /// Resolves a push notification tap payload into a dedicated portal route.
+  @visibleForTesting
+  static String resolveNotificationRoute(
+    Map<String, dynamic> payload,
+    UserRole role,
+  ) {
+    final explicitRoute =
+        (payload['route'] ??
+                payload['target_route'] ??
+                payload['action_url'] ??
+                '')
+            .toString()
+            .trim();
+    if (explicitRoute.startsWith('/')) {
+      if (explicitRoute == '/payments') {
+        return role == UserRole.admin ? '/admin/finance' : '/student/payments';
+      }
+      if (explicitRoute == '/routine') {
+        if (role == UserRole.admin) return '/admin/routine';
+        if (role == UserRole.teacher) return '/teacher/routine';
+        return '/student/routine';
+      }
+      if (explicitRoute == '/advising') {
+        return role == UserRole.teacher ? '/teacher/advising' : '/student/advising';
+      }
+      if (explicitRoute == '/assignments') {
+        return role == UserRole.teacher
+            ? '/teacher/assignments'
+            : '/student/assignments';
+      }
+      return explicitRoute;
+    }
+
+    final category = (payload['category'] ?? payload['type'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final title = (payload['title'] ?? '').toString().trim().toLowerCase();
+    final signal = '$category $title';
+
+    if (category == 'message' ||
+        category == 'messages' ||
+        category == 'chat' ||
+        category == 'dm' ||
+        payload['conversation_id'] != null ||
+        signal.contains('new message')) {
+      return '/messages';
+    }
+
+    if (category.contains('payment') ||
+        category.contains('fee') ||
+        category.contains('invoice') ||
+        category.contains('tuition') ||
+        category.contains('payroll') ||
+        signal.contains('payment') ||
+        signal.contains('invoice') ||
+        signal.contains('tuition')) {
+      if (role == UserRole.admin) return '/admin/finance';
+      if (role == UserRole.teacher) return '/teacher/payroll';
+      return '/student/payments';
+    }
+
+    if (category.contains('attendance') || signal.contains('attendance')) {
+      if (role == UserRole.teacher) return '/teacher/attendance';
+      return '/student/dashboard';
+    }
+
+    if (category.contains('advising') || signal.contains('advising')) {
+      if (role == UserRole.teacher) return '/teacher/advising';
+      return '/student/advising';
+    }
+
+    if (category.contains('assignment') || signal.contains('assignment')) {
+      if (role == UserRole.teacher) return '/teacher/assignments';
+      return '/student/assignments';
+    }
+
+    if (category.contains('id_card') || signal.contains('id card')) {
+      if (role == UserRole.admin) return '/admin/id-cards';
+      if (role == UserRole.teacher) return '/teacher/id-card';
+      return '/student/id-card';
+    }
+
+    if (category.contains('result') ||
+        category.contains('grade') ||
+        signal.contains('grade') ||
+        signal.contains('result')) {
+      if (role == UserRole.admin) return '/admin/results';
+      if (role == UserRole.teacher) return '/teacher/grades';
+      return '/student/progress';
+    }
+
+    if (category.contains('routine') ||
+        category.contains('schedule') ||
+        signal.contains('routine')) {
+      if (role == UserRole.admin) return '/admin/routine';
+      if (role == UserRole.teacher) return '/teacher/routine';
+      return '/student/routine';
+    }
+
+    if (role == UserRole.admin &&
+        (category.contains('pending_user') ||
+            category.contains('registration') ||
+            signal.contains('registration'))) {
+      return '/admin/users';
+    }
+
+    if (role == UserRole.teacher) return '/teacher/notices';
+    if (role == UserRole.admin) return '/admin/notices';
+    return '/student/notices';
   }
 
   /// Counts pending user accounts visible to [currentUser] (`dept_admin` is
@@ -133,6 +299,8 @@ class AdaptivePortalShell extends StatefulWidget {
 
 class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
   int _currentTabIndex = 0;
+  final List<int> _tabHistory = <int>[];
+  DateTime? _lastBackPressAt;
   bool _isNavBarVisible = true;
   double _scrollAccumulator = 0.0;
 
@@ -159,13 +327,39 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     _settingsSub = supabase.streamSystemSettings().listen((_) {}, onError: (_) {});
 
     final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;
+    unawaited(
+      AdaptivePortalShell._loadPersistedSeenNotices(uid).then((_) {
+        if (!mounted) return;
+        final unread = AdaptivePortalShell._latestTargetedNoticeIds
+            .where((id) => !AdaptivePortalShell._persistedSeenNoticeIds.contains(id))
+            .length;
+        _updateBadge('notices', unread);
+      }),
+    );
 
     _noticesSub = supabase.streamNotices().listen((rows) {
       final currentUser = AuthController.instance.user;
       final targeted = rows
           .where((r) => SupabaseService.isNoticeTargetedToUser(r, currentUser))
           .toList();
-      _updateBadge('notices', targeted.length);
+      final targetedIds = targeted
+          .map((r) => (r['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty)
+          .toList();
+      AdaptivePortalShell._latestTargetedNoticeIds = targetedIds;
+
+      final role = AuthController.instance.currentRole;
+      final viewingNoticesTab =
+          (role == UserRole.student || role == UserRole.admin) &&
+              _currentTabIndex == 3;
+      if (viewingNoticesTab) {
+        AdaptivePortalShell.markAllNoticesSeen();
+      } else {
+        final unreadCount = targetedIds
+            .where((id) => !AdaptivePortalShell._persistedSeenNoticeIds.contains(id))
+            .length;
+        _updateBadge('notices', unreadCount);
+      }
 
       if (!_noticesHydrated) {
         for (final r in rows) {
@@ -202,6 +396,7 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
               AdaptivePortalShell.notificationBadges.value[badgeKey] ?? 0;
           _updateBadge(badgeKey, current + 1);
         },
+        onNotificationTapped: _handleNotificationTap,
       );
       // Track real online presence on the shared `unicampus-presence` channel
       final presence = supabase.client?.channel('unicampus-presence');
@@ -260,31 +455,97 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
 
   void _showLiveNoticeToast(Map<String, dynamic> row) {
     if (!mounted) return;
-    final title = (row['title'] ?? 'New campus notice published').toString();
+    final colors = context.appColors;
+    final title = (row['title'] ?? 'New campus notice published').toString().trim();
     final author = (row['author_name'] ?? '').toString().trim();
-    final label = author.isNotEmpty ? 'New Notice ($author): $title' : 'New Notice: $title';
-
-    ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
       SnackBar(
-        content: Text(
-          label,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
+        backgroundColor: colors.surface,
+        elevation: 0,
         behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.line),
+        ),
         duration: const Duration(seconds: 5),
-        action: SnackBarAction(
-          label: 'View',
-          onPressed: () {
-            final role = AuthController.instance.currentRole;
-            if (role == UserRole.student) {
-              _onTabSelected(3);
-            } else if (role == UserRole.teacher) {
-              _navigateToRoute('/teacher/notices');
-            } else {
-              _navigateToRoute('/admin/notices');
-            }
-          },
+        content: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: colors.brandSoft,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                Icons.campaign_rounded,
+                size: 18,
+                color: colors.brand,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: colors.fg,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    author.isNotEmpty ? 'Notice • $author' : 'Campus Notice',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colors.fgMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              height: 44,
+              child: TextButton(
+                onPressed: () {
+                  messenger.hideCurrentSnackBar();
+                  final role = AuthController.instance.currentRole;
+                  if (role == UserRole.student) {
+                    _onTabSelected(3);
+                  } else if (role == UserRole.teacher) {
+                    _navigateToRoute('/teacher/notices');
+                  } else {
+                    _navigateToRoute('/admin/notices');
+                  }
+                },
+                style: TextButton.styleFrom(
+                  backgroundColor: colors.brandSoft,
+                  foregroundColor: colors.brand,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                child: const Text(
+                  'View',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -313,13 +574,78 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     super.dispose();
   }
 
-  void _onTabSelected(int index) {
-    AppHaptics.selection();
+  void _handleNotificationTap(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    final route = AdaptivePortalShell.resolveNotificationRoute(
+      payload,
+      AuthController.instance.currentRole,
+    );
+    _navigateToRoute(route);
+  }
+
+  void _handleSystemBack() {
+    if (_tabHistory.isNotEmpty) {
+      final previous = _tabHistory.removeLast();
+      setState(() {
+        _currentTabIndex = previous;
+        _isNavBarVisible = true;
+        _scrollAccumulator = 0.0;
+      });
+      return;
+    }
+
+    if (_currentTabIndex != 0) {
+      setState(() {
+        _currentTabIndex = 0;
+        _isNavBarVisible = true;
+        _scrollAccumulator = 0.0;
+      });
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastBackPressAt != null &&
+        now.difference(_lastBackPressAt!) < const Duration(seconds: 2)) {
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackPressAt = now;
+    if (!mounted) return;
+    final colors = context.appColors;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('Press back again to exit'),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: colors.fg,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  }
+
+  void _switchTab(int index) {
+    if (index == _currentTabIndex) return;
+    _tabHistory.remove(index);
+    _tabHistory.add(_currentTabIndex);
+    if (_tabHistory.length > 8) {
+      _tabHistory.removeAt(0);
+    }
     setState(() {
       _currentTabIndex = index;
       _isNavBarVisible = true;
       _scrollAccumulator = 0.0;
     });
+  }
+
+  void _onTabSelected(int index) {
+    AppHaptics.selection();
+    final role = AuthController.instance.currentRole;
+    if ((role == UserRole.student || role == UserRole.admin) && index == 3) {
+      AdaptivePortalShell.markAllNoticesSeen();
+    }
+    _switchTab(index);
   }
 
   bool _handleBodyScrollNotification(ScrollNotification notification) {
@@ -415,45 +741,47 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     Widget target;
     switch (route) {
       case '/student/dashboard':
-        setState(() => _currentTabIndex = 0);
+        _switchTab(0);
         return;
       case '/student/routine':
-        setState(() => _currentTabIndex = 1);
+        _switchTab(1);
         return;
       case '/student/progress':
-        setState(() => _currentTabIndex = 2);
+        _switchTab(2);
         return;
       case '/student/notices':
       case '/notices':
+        AdaptivePortalShell.markAllNoticesSeen();
         if (AuthController.instance.currentRole == UserRole.teacher) {
           target = const TeacherNoticesScreen();
           break;
         }
-        setState(() => _currentTabIndex = 3);
+        _switchTab(3);
         return;
       case '/teacher/dashboard':
-        setState(() => _currentTabIndex = 0);
+        _switchTab(0);
         return;
       case '/teacher/attendance':
-        setState(() => _currentTabIndex = 1);
+        _switchTab(1);
         return;
       case '/teacher/grades':
-        setState(() => _currentTabIndex = 2);
+        _switchTab(2);
         return;
       case '/teacher/routine':
-        setState(() => _currentTabIndex = 3);
+        _switchTab(3);
         return;
       case '/admin/dashboard':
-        setState(() => _currentTabIndex = 0);
+        _switchTab(0);
         return;
       case '/admin/users':
-        setState(() => _currentTabIndex = 1);
+        _switchTab(1);
         return;
       case '/admin/routine':
-        setState(() => _currentTabIndex = 2);
+        _switchTab(2);
         return;
       case '/admin/notices':
-        setState(() => _currentTabIndex = 3);
+        AdaptivePortalShell.markAllNoticesSeen();
+        _switchTab(3);
         return;
       case '/messages':
         target = const MessagesScreen();
@@ -494,6 +822,7 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
         target = const TeacherMaterialsScreen();
         break;
       case '/teacher/notices':
+        AdaptivePortalShell.markAllNoticesSeen();
         target = const TeacherNoticesScreen();
         break;
       case '/admin/departments':
@@ -751,7 +1080,12 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
         );
 
         if (isTablet) {
-          return Scaffold(
+          return PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) _handleSystemBack();
+            },
+            child: Scaffold(
             backgroundColor: colors.canvas,
             resizeToAvoidBottomInset: false,
             body: Row(
@@ -831,10 +1165,16 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
                 ),
               ],
             ),
+          ),
           );
         }
 
-        return Scaffold(
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) _handleSystemBack();
+          },
+          child: Scaffold(
           backgroundColor: colors.canvas,
           extendBody: true,
           body: Stack(
@@ -899,6 +1239,7 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
               ),
             ),
           ),
+        ),
         );
       },
     );

@@ -268,7 +268,7 @@ export function AdminNoticeComposeModal({
                         type="button"
                         aria-label={`Remove ${name}`}
                         onClick={() => onRemoveAttachment(idx)}
-                        className="text-danger hover:opacity-80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand rounded"
+                        className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand shrink-0"
                       >
                         <X className="w-4 h-4" />
                       </button>

@@ -29,12 +29,13 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
   Future<void> _sendResetLink() async {
     if (_isSubmitting) return;
+    final colors = context.appColors;
     final email = _emailController.text.trim();
     if (email.isEmpty || !email.contains('@')) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text('Please enter a valid institutional email address'),
-          backgroundColor: const Color(0xFFE5484D),
+          backgroundColor: colors.danger,
           behavior: SnackBarBehavior.floating,
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -55,7 +56,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             AuthController.instance.errorMessage ??
                 'Unable to send reset link. Please try again.',
           ),
-          backgroundColor: const Color(0xFFE5484D),
+          backgroundColor: colors.danger,
           behavior: SnackBarBehavior.floating,
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -71,7 +72,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           content: const Text(
             'Password reset instructions sent to your institutional email.',
           ),
-          backgroundColor: const Color(0xFF10B981),
+          backgroundColor: colors.success,
           behavior: SnackBarBehavior.floating,
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),

@@ -90,11 +90,11 @@ export function CourseOfferingCard({
           ) : isSelected ? (
             <Button
               type="button"
-              variant="secondary"
+              variant="danger"
               size="sm"
               onClick={() => onToggleAdd(course.code, activeSectionId)}
               disabled={disabled}
-              className="text-danger hover:bg-danger-light hover:border-danger/30 text-xs min-h-[44px]"
+              className="text-xs min-h-[44px]"
             >
               <X className="w-3.5 h-3.5" />
               <span>Remove</span>

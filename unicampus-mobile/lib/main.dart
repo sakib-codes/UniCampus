@@ -8,6 +8,7 @@ import 'src/features/auth/login_screen.dart';
 import 'src/features/auth/register_screen.dart';
 import 'src/features/auth/reset_password_screen.dart';
 import 'src/features/guardian/screens/guardian_portal_screen.dart';
+import 'src/features/messages/services/call_push_service.dart';
 import 'src/features/messages/services/call_signaling_service.dart';
 import 'src/features/messages/widgets/active_call_sheet.dart';
 import 'src/features/onboarding/onboarding_screen.dart';
@@ -16,6 +17,7 @@ import 'src/widgets/shell/adaptive_portal_shell.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await CallPushService.instance.initialize();
   await AppLocale.init();
   await SupabaseService.initializeFromEnvironment();
   await AuthController.instance.restoreSession();

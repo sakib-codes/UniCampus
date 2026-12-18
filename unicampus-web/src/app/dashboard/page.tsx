@@ -716,10 +716,10 @@ export default function DashboardPage() {
             </Button>
             {attendanceRecord ? (
               <Button
-                variant="primary"
+                variant="secondary"
                 size="md"
                 onClick={() => setIsAttendanceModalOpen(true)}
-                className="bg-success hover:bg-success/90 text-on-brand"
+                className="bg-success-light hover:bg-success/15 text-success border-success/25"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>Verified Pass</span>

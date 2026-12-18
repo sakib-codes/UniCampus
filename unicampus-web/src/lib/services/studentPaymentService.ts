@@ -615,7 +615,7 @@ class StudentPaymentService {
   recordGatewayPayment(params: {
     invoiceId: string;
     amount: number;
-    gateway: "bkash" | "sslcommerz";
+    gateway: "bkash" | "sslcommerz" | "moneybag";
     trxId?: string;
     payer?: {
       id: string;
@@ -706,7 +706,12 @@ class StudentPaymentService {
       semester_name: targetInvoice.semester_name,
       type: "student_fee",
       amount: paidAmount,
-      payment_method: params.gateway === "bkash" ? "bKash" : "SSLCommerz",
+      payment_method:
+        params.gateway === "moneybag"
+          ? "Moneybag"
+          : params.gateway === "bkash"
+          ? "bKash"
+          : "SSLCommerz",
       status: "Paid",
     });
 

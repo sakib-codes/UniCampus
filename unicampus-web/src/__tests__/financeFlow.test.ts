@@ -121,7 +121,7 @@ describe("studentPaymentService F3 null-safety & empty-state resilience", () => 
     const result = studentPaymentService.recordGatewayPayment({
       invoiceId: "missing-invoice",
       amount: 5000,
-      gateway: "bkash",
+      gateway: "moneybag",
     });
     expect(result).toBeNull();
     expect(mockCreateTransaction).not.toHaveBeenCalled();
@@ -131,7 +131,7 @@ describe("studentPaymentService F3 null-safety & empty-state resilience", () => 
     const result = studentPaymentService.recordGatewayPayment({
       invoiceId: "inv-live-new",
       amount: 10000,
-      gateway: "sslcommerz",
+      gateway: "moneybag",
       payer: {
         id: "11111111-1111-4111-8111-111111111111",
         studentId: "26-CSE-0001",
@@ -147,7 +147,7 @@ describe("studentPaymentService F3 null-safety & empty-state resilience", () => 
     expect(result!.invoice.id.startsWith("inv-live-")).toBe(true);
     expect(result!.invoice.paid_amount).toBe(10000);
     expect(result!.transaction.student_id).toBe("26-CSE-0001");
-    expect(result!.transaction.payment_method).toBe("SSLCommerz");
+    expect(result!.transaction.payment_method).toBe("Moneybag");
     expect(mockLogAction).toHaveBeenCalledWith(
       expect.objectContaining({
         department_id: "22222222-2222-4222-8222-222222222222",
@@ -177,7 +177,7 @@ describe("studentPaymentService F3 null-safety & empty-state resilience", () => 
     studentPaymentService.recordGatewayPayment({
       invoiceId: "inv-live-other",
       amount: 1000,
-      gateway: "bkash",
+      gateway: "moneybag",
       payer: {
         id: "11111111-1111-4111-8111-111111111111",
         studentId: "26-CSE-0001",

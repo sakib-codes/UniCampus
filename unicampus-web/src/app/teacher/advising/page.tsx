@@ -18,6 +18,7 @@ import {
   EmptyState,
   MotionSection,
   PageHeader,
+  Tabs,
   Toast,
 } from "@/components/ui";
 import {
@@ -532,29 +533,19 @@ export default function TeacherAdvisingPage() {
               )}
             </div>
 
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line overflow-x-auto max-w-full [scrollbar-width:none]">
-              {(
-                [
-                  { id: "all", label: "All Plans" },
-                  { id: "submitted", label: `Pending (${counts.pending})` },
-                  { id: "approved", label: `Approved (${counts.approved})` },
-                  { id: "revision_requested", label: `Revision (${counts.revision})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilter(tab.id)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 cursor-pointer ${
-                    filter === tab.id
-                      ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                      : "text-fg-muted hover:text-fg"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            <Tabs
+              tabs={[
+                { id: "all", label: "All Plans" },
+                { id: "submitted", label: `Pending (${counts.pending})` },
+                { id: "approved", label: `Approved (${counts.approved})` },
+                { id: "revision_requested", label: `Revision (${counts.revision})` },
+              ]}
+              value={filter}
+              onChange={(v) => setFilter(v as typeof filter)}
+              layoutId="teacher-advising-filter-tabs"
+              size="sm"
+              ariaLabel="Filter advising plans"
+            />
           </div>
 
           {/* Submissions List */}

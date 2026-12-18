@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { Select } from "@/components/ui/Select";
+import { Tabs } from "@/components/ui/Tabs";
 import { Toast, type ToastTone } from "@/components/ui/Toast";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { resolveStudentIdentity } from "@/lib/activeIdentity";
@@ -484,25 +485,14 @@ export default function StudentMaterialsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-            <div className="flex items-center overflow-x-auto p-1 rounded-xl bg-surface-2 border border-line gap-1 max-w-full">
-              {courseFilterOptions.map((opt) => {
-                const isActive = selectedCourse === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setSelectedCourse(opt.id)}
-                    className={`min-h-[44px] px-3 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                      isActive
-                        ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                        : "text-fg-muted hover:text-fg"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
+            <Tabs
+              tabs={courseFilterOptions.map((opt) => ({ id: opt.id, label: opt.label }))}
+              value={selectedCourse}
+              onChange={setSelectedCourse}
+              layoutId="materials-course-tabs"
+              size="md"
+              ariaLabel="Filter materials by course"
+            />
 
             <Select
               ariaLabel="Filter by material type"

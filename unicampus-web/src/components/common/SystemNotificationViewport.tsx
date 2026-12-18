@@ -143,7 +143,7 @@ function NotificationCard({
           type="button"
           onClick={() => onDismiss(item.id)}
           aria-label="Dismiss notification"
-          className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer shrink-0"
+          className="min-w-[44px] min-h-[44px] -my-2 -mr-2 rounded-xl inline-flex items-center justify-center text-fg-muted hover:bg-danger-light hover:text-danger transition-colors cursor-pointer shrink-0"
         >
           <X className="w-4 h-4" aria-hidden="true" />
         </button>

@@ -17,6 +17,7 @@ import {
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
+import { Tabs } from "@/components/ui/Tabs";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import { formatYearSemester } from "@/lib/canonicalCampus";
 import { resolveInstitutionTerminology } from "@/lib/programTerminology";
@@ -199,7 +200,7 @@ export function AcademicIdCard({
   <text x="72" y="816" font-family="Inter, sans-serif" font-size="16" fill="#5A5A6E">Valid Through</text>
   <text x="568" y="816" text-anchor="end" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#111118">${escapeXml(validity)}</text>
   <text x="320" y="920" text-anchor="middle" font-family="monospace" font-size="18" fill="#5A5A6E">${escapeXml(academicId)}</text>
-  <text x="320" y="968" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#16A34A">Verified · ${escapeXml(branding.shortName)} Registrar</text>
+  <text x="320" y="968" text-anchor="middle" font-family="Inter, sans-serif" font-size="16" font-weight="600" fill="#12A150">Verified · ${escapeXml(branding.shortName)} Registrar</text>
 </svg>`;
     const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -286,33 +287,19 @@ export function AcademicIdCard({
       {/* Left Column: Front / Back Switcher + Authentic Portrait CR80 Card */}
       <div className="w-full max-w-[296px] mx-auto space-y-2.5">
         {/* Calm Segmented Front / Back Switcher */}
-        <div
-          role="tablist"
-          aria-label="ID card side"
-          className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-surface-2 border border-line print:hidden"
-        >
-          {(
-            [
-              { id: "front", label: "Front Side" },
-              { id: "back", label: "Back Side" },
-            ] as const
-          ).map((side) => (
-            <button
-              key={side.id}
-              type="button"
-              role="tab"
-              aria-selected={cardSide === side.id}
-              onClick={() => setCardSide(side.id)}
-              className={`h-8 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                cardSide === side.id
-                  ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                  : "text-fg-muted hover:text-fg"
-              }`}
-            >
-              {side.label}
-            </button>
-          ))}
-        </div>
+        <Tabs
+          tabs={[
+            { id: "front", label: "Front Side" },
+            { id: "back", label: "Back Side" },
+          ]}
+          value={cardSide}
+          onChange={(v) => setCardSide(v as "front" | "back")}
+          layoutId="academic-id-card-side-tabs"
+          size="sm"
+          ariaLabel="ID card side"
+          className="w-full grid grid-cols-2 print:hidden"
+          tabClassName="justify-center"
+        />
 
         {cardSide === "front" ? (
           /* FRONT SIDE — Portrait CR80 Vertical ID Card */

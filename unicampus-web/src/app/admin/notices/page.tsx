@@ -331,7 +331,7 @@ export default function AdminNoticesPage() {
             <button
               type="button"
               onClick={handleBulkDelete}
-              className="min-h-[44px] bg-danger-light border border-danger/30 hover:opacity-90 text-danger px-3.5 py-2 rounded-xl font-semibold flex items-center gap-1.5 transition-opacity text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-[44px] bg-danger-light hover:bg-danger/15 border border-danger/25 text-danger px-3.5 py-2 rounded-xl font-semibold flex items-center gap-1.5 transition-colors text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Delete Selected ({selectedNoticeIds.length})
@@ -404,7 +404,7 @@ export default function AdminNoticesPage() {
               <motion.div
                 layoutId="admin-notices-tab-pill"
                 className="absolute inset-0 bg-surface-2 border border-line rounded-lg -z-10"
-                transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
               />
             )}
             All Broadcasts ({scopedNotices.length})
@@ -422,7 +422,7 @@ export default function AdminNoticesPage() {
               <motion.div
                 layoutId="admin-notices-tab-pill"
                 className="absolute inset-0 bg-warning-light border border-warning/35 rounded-lg -z-10"
-                transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
               />
             )}
             <Pin className="w-3.5 h-3.5" />

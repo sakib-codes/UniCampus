@@ -253,7 +253,9 @@ export function PortalShell({
       (pathname === "/notices" ||
         pathname.startsWith("/notices/") ||
         pathname === "/teacher/notices" ||
-        pathname.startsWith("/teacher/notices/"))
+        pathname.startsWith("/teacher/notices/") ||
+        pathname === "/admin/notices" ||
+        pathname.startsWith("/admin/notices/"))
     ) {
       const seenKey = `unicampus:seen-notices:${currentUser?.id || role}`;
       try {

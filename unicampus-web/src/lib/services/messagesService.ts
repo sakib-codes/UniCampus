@@ -134,6 +134,8 @@ class MessagesService {
     string,
     { pinnedMessageId: string | undefined; expiresAt: number }
   >();
+  private pendingDeletedIds = new Map<string, number>();
+  private pendingSentIds = new Map<string, number>();
 
   private readLocal(userKey: string): Conversation[] | null {
     if (typeof window === "undefined") return null;
@@ -267,6 +269,20 @@ class MessagesService {
 
     this.ensureRealtime(currentUser);
     const remoteRows = await supabaseSyncBridge.fetchDirectMessages(currentUser.id);
+    const now = Date.now();
+    for (const [id, expiresAt] of this.pendingDeletedIds.entries()) {
+      if (now >= expiresAt) this.pendingDeletedIds.delete(id);
+    }
+    for (const [id, expiresAt] of this.pendingSentIds.entries()) {
+      if (now >= expiresAt) this.pendingSentIds.delete(id);
+    }
+
+    const remoteIds = new Set(
+      remoteRows
+        .filter((r) => !this.pendingDeletedIds.has(r.id))
+        .map((r) => r.id)
+    );
+
     const base = this.getConversations(currentUser, false);
     const byId = new Map<string, Conversation>(
       base.map((c) => [
@@ -275,12 +291,19 @@ class MessagesService {
           ...c,
           unreadCount: 0,
           pinnedMessageId: undefined,
-          messages: [...c.messages],
+          messages: c.messages.filter(
+            (m) =>
+              !this.pendingDeletedIds.has(m.id) &&
+              (!isUuid(m.id) ||
+                remoteIds.has(m.id) ||
+                this.pendingSentIds.has(m.id))
+          ),
         },
       ])
     );
 
     for (const row of remoteRows) {
+      if (this.pendingDeletedIds.has(row.id)) continue;
       const isMe = row.senderId === currentUser.id;
       const peerId = isMe ? row.recipientId : row.senderId;
       const peerName = isMe ? row.recipientName : row.senderName;
@@ -357,7 +380,6 @@ class MessagesService {
       }
     }
 
-    const now = Date.now();
     for (const [peerId, pending] of this.pendingPinByPeer.entries()) {
       if (now < pending.expiresAt) {
         const conv = byId.get(peerId);
@@ -366,6 +388,20 @@ class MessagesService {
         }
       } else {
         this.pendingPinByPeer.delete(peerId);
+      }
+    }
+
+    for (const conv of byId.values()) {
+      const last = conv.messages[conv.messages.length - 1];
+      if (last) {
+        conv.lastMessage = last.imageAttachment
+          ? "📷 Sent a photo"
+          : last.fileAttachment
+          ? `📎 ${last.fileAttachment.name}`
+          : last.text;
+        conv.lastTime = last.time;
+      } else {
+        conv.lastMessage = "";
       }
     }
 
@@ -558,16 +594,21 @@ class MessagesService {
     this.saveConversations(currentUser, isDemoMode, updated);
 
     if (!isDemoMode && supabaseSyncBridge.isLive() && currentUser?.id) {
-      void supabaseSyncBridge.sendDirectMessage({
-        id: msgId,
-        threadId: buildCanonicalThreadId(currentUser.id, peerId),
-        senderId: currentUser.id,
-        senderName: currentUser.full_name || currentUser.email || "UniCampus User",
-        recipientId: peerId,
-        recipientName: target.name,
-        body: text,
-        attachmentUrl: imageAttachment || fileAttachment?.url || null,
-      });
+      this.pendingSentIds.set(msgId, Date.now() + 10_000);
+      void supabaseSyncBridge
+        .sendDirectMessage({
+          id: msgId,
+          threadId: buildCanonicalThreadId(currentUser.id, peerId),
+          senderId: currentUser.id,
+          senderName: currentUser.full_name || currentUser.email || "UniCampus User",
+          recipientId: peerId,
+          recipientName: target.name,
+          body: text,
+          attachmentUrl: imageAttachment || fileAttachment?.url || null,
+        })
+        .finally(() => {
+          setTimeout(() => this.pendingSentIds.delete(msgId), 1000);
+        });
     }
 
     return updated;
@@ -737,6 +778,67 @@ class MessagesService {
     }
 
     return { conversations: updated, isNowPinned };
+  }
+
+  deleteMessage(
+    currentUser: Profile | null,
+    isDemoMode: boolean,
+    peerId: string,
+    messageId: string
+  ): { conversations: Conversation[]; deleted: boolean } {
+    if (isMaintenanceLockdownActive(currentUser?.role)) {
+      const reason = getMaintenanceLockdownReason();
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("unicampus:messenger-toast", { detail: reason })
+        );
+      }
+      return {
+        conversations: this.getConversations(currentUser, isDemoMode),
+        deleted: false,
+      };
+    }
+
+    const convs = this.getConversations(currentUser, isDemoMode);
+    let deleted = false;
+
+    const updated = convs.map((c) => {
+      if (c.id !== peerId) return c;
+      const targetMsg = c.messages.find((m) => m.id === messageId);
+      if (!targetMsg || targetMsg.sender !== "me") return c;
+      deleted = true;
+      const remaining = c.messages.filter((m) => m.id !== messageId);
+      const last = remaining[remaining.length - 1];
+      return {
+        ...c,
+        messages: remaining,
+        lastMessage: last ? last.text : "",
+        lastTime: last ? last.time : c.lastTime,
+        pinnedMessageId:
+          c.pinnedMessageId === messageId ? undefined : c.pinnedMessageId,
+      };
+    });
+
+    if (!deleted) {
+      return { conversations: convs, deleted: false };
+    }
+
+    this.pendingDeletedIds.set(messageId, Date.now() + 10_000);
+    this.saveConversations(currentUser, isDemoMode, updated);
+
+    if (
+      !isDemoMode &&
+      supabaseSyncBridge.isLive() &&
+      currentUser?.id &&
+      isUuid(peerId) &&
+      isUuid(messageId)
+    ) {
+      void supabaseSyncBridge.deleteDirectMessage(messageId).finally(() => {
+        setTimeout(() => this.pendingDeletedIds.delete(messageId), 1000);
+      });
+    }
+
+    return { conversations: updated, deleted: true };
   }
 }
 

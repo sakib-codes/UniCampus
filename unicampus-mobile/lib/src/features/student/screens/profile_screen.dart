@@ -2,17 +2,14 @@ import 'dart:math';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:qr_flutter/qr_flutter.dart';
 import '../../../core/i18n.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
-import '../../../widgets/common/uc_avatar.dart';
-import '../../../widgets/common/uc_badge.dart';
+import '../../../widgets/common/uc_academic_id_card.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
-import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
 import 'id_card_request_screen.dart';
@@ -334,9 +331,16 @@ class _ProfileScreenState extends State<ProfileScreen>
                             ? Transform(
                                 transform: Matrix4.identity()..rotateY(pi),
                                 alignment: Alignment.center,
-                                child: _buildCardBack(context, colors, user),
+                                child: UcAcademicIdCard(
+                                  user: user,
+                                  showFront: false,
+                                ),
                               )
-                            : _buildCardFront(context, colors, user),
+                            : UcAcademicIdCard(
+                                user: user,
+                                showFront: true,
+                                onAvatarTap: () => _pickAndUploadAvatar(user),
+                              ),
                       );
                     },
                   ),
@@ -473,421 +477,6 @@ class _ProfileScreenState extends State<ProfileScreen>
         );
       },
     ),
-    );
-  }
-
-  Widget _buildCardFront(
-      BuildContext context, AppColors colors, UserProfile user) {
-    final isAdmin = user.role == UserRole.admin;
-    final isDeptAdmin =
-        isAdmin && user.adminRole?.trim().toLowerCase() == 'dept_admin';
-    return UcCard(
-      padding: const EdgeInsets.all(AppSpacing.xl),
-      borderRadius: AppRadius.xl,
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      padding: const EdgeInsets.all(2),
-                      decoration: BoxDecoration(
-                        color: colors.brand,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            SupabaseService.instance.institutionShortName,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            SupabaseService.instance.institutionName
-                                .toUpperCase(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: colors.fg,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          Text(
-                            isAdmin
-                                ? (isDeptAdmin
-                                    ? 'DEPARTMENT ADMIN IDENTITY'
-                                    : 'ADMINISTRATION SMART IDENTITY')
-                                : 'STUDENT SMART IDENTITY',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: colors.brand,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.xs),
-              UcBadge(
-                label: 'VERIFIED',
-                variant: UcBadgeVariant.success,
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xl),
-
-          // Student Photo Avatar with Upload Trigger
-          Stack(
-            clipBehavior: Clip.none,
-            children: [
-              UcAvatar(
-                name: user.name,
-                imageUrl: user.avatarUrl,
-                size: 88,
-              ),
-              Positioned(
-                bottom: -7,
-                right: -7,
-                child: SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: Material(
-                    color: Colors.transparent,
-                    shape: const CircleBorder(),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () => _pickAndUploadAvatar(user),
-                      child: Center(
-                        child: Container(
-                          width: 30,
-                          height: 30,
-                          decoration: BoxDecoration(
-                            color: colors.brand,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: colors.surface, width: 2),
-                          ),
-                          child: _isUploadingAvatar
-                              ? const Padding(
-                                  padding: EdgeInsets.all(6),
-                                  child: UcLoadingIndicator.inline(
-                                    size: 16,
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(
-                                  Icons.camera_alt_outlined,
-                                  size: 14,
-                                  color: Colors.white,
-                                ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            user.name.isNotEmpty ? user.name : 'Campus Member',
-            style: TextStyle(
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              color: colors.fg,
-              letterSpacing: -0.3,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            isAdmin
-                ? (isDeptAdmin
-                    ? (user.department.isNotEmpty
-                        ? user.department
-                        : (user.departmentCode ?? 'Assigned Department'))
-                    : 'Central Administration')
-                : (user.department.isNotEmpty
-                    ? user.department
-                    : (user.departmentCode ?? '—')),
-            style: TextStyle(
-              fontSize: 13,
-              color: colors.fgMuted,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-
-          // Preserved Text Fixture
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            decoration: BoxDecoration(
-              color: colors.surface2,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: colors.line),
-            ),
-            child: Text(
-              isAdmin
-                  ? 'ADMIN ID: ${user.campusId.isNotEmpty ? user.campusId : '—'}'
-                  : 'STUDENT ID: ${user.campusId.isNotEmpty ? user.campusId : '—'}',
-              style: TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: colors.brand,
-                letterSpacing: 1.0,
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.xl),
-
-          // QR Code for Campus Gate
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: colors.line),
-            ),
-            child: QrImageView(
-              data: 'UNICAMPUS:ID:${user.campusId}:${user.id}',
-              version: QrVersions.auto,
-              size: 130.0,
-              backgroundColor: Colors.white,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            'Campus Gate & Library RFID Compliant',
-            style: TextStyle(fontSize: 12, color: colors.fgSubtle),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCardBack(
-      BuildContext context, AppColors colors, UserProfile user) {
-    return UcCard(
-      padding: const EdgeInsets.all(AppSpacing.xl),
-      borderRadius: AppRadius.xl,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      padding: const EdgeInsets.all(2),
-                      decoration: BoxDecoration(
-                        color: colors.brand,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Center(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            SupabaseService.instance.institutionShortName,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            SupabaseService.instance.institutionName
-                                .toUpperCase(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: colors.fg,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          Text(
-                            'LIBRARY & SERVICES ACCESS',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: colors.brand,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.xs),
-              UcBadge(
-                label: 'DIGITAL PASS',
-                variant: UcBadgeVariant.brand,
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xl),
-
-          // Library Barcode Visual
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: colors.line),
-            ),
-            child: Column(
-              children: [
-                SizedBox(
-                  height: 58,
-                  width: double.infinity,
-                  child: CustomPaint(
-                    painter: _BarcodePainter(),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '*LIB-${user.campusId.isNotEmpty ? user.campusId : '—'}*',
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 2.0,
-                    color: Colors.black,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-
-          // Metadata key-values
-          Container(
-            padding: const EdgeInsets.all(AppSpacing.md),
-            decoration: BoxDecoration(
-              color: colors.surface2,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border.all(color: colors.line),
-            ),
-            child: Column(
-              children: [
-                _buildCardInfoRow(
-                  'Cardholder Name',
-                  user.name.isNotEmpty ? user.name : 'Campus Member',
-                  colors,
-                ),
-                const SizedBox(height: 6),
-                _buildCardInfoRow(
-                  'Academic Year',
-                  (user.academicYear?.isNotEmpty == true)
-                      ? user.academicYear!
-                      : (user.batch?.isNotEmpty == true ? user.batch! : '—'),
-                  colors,
-                ),
-                const SizedBox(height: 6),
-                _buildCardInfoRow(
-                  'Account Status',
-                  user.accountStatus.isNotEmpty
-                      ? user.accountStatus.toUpperCase()
-                      : '—',
-                  colors,
-                ),
-                const SizedBox(height: 6),
-                _buildCardInfoRow(
-                  'Blood Group',
-                  (user.bloodGroup?.isNotEmpty == true)
-                      ? user.bloodGroup!
-                      : 'Not set',
-                  colors,
-                ),
-                const SizedBox(height: 6),
-                _buildCardInfoRow(
-                  'Emergency Phone',
-                  user.emergencyPhone ?? user.phone ?? 'Not provided',
-                  colors,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-
-          // Security & Issuing Notice
-          Text(
-            'This digital smart identity card is non-transferable and remains the official property of ${SupabaseService.instance.institutionName}.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 12,
-              color: colors.fgMuted,
-              height: 1.4,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCardInfoRow(String label, String value, AppColors colors) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: TextStyle(fontSize: 12, color: colors.fgMuted),
-        ),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.end,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: colors.fg,
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -1212,7 +801,8 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           if (onDelete != null)
             IconButton(
-              icon: Icon(Icons.delete_outline, size: 18, color: colors.danger),
+              style: ucDangerIconStyle(colors),
+              icon: const Icon(Icons.delete_outline, size: 18),
               tooltip: 'Remove Affiliation',
               onPressed: onDelete,
             ),
@@ -1374,42 +964,6 @@ class _ProfileScreenState extends State<ProfileScreen>
       ],
     );
   }
-}
-
-class _BarcodePainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.black
-      ..strokeWidth = 1.0;
-
-    // Pattern of barcode line widths (1, 2, 3, 4)
-    final pattern = [
-      3, 1, 2, 4, 1, 3, 1, 2, 1, 4, 2, 1, 3, 1, 2, 4, 1, 2, 3, 1,
-      4, 1, 2, 3, 1, 4, 1, 2, 1, 3, 2, 1, 4, 1, 3, 2, 1, 4, 1, 2,
-      1, 3, 2, 4, 1, 2, 3, 1, 4, 1, 2, 3, 1, 4, 2, 1, 3, 1, 2, 4,
-    ];
-
-    double currentX = 8.0;
-    final totalWidth = size.width - 16.0;
-    final step = totalWidth / pattern.length;
-
-    for (int i = 0; i < pattern.length; i++) {
-      if (i % 2 == 0) {
-        final barWidth = pattern[i] * (step / 3.5);
-        paint.strokeWidth = barWidth;
-        canvas.drawLine(
-          Offset(currentX, 0),
-          Offset(currentX, size.height),
-          paint,
-        );
-      }
-      currentX += step;
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _AddAffiliationSheet extends StatefulWidget {

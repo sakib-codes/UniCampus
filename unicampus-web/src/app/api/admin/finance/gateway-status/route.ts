@@ -151,6 +151,17 @@ export async function GET(req: NextRequest) {
       ? "live"
       : "sandbox";
 
+    const moneybagBaseUrl =
+      process.env.MONEYBAG_BASE_URL || "https://sandbox.api.moneybag.com.bd";
+    const moneybagMerchantId = process.env.MONEYBAG_MERCHANT_ID;
+    const moneybagApiKey = process.env.MONEYBAG_API_KEY;
+    const moneybagConfigured = Boolean(moneybagApiKey);
+    const moneybagMode: "unconfigured" | "sandbox" | "live" = !moneybagConfigured
+      ? "unconfigured"
+      : moneybagBaseUrl.toLowerCase().includes("sandbox")
+      ? "sandbox"
+      : "live";
+
     const sandboxAllowed =
       process.env.NODE_ENV !== "production" ||
       process.env.ALLOW_SANDBOX_PAYMENTS === "true";
@@ -166,6 +177,15 @@ export async function GET(req: NextRequest) {
           configured: sslConfigured,
           mode: sslMode,
           maskedStoreId: sslConfigured ? maskValue(sslStoreId, 4, 3) : null,
+        },
+        moneybag: {
+          configured: moneybagConfigured,
+          mode: moneybagMode,
+          maskedMerchantId: moneybagMerchantId
+            ? maskValue(moneybagMerchantId, 4, 4)
+            : moneybagConfigured
+            ? maskValue(moneybagApiKey, 4, 4)
+            : null,
         },
         sandboxAllowed,
         isLiveMode: isSupabaseConfigured(),

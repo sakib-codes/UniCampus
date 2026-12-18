@@ -507,11 +507,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   void _showMessage(String message, {bool isError = false}) {
     if (!mounted) return;
+    final colors = context.appColors;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor:
-            isError ? const Color(0xFFE5484D) : const Color(0xFF10B981),
+        backgroundColor: isError ? colors.danger : colors.success,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),

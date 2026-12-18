@@ -182,7 +182,7 @@ const UserTableRow = React.memo(function UserTableRow({
                   type="button"
                   onClick={() => onApprove?.(user)}
                   title="Approve User"
-                  className="px-2 py-1 rounded-lg bg-success hover:bg-success/90 text-on-brand text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="px-2.5 py-1 rounded-lg bg-success-light hover:bg-success/15 text-success border border-success/25 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 >
                   <Check className="w-3 h-3" />
                   <span>Approve</span>
@@ -193,7 +193,7 @@ const UserTableRow = React.memo(function UserTableRow({
                   type="button"
                   onClick={() => onReject?.(user)}
                   title="Reject with Reason"
-                  className="px-2 py-1 rounded-lg bg-danger hover:bg-danger/90 text-on-brand text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  className="px-2.5 py-1 rounded-lg bg-danger-light hover:bg-danger/15 text-danger border border-danger/25 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                 >
                   <X className="w-3 h-3" />
                   <span>Reject</span>
@@ -465,7 +465,7 @@ const UserMobileCard = React.memo(function UserMobileCard({
             <button
               type="button"
               onClick={() => onApprove?.(user)}
-              className="flex-1 min-h-[36px] rounded-lg bg-success hover:bg-success/90 text-on-brand text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+              className="flex-1 min-h-[36px] rounded-lg bg-success-light hover:bg-success/15 text-success border border-success/25 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Approve</span>
@@ -475,7 +475,7 @@ const UserMobileCard = React.memo(function UserMobileCard({
             <button
               type="button"
               onClick={() => onReject?.(user)}
-              className="flex-1 min-h-[36px] rounded-lg bg-danger hover:bg-danger/90 text-on-brand text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+              className="flex-1 min-h-[36px] rounded-lg bg-danger-light hover:bg-danger/15 text-danger border border-danger/25 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
             >
               <X className="w-3.5 h-3.5" />
               <span>Reject</span>

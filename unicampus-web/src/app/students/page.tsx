@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { Tabs } from "@/components/ui/Tabs";
 import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
 import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { resolveProgramTerminology } from "@/lib/programTerminology";
@@ -452,34 +453,28 @@ export default function StudentsPage() {
             )}
           </div>
 
-          <div className="w-full md:w-auto flex items-center overflow-x-auto p-1 rounded-xl bg-surface-2 border border-line gap-1">
-            {filterTabs.map((tab) => {
-              const isActive = activeFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveFilter(tab.id);
-                    setCurrentPage(1);
-                  }}
-                  className={`min-h-[44px] px-3.5 py-1.5 rounded-lg text-xs font-medium tracking-tight transition-colors shrink-0 cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                    isActive
-                      ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                      : "text-fg-muted hover:text-fg"
-                  }`}
-                >
-                  {tab.id === "active" && (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full bg-success"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+          <Tabs
+            tabs={filterTabs.map((tab) => ({
+              id: tab.id,
+              label: tab.label,
+              icon:
+                tab.id === "active" ? (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-success"
+                    aria-hidden="true"
+                  />
+                ) : undefined,
+            }))}
+            value={activeFilter}
+            onChange={(id) => {
+              setActiveFilter(id as typeof activeFilter);
+              setCurrentPage(1);
+            }}
+            layoutId="students-filter-tabs"
+            size="md"
+            ariaLabel="Filter students"
+            className="w-full md:w-auto"
+          />
         </section>
       </div>
 

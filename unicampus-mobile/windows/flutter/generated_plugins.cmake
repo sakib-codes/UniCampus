@@ -4,6 +4,8 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   app_links
+  audioplayers_windows
+  firebase_core
   flutter_secure_storage_windows
   flutter_webrtc
   url_launcher_windows

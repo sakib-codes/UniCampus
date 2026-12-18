@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
   CreditCard,
   Percent,
   ShieldCheck,
@@ -16,16 +15,7 @@ import {
 import { Badge } from "@/components/ui/Badge";
 
 export function PaymentMethodsGuideTab() {
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [isCredentialsOpen, setIsCredentialsOpen] = useState(true);
-
-  const copyText = (key: string, text: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 2000);
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -203,131 +193,21 @@ export function PaymentMethodsGuideTab() {
         </button>
 
         {isCredentialsOpen && (
-          <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-5 bg-surface text-xs">
-            {/* bKash Test Credentials */}
-            <div className="p-4 rounded-xl border border-line bg-surface-2/40 space-y-3">
+          <div className="p-5 bg-surface text-xs">
+            <div className="p-4 rounded-xl border border-line bg-surface-2/40 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-fg">bKash Sandbox Test Data</span>
+                <span className="font-semibold text-fg">Moneybag Sandbox Hosted Checkout</span>
                 <Badge variant="brand" appearance="soft" className="text-[10px]">
-                  Verified Sandbox
+                  API v2 Sandbox
                 </Badge>
               </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
-                  <span className="text-fg-muted">Test Wallet Number:</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-medium text-fg">01770771960</span>
-                    <button
-                      type="button"
-                      aria-label="Copy bKash wallet number"
-                      onClick={() => copyText("bkash-wallet", "01770771960")}
-                      className="text-fg-muted hover:text-brand cursor-pointer p-0.5"
-                    >
-                      {copiedKey === "bkash-wallet" ? (
-                        <Check className="w-3.5 h-3.5 text-success" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
-                  <span className="text-fg-muted">Sandbox Test OTP:</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-medium text-fg">123456</span>
-                    <button
-                      type="button"
-                      aria-label="Copy bKash test OTP"
-                      onClick={() => copyText("bkash-otp", "123456")}
-                      className="text-fg-muted hover:text-brand cursor-pointer p-0.5"
-                    >
-                      {copiedKey === "bkash-otp" ? (
-                        <Check className="w-3.5 h-3.5 text-success" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
-                  <span className="text-fg-muted">Sandbox Test PIN:</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-medium text-fg">12121</span>
-                    <button
-                      type="button"
-                      aria-label="Copy bKash test PIN"
-                      onClick={() => copyText("bkash-pin", "12121")}
-                      className="text-fg-muted hover:text-brand cursor-pointer p-0.5"
-                    >
-                      {copiedKey === "bkash-pin" ? (
-                        <Check className="w-3.5 h-3.5 text-success" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* SSLCommerz Test Credentials */}
-            <div className="p-4 rounded-xl border border-line bg-surface-2/40 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-fg">SSLCommerz Sandbox Test Card</span>
-                <Badge variant="brand" appearance="soft" className="text-[10px]">
-                  Visa / Mastercard
-                </Badge>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
-                  <span className="text-fg-muted">Card Number:</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-medium text-fg">
-                      4012 8888 8888 1881
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Copy test card number"
-                      onClick={() => copyText("card-num", "4012888888881881")}
-                      className="text-fg-muted hover:text-brand cursor-pointer p-0.5"
-                    >
-                      {copiedKey === "card-num" ? (
-                        <Check className="w-3.5 h-3.5 text-success" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
-                  <span className="text-fg-muted">Expiry / CVV:</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-medium text-fg">12/28 • 123</span>
-                    <button
-                      type="button"
-                      aria-label="Copy expiry and cvv"
-                      onClick={() => copyText("card-exp", "12/28 123")}
-                      className="text-fg-muted hover:text-brand cursor-pointer p-0.5"
-                    >
-                      {copiedKey === "card-exp" ? (
-                        <Check className="w-3.5 h-3.5 text-success" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between p-2 rounded-lg bg-surface border border-line">
-                  <span className="text-fg-muted">Cardholder Name:</span>
-                  <span className="font-medium text-fg">Student Name</span>
-                </div>
-              </div>
+              <p className="text-fg-muted leading-relaxed">
+                Click <strong>Pay via Moneybag</strong> on any unpaid invoice to open
+                Moneybag&apos;s hosted sandbox checkout page. You can test Cards, MFS
+                (bKash / Nagad / Rocket), or Net Banking directly on Moneybag&apos;s
+                sandbox UI. UniCampus verifies the transaction server-side before issuing
+                your official receipt.
+              </p>
             </div>
           </div>
         )}

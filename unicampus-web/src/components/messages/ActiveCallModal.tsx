@@ -20,6 +20,7 @@ interface ActiveCallModalProps {
   onAccept: () => void;
   onReject: () => void;
   onEndCall: () => void;
+  onDismissEnded?: () => void;
   onToggleMute: () => void;
   onToggleScreenShare: () => void;
 }
@@ -29,13 +30,15 @@ export const ActiveCallModal = memo(function ActiveCallModal({
   onAccept,
   onReject,
   onEndCall,
+  onDismissEnded,
   onToggleMute,
   onToggleScreenShare,
 }: ActiveCallModalProps) {
   const [callDuration, setCallDuration] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const isOpen = callState.phase !== "idle" && callState.phase !== "ended";
+  const isEnded = callState.phase === "ended";
+  const isOpen = callState.phase !== "idle";
   const activeScreenStream =
     callState.remoteScreenStream || callState.localScreenStream;
   const hasScreenStream = Boolean(activeScreenStream);
@@ -67,6 +70,8 @@ export const ActiveCallModal = memo(function ActiveCallModal({
         return "Connecting...";
       case "connected":
         return `${hasScreenStream ? "Screen Share" : "Audio Call"} • ${formatTimer(callDuration)}`;
+      case "ended":
+        return callState.error || "Call ended";
       default:
         return "Audio Call";
     }
@@ -81,12 +86,28 @@ export const ActiveCallModal = memo(function ActiveCallModal({
   return (
     <Modal
       open={isOpen}
-      onClose={callState.phase === "ringing_in" ? onReject : onEndCall}
+      onClose={
+        isEnded
+          ? onDismissEnded ?? onEndCall
+          : callState.phase === "ringing_in"
+          ? onReject
+          : onEndCall
+      }
       className={hasScreenStream ? "max-w-3xl" : "max-w-md"}
       bodyClassName="p-0 overflow-hidden text-center"
       title={
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-success-light text-success text-xs font-sans font-semibold tabular-nums">
-          <span className="w-2 h-2 rounded-full bg-success" />
+        <span
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-sans font-semibold tabular-nums ${
+            isEnded
+              ? "bg-danger-light text-danger"
+              : "bg-success-light text-success"
+          }`}
+        >
+          <span
+            className={`w-2 h-2 rounded-full ${
+              isEnded ? "bg-danger" : "bg-success"
+            }`}
+          />
           <span>{statusLabel}</span>
         </span>
       }
@@ -141,6 +162,8 @@ export const ActiveCallModal = memo(function ActiveCallModal({
                   ? "Waiting for answer..."
                   : callState.phase === "connecting"
                   ? "Establishing encrypted audio channel..."
+                  : isEnded
+                  ? callState.error || "Call ended"
                   : "Connected • WebRTC Audio"}
               </p>
 
@@ -154,7 +177,16 @@ export const ActiveCallModal = memo(function ActiveCallModal({
 
           {/* Bottom Call Controls (Audio + Screen Share Only — No Video Call) */}
           <div className="p-4 bg-surface-2 border-t border-line flex items-center justify-center gap-4">
-            {callState.phase === "ringing_in" ? (
+            {isEnded ? (
+              <button
+                type="button"
+                onClick={onDismissEnded ?? onEndCall}
+                className="h-11 px-6 rounded-full bg-surface hover:bg-surface-2 text-fg border border-line font-semibold text-sm cursor-pointer transition-colors"
+                aria-label="Close call dialog"
+              >
+                Close
+              </button>
+            ) : callState.phase === "ringing_in" ? (
               <>
                 <button
                   type="button"

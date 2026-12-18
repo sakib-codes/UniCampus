@@ -248,7 +248,7 @@ button, [role="button"], a, input, select, textarea, [role="tablist"] {
 }
 
 /* Focus indicator — reserve offset outline for non-input controls so inputs never show a double focus ring */
-:where(a, button, [role="button"], [tabindex]):focus-visible {
+:where(a, button, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
 }
@@ -321,11 +321,9 @@ select:-webkit-autofill {
 @keyframes ucTabEnter {
   0% {
     opacity: 0;
-    transform: translateY(4px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 

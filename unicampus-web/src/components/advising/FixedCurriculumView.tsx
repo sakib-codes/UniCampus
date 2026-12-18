@@ -3,12 +3,10 @@
 import React from "react";
 import {
   BookOpen,
-  CheckCircle2,
   Clock,
   Lock,
   MapPin,
   Printer,
-  ShieldCheck,
   User,
 } from "lucide-react";
 import {
@@ -18,6 +16,7 @@ import {
   MotionItem,
   MotionSection,
   MotionStagger,
+  PageHeader,
 } from "@/components/ui";
 import { formatYearSemester } from "@/lib/canonicalCampus";
 import { resolveReligionSubjectTitle } from "@/lib/gradingEngine";
@@ -44,7 +43,7 @@ export function FixedCurriculumView({
   courses,
   studentName,
   studentId,
-  departmentName,
+  departmentName: _departmentName,
   departmentCode,
   semesterName,
   programName,
@@ -66,67 +65,35 @@ export function FixedCurriculumView({
 
   return (
     <div className="w-full space-y-6 pb-16">
-      {/* Studio Header */}
+      {/* Clean Page Header */}
       <MotionSection>
-        <section className="rounded-[20px] bg-surface border border-line p-5 sm:p-6 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <Badge variant="brand">
-                  <Lock className="w-3 h-3" />
-                  <span>Fixed Curriculum</span>
-                </Badge>
-                <Badge variant="success">
-                  <CheckCircle2 className="w-3 h-3" />
-                  <span>Auto-Enrolled</span>
-                </Badge>
-                <span className="text-xs font-medium text-fg-muted">
-                  {termDisplay} • {departmentCode}
-                </span>
-              </div>
-
-              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-fg">
-                {pageTitle}
-              </h1>
-              <p className="text-xs sm:text-sm text-fg-muted">
-                {programName} — {departmentName}
-                {sectionName ? ` • ${sectionName}` : ""}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="space-y-4">
+          <PageHeader
+            title={pageTitle}
+            description={`${programName} · ${departmentCode} · ${termDisplay}${sectionName ? ` · ${sectionName}` : ""}`}
+            actions={
               <Button
                 type="button"
-                variant="primary"
+                variant="secondary"
                 size="md"
                 onClick={onOpenSlip}
                 disabled={courses.length === 0}
                 leftIcon={<Printer className="w-4 h-4" />}
-                className="min-h-[44px] font-semibold"
               >
-                Print Enrollment / Syllabus Slip
+                Print Syllabus
               </Button>
-            </div>
-          </div>
+            }
+          />
 
-          {/* Auto-Enrollment Policy Banner */}
-          <div className="p-3.5 rounded-xl bg-brand-soft/60 border border-brand/25 flex items-start gap-3 text-xs text-fg">
-            <ShieldCheck className="w-4 h-4 text-brand shrink-0 mt-0.5" />
-            <div className="space-y-0.5 leading-relaxed">
-              <p className="font-semibold text-fg">
-                Closed-Credit Auto-Enrollment Active
-              </p>
-              <p className="text-fg-muted">
-                You are automatically enrolled in all{" "}
-                <strong className="text-fg tabular-nums">{courses.length}</strong>{" "}
-                prescribed {coursePluralLower} for{" "}
-                <strong className="text-fg">{termDisplay}</strong>. Under this
-                program&apos;s fixed curriculum policy, students cannot add, drop, or
-                take fewer or more {coursePluralLower} than the official term design.
-              </p>
-            </div>
+          <div className="px-4 py-2.5 rounded-xl bg-surface border border-line flex items-center gap-2.5 text-xs text-fg-muted">
+            <Lock className="w-3.5 h-3.5 text-fg-subtle shrink-0" aria-hidden="true" />
+            <span>
+              Fixed curriculum: all{" "}
+              <strong className="font-medium text-fg tabular-nums">{courses.length}</strong>{" "}
+              {termDisplay} {coursePluralLower} are auto-enrolled.
+            </span>
           </div>
-        </section>
+        </div>
       </MotionSection>
 
       {/* Summary Strip */}

@@ -328,7 +328,7 @@ export default function TeacherAssignmentsPage() {
                     disabled={isMaintenanceLocked}
                     onClick={() => handleDelete(asg.id, asg.title)}
                     aria-label={`Delete ${asg.title}`}
-                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-danger/80 hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 self-start"
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0 self-start"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

@@ -334,11 +334,8 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
                       ),
                       if (_canDelete(mat))
                         IconButton(
-                          constraints: const BoxConstraints(
-                            minWidth: 44,
-                            minHeight: 44,
-                          ),
-                          icon: Icon(Icons.delete_outline, color: colors.danger),
+                          style: ucDangerIconStyle(colors),
+                          icon: const Icon(Icons.delete_outline, size: 18),
                           tooltip: 'Delete Material',
                           onPressed: () => _deleteMaterial(mat),
                         ),

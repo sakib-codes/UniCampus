@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { MessageSquare } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Toast } from "@/components/ui/Toast";
@@ -90,8 +90,6 @@ export default function MessagesPage() {
   const [isDraggingLeft, setIsDraggingLeft] = useState(false);
   const [isDraggingRight, setIsDraggingRight] = useState(false);
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-
   // Hydrate conversations from shared messagesService + Supabase Realtime
   useEffect(() => {
     void adminService.hydrateFromSupabase().then(() => {
@@ -138,10 +136,6 @@ export default function MessagesPage() {
       conversations.find((c) => c.id === activeConvId) || conversations[0] || null
     );
   }, [conversations, activeConvId]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [activeConv?.messages, isTyping]);
 
   const handleSendMessage = useCallback(
     (
@@ -345,6 +339,49 @@ export default function MessagesPage() {
         open: true,
         tone: "success",
         message: isNowPinned ? "Message pinned to thread." : "Message unpinned.",
+      });
+    },
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
+  );
+
+  const handleCopyMessage = useCallback((msg: MessageItem) => {
+    const textToCopy =
+      msg.text?.trim() ||
+      msg.fileAttachment?.name ||
+      msg.imageAttachment ||
+      "";
+    if (!textToCopy) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(textToCopy);
+    }
+    setActiveReactionMessageId(null);
+    setToast({
+      open: true,
+      tone: "success",
+      message: "Message copied to clipboard.",
+    });
+  }, []);
+
+  const handleDeleteMessage = useCallback(
+    (messageId: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
+      if (!activeConv) return;
+      const { conversations: updated, deleted } = messagesService.deleteMessage(
+        currentUser,
+        isDemoMode,
+        activeConv.id,
+        messageId
+      );
+      setActiveReactionMessageId(null);
+      if (!deleted) return;
+      setConversations(updated);
+      setToast({
+        open: true,
+        tone: "success",
+        message: "Message deleted.",
       });
     },
     [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
@@ -625,11 +662,12 @@ export default function MessagesPage() {
           isTyping={isTyping}
           activeReactionMessageId={activeReactionMessageId}
           playingVoiceId={playingVoiceId}
-          messagesEndRef={messagesEndRef}
           onHoverReaction={setActiveReactionMessageId}
           onToggleReaction={handleToggleReaction}
           onReplyTo={setReplyingToMessage}
           onTogglePin={handleTogglePinMessage}
+          onCopyMessage={handleCopyMessage}
+          onDeleteMessage={handleDeleteMessage}
           onPlayVoice={setPlayingVoiceId}
           onOpenLightbox={setLightboxImage}
         />

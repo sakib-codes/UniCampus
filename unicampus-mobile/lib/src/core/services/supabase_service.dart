@@ -1371,6 +1371,11 @@ class SupabaseService {
     await c.from('direct_messages').update(updates).eq('id', messageId);
   }
 
+  Future<void> deleteDirectMessage(String messageId) async {
+    final c = _requireClient();
+    await c.from('direct_messages').delete().eq('id', messageId);
+  }
+
   Future<List<Map<String, dynamic>>> fetchStudentInvoices({
     String? studentProfileId,
   }) async {
@@ -1413,6 +1418,7 @@ class SupabaseService {
   };
 
   static const Set<String> allowedPaymentMethods = {
+    'Moneybag',
     'bKash',
     'SSLCommerz',
     'Nagad',
@@ -1470,6 +1476,8 @@ class SupabaseService {
         lowerMethod == 'bank_transfer' ||
         lowerMethod == 'counter') {
       normalizedMethod = 'Bank Transfer';
+    } else if (lowerMethod == 'moneybag') {
+      normalizedMethod = 'Moneybag';
     } else if (lowerMethod == 'bkash') {
       normalizedMethod = 'bKash';
     } else if (lowerMethod == 'sslcommerz' ||
@@ -3832,6 +3840,89 @@ class SupabaseService {
       if (response.statusCode >= 400) {
         throw StateError(
           (map['error'] ?? 'Portal API HTTP ${response.statusCode}').toString(),
+        );
+      }
+      return map;
+    } finally {
+      httpClient.close(force: true);
+    }
+  }
+
+  /// Initializes a server-side Moneybag hosted checkout session via the
+  /// UniCampus Portal API (`POST /api/payments/moneybag/init`).
+  Future<Map<String, dynamic>> initMoneybagCheckout({
+    required double amount,
+    required String invoiceNo,
+    String? invoiceUuid,
+    String? studentProfileId,
+    String? studentId,
+    String? studentName,
+    String? studentEmail,
+    String? departmentName,
+    String? semesterName,
+    String? baseUrlOverride,
+  }) async {
+    final rawBase = (baseUrlOverride ?? '').trim().isNotEmpty
+        ? baseUrlOverride!.trim().replaceAll(RegExp(r'/+$'), '')
+        : apiBaseUrl;
+    if (rawBase.isEmpty) {
+      throw StateError(
+        'Portal API base URL (UNICAMPUS_API_BASE_URL) is not configured.',
+      );
+    }
+
+    final uri = Uri.tryParse('$rawBase/api/payments/moneybag/init');
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw ArgumentError(
+        'Invalid Portal API URL: $rawBase/api/payments/moneybag/init',
+      );
+    }
+
+    final httpClient = HttpClient();
+    try {
+      final request =
+          await httpClient.postUrl(uri).timeout(const Duration(seconds: 15));
+      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final token = currentSession?.accessToken;
+      if (token != null && token.isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+
+      request.add(
+        utf8.encode(
+          jsonEncode({
+            'amount': amount,
+            'invoiceId': invoiceNo,
+            if (invoiceUuid != null && invoiceUuid.isNotEmpty)
+              'invoiceUuid': invoiceUuid,
+            if (studentProfileId != null && studentProfileId.isNotEmpty)
+              'studentProfileId': studentProfileId,
+            if (studentId != null && studentId.isNotEmpty)
+              'studentId': studentId,
+            if (studentName != null && studentName.isNotEmpty)
+              'studentName': studentName,
+            if (studentEmail != null && studentEmail.isNotEmpty)
+              'studentEmail': studentEmail,
+            if (departmentName != null && departmentName.isNotEmpty)
+              'departmentName': departmentName,
+            if (semesterName != null && semesterName.isNotEmpty)
+              'semesterName': semesterName,
+          }),
+        ),
+      );
+
+      final response =
+          await request.close().timeout(const Duration(seconds: 15));
+      final rawText = await utf8.decodeStream(response);
+      final decoded = rawText.trim().isNotEmpty ? jsonDecode(rawText) : null;
+      final map = decoded is Map
+          ? Map<String, dynamic>.from(decoded)
+          : <String, dynamic>{};
+
+      if (response.statusCode >= 400) {
+        throw StateError(
+          (map['error'] ?? 'Moneybag init HTTP ${response.statusCode}').toString(),
         );
       }
       return map;

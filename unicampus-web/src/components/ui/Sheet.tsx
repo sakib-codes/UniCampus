@@ -174,7 +174,7 @@ export function Sheet({
                 type="button"
                 onClick={onClose}
                 aria-label="Close panel"
-                className="min-w-[44px] min-h-[44px] -mt-1 -mr-2 rounded-xl inline-flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer shrink-0"
+                className="min-w-[44px] min-h-[44px] -mt-1 -mr-2 rounded-xl inline-flex items-center justify-center bg-surface-2/70 text-fg-muted border border-line/60 hover:bg-danger-light hover:text-danger hover:border-danger/25 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>

@@ -82,24 +82,26 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
   }
 
   Color get _strengthColor {
+    final colors = context.appColors;
     switch (_strengthTier) {
       case 1:
-        return const Color(0xFFE5484D);
+        return colors.danger;
       case 2:
-        return const Color(0xFFB45309);
+        return colors.warning;
       case 3:
-        return const Color(0xFF10B981);
+        return colors.success;
       default:
-        return const Color(0xFF94A3B8);
+        return colors.fgSubtle;
     }
   }
 
   void _showError(String message) {
     if (!mounted) return;
+    final colors = context.appColors;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        backgroundColor: const Color(0xFFE5484D),
+        backgroundColor: colors.danger,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
@@ -327,15 +329,14 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                           vertical: 16,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE2F4EE),
+                          color: colors.successSoft,
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                            color:
-                                const Color(0xFF10B981).withValues(alpha: 0.3),
+                            color: colors.success.withValues(alpha: 0.3),
                             width: 1,
                           ),
                         ),
-                        child: const Row(
+                        child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Flexible(
@@ -343,7 +344,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
                                 '✓  Password reset successfully!',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  color: Color(0xFF0F766E),
+                                  color: colors.success,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 13,
                                 ),

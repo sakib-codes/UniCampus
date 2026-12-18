@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -40,6 +41,40 @@ class PushNotificationService extends ChangeNotifier {
   RealtimeChannel? _channel;
   final Set<String> _seenIds = <String>{};
   void Function(Map<String, dynamic> notification)? _onNotificationReceived;
+  void Function(Map<String, dynamic> payload)? _onNotificationTapped;
+  Map<String, dynamic>? _pendingLaunchPayload;
+
+  Map<String, dynamic> _parsePayload(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const {};
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map<String, dynamic>) return decoded;
+        if (decoded is Map) {
+          return decoded.map((k, v) => MapEntry(k.toString(), v));
+        }
+      } catch (_) {}
+    }
+    return {'category': trimmed};
+  }
+
+  void handleExternalTap(Map<String, dynamic> data) {
+    if (data.isEmpty) return;
+    final normalized = data.map((k, v) => MapEntry(k.toString(), v));
+    final handler = _onNotificationTapped;
+    if (handler != null) {
+      handler(normalized);
+    } else {
+      _pendingLaunchPayload = normalized;
+    }
+  }
+
+  void _handleNotificationResponse(NotificationResponse response) {
+    final parsed = _parsePayload(response.payload);
+    if (parsed.isEmpty) return;
+    handleExternalTap(parsed);
+  }
 
   Future<void> _ensureLocalNotificationsReady() async {
     if (_initialized) return;
@@ -52,11 +87,32 @@ class PushNotificationService extends ChangeNotifier {
         iOS: darwinInit,
         macOS: darwinInit,
       );
-      await _notifications.initialize(settings: initSettings);
-      await _notifications
+      await _notifications.initialize(
+        settings: initSettings,
+        onDidReceiveNotificationResponse: _handleNotificationResponse,
+      );
+      final launchDetails =
+          await _notifications.getNotificationAppLaunchDetails();
+      if (launchDetails?.didNotificationLaunchApp == true) {
+        final parsed =
+            _parsePayload(launchDetails?.notificationResponse?.payload);
+        if (parsed.isNotEmpty) {
+          _pendingLaunchPayload = parsed;
+        }
+      }
+      final androidPlugin = _notifications
           .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin>()
-          ?.requestNotificationsPermission();
+              AndroidFlutterLocalNotificationsPlugin>();
+      await androidPlugin?.requestNotificationsPermission();
+      await androidPlugin?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          'unicampus_alerts',
+          'UniCampus Alerts',
+          description:
+              'Targeted, group, and campus-wide UniCampus push notifications',
+          importance: Importance.high,
+        ),
+      );
     } catch (_) {}
   }
 
@@ -64,9 +120,17 @@ class PushNotificationService extends ChangeNotifier {
   Future<void> start({
     required UserProfile user,
     void Function(Map<String, dynamic> notification)? onNotificationReceived,
+    void Function(Map<String, dynamic> payload)? onNotificationTapped,
   }) async {
     _onNotificationReceived = onNotificationReceived;
+    _onNotificationTapped = onNotificationTapped;
     await _ensureLocalNotificationsReady();
+
+    final pending = _pendingLaunchPayload;
+    if (pending != null && _onNotificationTapped != null) {
+      _pendingLaunchPayload = null;
+      Future.microtask(() => _onNotificationTapped?.call(pending));
+    }
 
     final supabase = SupabaseService.instance;
     final client = supabase.client;
@@ -99,12 +163,27 @@ class PushNotificationService extends ChangeNotifier {
             final title = (row['title'] ?? 'UniCampus Alert').toString();
             final body = (row['body'] ?? '').toString();
             final category = (row['category'] ?? 'general').toString();
+            final payloadJson = jsonEncode({
+              'category': category,
+              if (row['action_url'] != null)
+                'action_url': row['action_url'].toString(),
+              if (row['route'] != null) 'route': row['route'].toString(),
+              if (row['target_route'] != null)
+                'route': row['target_route'].toString(),
+              if (row['reference_id'] != null)
+                'reference_id': row['reference_id'].toString(),
+              if (row['conversation_id'] != null)
+                'conversation_id': row['conversation_id'].toString(),
+              if (row['sender_id'] != null)
+                'sender_id': row['sender_id'].toString(),
+              'title': title,
+            });
 
             _showNativeNotification(
               id: id.hashCode & 0x7fffffff,
               title: title,
               body: body,
-              category: category,
+              payload: payloadJson,
             );
             _onNotificationReceived?.call(row);
             notifyListeners();
@@ -173,7 +252,7 @@ class PushNotificationService extends ChangeNotifier {
     required int id,
     required String title,
     required String body,
-    required String category,
+    required String payload,
   }) async {
     await _ensureLocalNotificationsReady();
     try {
@@ -200,7 +279,7 @@ class PushNotificationService extends ChangeNotifier {
         title: title,
         body: body,
         notificationDetails: details,
-        payload: category,
+        payload: payload,
       );
     } catch (_) {}
   }
@@ -253,7 +332,11 @@ class PushNotificationService extends ChangeNotifier {
         id: DateTime.now().millisecondsSinceEpoch & 0x7fffffff,
         title: title,
         body: body,
-        category: category,
+        payload: jsonEncode({
+          'category': category,
+          'action_url': ?actionUrl,
+          'title': title,
+        }),
       );
       return true;
     }

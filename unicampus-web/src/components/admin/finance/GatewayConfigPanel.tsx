@@ -2,8 +2,6 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  Smartphone,
-  ShieldCheck,
   Building,
   CheckCircle2,
   RefreshCw,
@@ -33,6 +31,11 @@ interface GatewayStatusPayload {
     mode: "unconfigured" | "sandbox" | "live";
     maskedStoreId: string | null;
   };
+  moneybag?: {
+    configured: boolean;
+    mode: "unconfigured" | "sandbox" | "live";
+    maskedMerchantId: string | null;
+  };
   sandboxAllowed: boolean;
   isLiveMode: boolean;
 }
@@ -60,7 +63,7 @@ export function GatewayConfigPanel({
   const [statusError, setStatusError] = useState<string | null>(null);
 
   // Demo-only Test Checkout Form State
-  const [selectedGateway, setSelectedGateway] = useState<"bKash" | "SSLCommerz">("bKash");
+  const [selectedGateway, setSelectedGateway] = useState<"Moneybag">("Moneybag");
   const [testStudentName, setTestStudentName] = useState("");
   const [testStudentId, setTestStudentId] = useState("");
   const [testDept, setTestDept] = useState(departments[0]?.name || "");
@@ -156,33 +159,15 @@ export function GatewayConfigPanel({
         gateway: selectedGateway,
         mode: "demo_sandbox",
         httpStatus: 200,
-        webhookUrl:
-          selectedGateway === "bKash"
-            ? "/api/payments/bkash/callback"
-            : "/api/payments/sslcommerz/callback",
-        ipnPayload:
-          selectedGateway === "bKash"
-            ? {
-                statusCode: "0000",
-                statusMessage: "Successful",
-                paymentID: `BKASH-DEMO-${Math.floor(100000000 + Math.random() * 900000000)}`,
-                trxID: generatedTrxId,
-                amount: `${amountNum}.00`,
-                currency: "BDT",
-                intent: "sale",
-                paymentExecuteTime: new Date().toISOString(),
-                merchantInvoiceNumber: `INV-${randomReceipt}`,
-              }
-            : {
-                status: "VALID",
-                tran_id: generatedTrxId,
-                val_id: `SSL-DEMO-${Math.floor(10000000 + Math.random() * 90000000)}`,
-                amount: `${amountNum}.00`,
-                card_type: "BKASH-BKash",
-                store_id: "demo_store",
-                bank_tran_id: `BAN-${randomHex}`,
-                status_code: "200",
-              },
+        webhookUrl: "/api/payments/moneybag/callback",
+        ipnPayload: {
+          status: "SUCCESS",
+          verified: true,
+          transaction_id: generatedTrxId,
+          amount: `${amountNum}.00`,
+          currency: "BDT",
+          payment_method: "Moneybag",
+        },
       };
 
       setSimulationLog({
@@ -196,8 +181,7 @@ export function GatewayConfigPanel({
     }, 450);
   };
 
-  const bkashCount = transactions.filter((t) => t.payment_method === "bKash").length;
-  const sslCount = transactions.filter((t) => t.payment_method === "SSLCommerz").length;
+  const moneybagCount = transactions.filter((t) => t.payment_method === "Moneybag").length;
 
   const renderGatewayBadge = (
     info?: { configured: boolean; mode: "unconfigured" | "sandbox" | "live" }
@@ -263,108 +247,58 @@ export function GatewayConfigPanel({
       )}
 
       {/* Overview Cards Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-        {/* Card 1: bKash */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+        {/* Card 1: Moneybag */}
         <div className="p-4 rounded-2xl bg-surface border border-line space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="w-8 h-8 rounded-xl bg-surface-2 border border-line text-fg flex items-center justify-center">
-              <Smartphone className="w-4 h-4" />
+              <Lock className="w-4 h-4" />
             </span>
-            {renderGatewayBadge(gatewayStatus?.bkash)}
+            {renderGatewayBadge(gatewayStatus?.moneybag)}
           </div>
 
           <div>
-            <h3 className="text-sm font-semibold text-fg">bKash Tokenized Checkout</h3>
+            <h3 className="text-sm font-semibold text-fg">Moneybag Hosted Checkout</h3>
             <p className="text-xs text-fg-muted mt-0.5">
-              PGW Direct Tokenized API v1.2.0-beta
+              Moneybag Public API v2 (Cards, MFS, Net Banking)
             </p>
           </div>
 
           <div className="space-y-1.5 text-xs border-t border-line pt-2 text-fg-muted">
             <div className="flex justify-between gap-2">
-              <span>App Key:</span>
+              <span>Merchant ID:</span>
               <span className="font-mono text-fg">
                 {!isLiveMode
                   ? "Demo (Offline)"
                   : statusLoading
                   ? "Loading…"
-                  : gatewayStatus?.bkash.maskedKey ?? "Not set in env"}
+                  : gatewayStatus?.moneybag?.maskedMerchantId ?? "Not set in env"}
               </span>
             </div>
             <div className="flex justify-between gap-2">
-              <span>Callback Route:</span>
+              <span>Verify Endpoint:</span>
               <span
                 className={
-                  isLiveMode && gatewayStatus?.bkash.configured
+                  isLiveMode && gatewayStatus?.moneybag?.configured
                     ? "font-medium text-success"
                     : "text-fg-muted"
                 }
               >
                 {!isLiveMode
                   ? "Simulated (Local)"
-                  : gatewayStatus?.bkash.configured
-                  ? "Server Callback Ready"
+                  : gatewayStatus?.moneybag?.configured
+                  ? "Server Verify Ready"
                   : "Unconfigured"}
               </span>
             </div>
             <div className="flex justify-between gap-2">
               <span>Settled Vouchers:</span>
-              <span className="font-semibold text-fg tabular-nums">{bkashCount} records</span>
+              <span className="font-semibold text-fg tabular-nums">{moneybagCount} records</span>
             </div>
           </div>
         </div>
 
-        {/* Card 2: SSLCommerz */}
-        <div className="p-4 rounded-2xl bg-surface border border-line space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="w-8 h-8 rounded-xl bg-surface-2 border border-line text-fg flex items-center justify-center">
-              <ShieldCheck className="w-4 h-4" />
-            </span>
-            {renderGatewayBadge(gatewayStatus?.sslcommerz)}
-          </div>
-
-          <div>
-            <h3 className="text-sm font-semibold text-fg">SSLCommerz Hosted Checkout</h3>
-            <p className="text-xs text-fg-muted mt-0.5">
-              Multi-channel Gateway (Cards, Nagad, Rocket)
-            </p>
-          </div>
-
-          <div className="space-y-1.5 text-xs border-t border-line pt-2 text-fg-muted">
-            <div className="flex justify-between gap-2">
-              <span>Store ID:</span>
-              <span className="font-mono text-fg">
-                {!isLiveMode
-                  ? "Demo (Offline)"
-                  : statusLoading
-                  ? "Loading…"
-                  : gatewayStatus?.sslcommerz.maskedStoreId ?? "Not set in env"}
-              </span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span>IPN Validator:</span>
-              <span
-                className={
-                  isLiveMode && gatewayStatus?.sslcommerz.configured
-                    ? "font-medium text-success"
-                    : "text-fg-muted"
-                }
-              >
-                {!isLiveMode
-                  ? "Simulated (Local)"
-                  : gatewayStatus?.sslcommerz.configured
-                  ? "Server Validator Ready"
-                  : "Unconfigured"}
-              </span>
-            </div>
-            <div className="flex justify-between gap-2">
-              <span>Settled Vouchers:</span>
-              <span className="font-semibold text-fg tabular-nums">{sslCount} records</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Card 3: Counter Cash & Bank Desk */}
+        {/* Card 4: Counter Cash & Bank Desk */}
         <div className="p-4 rounded-2xl bg-surface border border-line space-y-3">
           <div className="flex items-center justify-between gap-2">
             <span className="w-8 h-8 rounded-xl bg-brand-soft border border-brand/20 text-brand flex items-center justify-center">
@@ -411,8 +345,8 @@ export function GatewayConfigPanel({
           <p className="text-xs text-fg-muted leading-relaxed">
             Client-side synthetic IPN simulation is disabled in Live Mode to protect treasury ledger
             integrity. Student payments settle exclusively through{" "}
-            <code className="font-mono text-fg">/api/payments/bkash/callback</code>,{" "}
-            <code className="font-mono text-fg">/api/payments/sslcommerz/callback</code>, or
+            <code className="font-mono text-fg">/api/payments/moneybag/callback</code>,{" "}
+            <code className="font-mono text-fg">/api/payments/moneybag/webhook</code>, or
             server-verified <code className="font-mono text-fg">/api/payments/sandbox/complete</code>{" "}
             (when <code className="font-mono text-fg">ALLOW_SANDBOX_PAYMENTS=true</code>).
           </p>
@@ -453,10 +387,9 @@ export function GatewayConfigPanel({
                   id="sandbox-gateway-choice"
                   ariaLabel="Sandbox Gateway"
                   value={selectedGateway}
-                  onChange={(val) => setSelectedGateway(val as "bKash" | "SSLCommerz")}
+                  onChange={(val) => setSelectedGateway(val as "Moneybag")}
                   options={[
-                    { value: "bKash", label: "bKash Tokenized Checkout (Demo)" },
-                    { value: "SSLCommerz", label: "SSLCommerz Hosted Checkout (Demo)" },
+                    { value: "Moneybag", label: "Moneybag Hosted Checkout (Demo)" },
                   ]}
                   size="md"
                   variant="surface2"

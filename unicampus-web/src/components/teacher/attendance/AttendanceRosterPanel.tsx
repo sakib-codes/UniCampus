@@ -3,6 +3,7 @@
 import React, { memo } from "react";
 import { Search, UserX, CheckCircle2 } from "lucide-react";
 import { StudentRosterRecord } from "@/lib/attendanceService";
+import { Tabs } from "@/components/ui/Tabs";
 import { AttendanceRosterRow } from "./AttendanceRosterRow";
 
 export interface AttendanceRosterPanelProps {
@@ -110,41 +111,19 @@ export const AttendanceRosterPanel = memo(function AttendanceRosterPanel({
         </div>
 
         {/* Filter Tab Chips */}
-        <div className="flex items-center gap-1 bg-surface-2 p-1 rounded-xl border border-line text-xs self-stretch sm:self-auto justify-center">
-          <button
-            type="button"
-            onClick={() => onFilterTabChange("all")}
-            className={`px-3 py-1.5 rounded-lg font-semibold transition-colors duration-150 cursor-pointer min-h-[34px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              filterTab === "all"
-                ? "bg-surface text-fg shadow-xs border border-line"
-                : "text-fg-muted hover:text-fg"
-            }`}
-          >
-            All ({totalEnrolled})
-          </button>
-          <button
-            type="button"
-            onClick={() => onFilterTabChange("checked_in")}
-            className={`px-3 py-1.5 rounded-lg font-semibold transition-colors duration-150 cursor-pointer min-h-[34px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              filterTab === "checked_in"
-                ? "bg-surface text-fg shadow-xs border border-line"
-                : "text-fg-muted hover:text-fg"
-            }`}
-          >
-            Checked In ({checkedInCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => onFilterTabChange("absent")}
-            className={`px-3 py-1.5 rounded-lg font-semibold transition-colors duration-150 cursor-pointer min-h-[34px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-              filterTab === "absent"
-                ? "bg-surface text-fg shadow-xs border border-line"
-                : "text-fg-muted hover:text-fg"
-            }`}
-          >
-            Absent ({absentCount})
-          </button>
-        </div>
+        <Tabs
+          tabs={[
+            { id: "all", label: `All (${totalEnrolled})` },
+            { id: "checked_in", label: `Checked In (${checkedInCount})` },
+            { id: "absent", label: `Absent (${absentCount})` },
+          ]}
+          value={filterTab}
+          onChange={(v) => onFilterTabChange(v as "all" | "checked_in" | "absent")}
+          layoutId="attendance-roster-filter-tabs"
+          size="sm"
+          ariaLabel="Filter attendance roster"
+          className="self-stretch sm:self-auto"
+        />
       </div>
 
       {/* Real-Time Roster Table with Bottom-Anchored Pagination */}

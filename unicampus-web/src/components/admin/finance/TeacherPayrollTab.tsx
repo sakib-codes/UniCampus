@@ -89,7 +89,7 @@ export const PayrollRow = React.memo(function PayrollRow({
                 e.stopPropagation();
                 onDisburseSingle(wage.id, wage.teacher_name);
               }}
-              className="px-2.5 py-1 bg-success hover:opacity-90 text-on-brand rounded-xl text-xs font-semibold transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="px-2.5 py-1 bg-success-light hover:bg-success/15 text-success border border-success/25 rounded-xl text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               Disburse
             </button>
@@ -178,7 +178,7 @@ export const PayrollMobileCard = React.memo(function PayrollMobileCard({
             <button
               type="button"
               onClick={() => onDisburseSingle(wage.id, wage.teacher_name)}
-              className="min-h-[36px] px-3 py-1.5 bg-success hover:opacity-90 text-on-brand rounded-xl text-xs font-semibold transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="min-h-[36px] px-3 py-1.5 bg-success-light hover:bg-success/15 text-success border border-success/25 rounded-xl text-xs font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
               Disburse
             </button>

@@ -36,7 +36,7 @@ export interface SettlementInvoicePayload {
 
 export interface SettleVerifiedPaymentParams {
   transactionId: string;
-  gateway: "bKash" | "SSLCommerz";
+  gateway: "bKash" | "SSLCommerz" | "Moneybag";
   amount: number;
   invoiceUuid?: string | null;
   invoiceNo?: string | null;
@@ -412,6 +412,29 @@ export async function settleVerifiedStudentPayment(
   const finalDepartmentName = resolvedDepartmentName || "Academic Department";
   const finalSemesterName = resolvedSemesterName || "Active Term";
   const resolvedInvoiceId = invoiceRow ? String(invoiceRow.id) : null;
+
+  // 4b. If no explicit Pending payment row was passed, match an open Pending/Overdue
+  // payment row linked to the same student_invoices.id so Admin-issued dues don't stay Pending.
+  if (!existingPendingPayment && resolvedInvoiceId) {
+    const { data: linkedPendingRows } = await adminClient
+      .from("payments")
+      .select("*")
+      .eq("invoice_id", resolvedInvoiceId)
+      .in("status", ["Pending", "Overdue"]);
+
+    if (Array.isArray(linkedPendingRows) && linkedPendingRows.length > 0) {
+      const sortedRows = [...linkedPendingRows].sort((a, b) =>
+        String(a.created_at || "").localeCompare(String(b.created_at || ""))
+      );
+      const exactMatch = sortedRows.find(
+        (row) => Math.abs(Number(row.amount || 0) - paidAmount) < 0.01
+      );
+      existingPendingPayment = (exactMatch || sortedRows[0]) as Record<
+        string,
+        unknown
+      >;
+    }
+  }
 
   // 5. Update an unlinked/open Admin-issued Pending/Overdue payment row OR insert a new Paid row
   let settledPaymentRow: Record<string, unknown> | null = null;

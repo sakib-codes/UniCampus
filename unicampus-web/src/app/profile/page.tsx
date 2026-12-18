@@ -1180,7 +1180,7 @@ export default function ProfilePage() {
                         disabled={maintenanceLocked}
                         onClick={() => setDeletingAff(aff)}
                         aria-label={`Delete ${aff.organizationName}`}
-                        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer disabled:opacity-50"
+                        className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>

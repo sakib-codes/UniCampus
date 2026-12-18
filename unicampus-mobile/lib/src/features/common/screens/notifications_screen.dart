@@ -31,6 +31,7 @@ class NotificationsScreen extends StatelessWidget {
           TextButton(
             onPressed: () {
               AppHaptics.light();
+              AdaptivePortalShell.markAllNoticesSeen();
               final next = Map<String, int>.from(
                 AdaptivePortalShell.notificationBadges.value,
               );

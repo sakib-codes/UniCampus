@@ -3,6 +3,17 @@ import '../../core/theme.dart';
 
 enum UcButtonVariant { primary, secondary, outline, ghost, danger, dangerTonal }
 
+/// Calm tonal destructive style for icon-only delete and remove buttons.
+ButtonStyle ucDangerIconStyle(AppColors colors) => IconButton.styleFrom(
+      backgroundColor: colors.dangerSoft,
+      foregroundColor: colors.danger,
+      minimumSize: const Size(44, 44),
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadius.roundedMd,
+        side: BorderSide(color: colors.danger.withValues(alpha: 0.20)),
+      ),
+    );
+
 class UcButton extends StatelessWidget {
   final String label;
   final VoidCallback? onPressed;

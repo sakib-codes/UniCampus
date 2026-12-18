@@ -43,7 +43,7 @@ export function UsersFilterBar({
   return (
     <div className="bg-surface rounded-2xl p-3.5 border border-line flex flex-col lg:flex-row lg:items-center justify-between gap-3">
       {/* Left: Role Filter Tabs */}
-      <div className="w-full lg:w-auto overflow-x-auto max-w-full shrink-0">
+      <div className="w-full lg:w-auto overflow-x-auto overflow-y-hidden max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0">
         <Tabs
           tabs={roleTabs}
           value={activeTab}

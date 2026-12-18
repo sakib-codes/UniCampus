@@ -709,14 +709,11 @@ class _TeacherAssignmentsScreenState extends State<TeacherAssignmentsScreen> {
                                 ),
                                 if (_canDelete(asg))
                                   IconButton(
-                                    constraints: const BoxConstraints(
-                                      minWidth: 44,
-                                      minHeight: 44,
-                                    ),
+                                    style: ucDangerIconStyle(colors),
                                     tooltip: 'Delete Assignment',
-                                    icon: Icon(
+                                    icon: const Icon(
                                       Icons.delete_outline,
-                                      color: colors.danger,
+                                      size: 18,
                                     ),
                                     onPressed: () => _deleteAssignment(asg),
                                   ),

@@ -812,11 +812,11 @@ describe("M5 Cross-Platform Parity & Unassigned Portal Fixes", () => {
       );
     });
 
-    const bkashBtn = Array.from(container.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("via bKash")
+    const moneybagBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("via Moneybag")
     );
-    expect(bkashBtn).toBeDefined();
-    expect(bkashBtn!.disabled).toBe(false);
+    expect(moneybagBtn).toBeDefined();
+    expect(moneybagBtn!.disabled).toBe(false);
 
     act(() => {
       root.unmount();
@@ -839,7 +839,7 @@ describe("M5 Cross-Platform Parity & Unassigned Portal Fixes", () => {
     studentPaymentService.recordGatewayPayment({
       invoiceId: initialMonthly[0].id,
       amount: initialMonthly[0].due_amount,
-      gateway: "bkash",
+      gateway: "moneybag",
       payer: monthlyCtx,
     });
 

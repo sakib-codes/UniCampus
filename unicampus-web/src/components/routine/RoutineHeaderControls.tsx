@@ -74,7 +74,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
                 <motion.div
                   layoutId="routine-view-pill"
                   className="absolute inset-0 bg-surface rounded-lg -z-10 shadow-xs"
-                  transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 />
               )}
               <List className="w-3.5 h-3.5" aria-hidden="true" />
@@ -93,7 +93,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
                 <motion.div
                   layoutId="routine-view-pill"
                   className="absolute inset-0 bg-surface rounded-lg -z-10 shadow-xs"
-                  transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 />
               )}
               <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
@@ -126,7 +126,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
       {viewMode === "daily" && (
         <section aria-label="Schedule Filters" className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           {/* Independent UI Track 1: Day Selector */}
-          <div className="flex-1 min-w-0 bg-surface-2 border border-line rounded-xl p-1 flex items-center overflow-x-auto gap-1">
+          <div className="flex-1 min-w-0 bg-surface-2 border border-line rounded-xl p-1 flex items-center overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden gap-1">
             {effectiveDays.map((day) => {
               const isActive = selectedDay === day;
               const count = dayCounts
@@ -145,11 +145,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
                     <motion.div
                       layoutId="routine-student-day-pill"
                       className="absolute inset-0 bg-surface border border-line/80 rounded-lg -z-10 shadow-2xs"
-                      transition={{
-                        type: "spring",
-                        stiffness: 450,
-                        damping: 32,
-                      }}
+                      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     />
                   )}
                   <span>{day}</span>
@@ -184,11 +180,7 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
                     <motion.div
                       layoutId="routine-filter-pill"
                       className="absolute inset-0 bg-surface-2 border border-line/60 rounded-xl -z-10 shadow-xs"
-                      transition={{
-                        type: "spring",
-                        stiffness: 450,
-                        damping: 32,
-                      }}
+                      transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     />
                   )}
                   {type === "all" ? "All" : type === "theory" ? "Theory" : "Labs"}

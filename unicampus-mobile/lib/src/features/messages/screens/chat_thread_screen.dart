@@ -35,6 +35,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   String? _loadError;
   bool _isUploadingAttachment = false;
   StreamSubscription<List<Map<String, dynamic>>>? _dmSub;
+  final Set<String> _pendingDeletedIds = <String>{};
 
   String get _myUid =>
       SupabaseService.instance.currentUser?.id ?? AuthController.instance.user.id;
@@ -92,6 +93,8 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
       _dmSub = supabase.streamDirectMessages(uid).listen((allRows) {
         if (!mounted) return;
         final threadRows = allRows.where((r) {
+          final id = (r['id'] ?? '').toString();
+          if (_pendingDeletedIds.contains(id)) return false;
           final rThread = (r['thread_id'] ?? '').toString();
           if (rThread == threadId) return true;
           final s = (r['sender_id'] ?? '').toString();
@@ -407,6 +410,43 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
     }
   }
 
+  Future<void> _deleteMessage(ChatMessage msg) async {
+    if (!msg.isMe) return;
+    final previous = List<ChatMessage>.from(_messages);
+    _pendingDeletedIds.add(msg.id);
+    setState(() {
+      _messages = _messages.where((m) => m.id != msg.id).toList();
+    });
+
+    if (SupabaseService.instance.isLiveMode &&
+        SupabaseService.instance.client != null) {
+      try {
+        await SupabaseService.instance.deleteDirectMessage(msg.id);
+      } catch (e) {
+        _pendingDeletedIds.remove(msg.id);
+        if (mounted) {
+          setState(() {
+            _messages = previous;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not delete message: $e')),
+          );
+        }
+        return;
+      } finally {
+        Future.delayed(const Duration(seconds: 2), () {
+          _pendingDeletedIds.remove(msg.id);
+        });
+      }
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Message deleted')),
+      );
+    }
+  }
+
   void _showMessageActionsSheet(ChatMessage msg, AppColors colors) {
     AppHaptics.selection();
     const emojis = ['👍', '❤️', '🔥', '🎉', '👏'];
@@ -477,13 +517,34 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                   leading: Icon(Icons.copy_outlined, color: colors.fg),
                   title: Text('Copy Message Text', style: TextStyle(color: colors.fg)),
                   onTap: () {
-                    Clipboard.setData(ClipboardData(text: msg.text));
+                    final textToCopy = msg.text.trim().isNotEmpty
+                        ? msg.text
+                        : (msg.attachmentUrl ?? '');
                     Navigator.pop(ctx);
+                    if (textToCopy.isEmpty) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('No text to copy')),
+                      );
+                      return;
+                    }
+                    Clipboard.setData(ClipboardData(text: textToCopy));
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(content: Text('Message copied to clipboard')),
                     );
                   },
                 ),
+                if (msg.isMe)
+                  ListTile(
+                    leading: Icon(Icons.delete_outline, color: colors.danger),
+                    title: Text(
+                      'Delete Message',
+                      style: TextStyle(color: colors.danger),
+                    ),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _deleteMessage(msg);
+                    },
+                  ),
               ],
             ),
           ),

@@ -7,6 +7,7 @@ import {
 } from "@/lib/supabase/client";
 import { queryWithSwr, invalidateQueryCache } from "@/lib/scalability/queryCache";
 import { supabaseCircuitBreaker, withExponentialBackoff } from "@/lib/scalability/resilience";
+import { sendPushNotification } from "@/lib/pushNotifications";
 import type {
   AcademicProgram,
   AuditLogItem,
@@ -2728,7 +2729,25 @@ export const supabaseSyncBridge = {
             .single();
           if (error) throw error;
           invalidateQueryCache("notices:");
-          return data as Notice;
+          const created = data as Notice;
+          const cleanAuthor = (created.author_name || notice.author_name || "").trim();
+          const roleScope =
+            created.target_role === "student" ||
+            created.target_role === "teacher" ||
+            created.target_role === "admin"
+              ? created.target_role
+              : null;
+          const hasDept = isUuid(created.department_id);
+          void sendPushNotification({
+            title: cleanAuthor ? `New Notice (${cleanAuthor})` : "New Campus Notice",
+            body: created.title || notice.title,
+            category: "notice",
+            action_url: "/notices",
+            target_type: hasDept ? "department" : roleScope ? "role" : "all",
+            ...(roleScope ? { target_role: roleScope } : {}),
+            ...(hasDept ? { target_department_id: created.department_id } : {}),
+          }).catch(() => {});
+          return created;
         }),
       () => null
     );
@@ -4709,6 +4728,24 @@ export const supabaseSyncBridge = {
           body: payload.body,
           attachment_url: payload.attachmentUrl || null,
         });
+        if (!error && payload.senderId !== payload.recipientId) {
+          const trimmed = payload.body.trim();
+          const preview =
+            trimmed.length > 140 ? `${trimmed.slice(0, 137)}...` : trimmed;
+          const cleanSender = payload.senderName.trim();
+          void sendPushNotification({
+            title: cleanSender
+              ? `New message from ${cleanSender}`
+              : "New Direct Message",
+            body:
+              preview ||
+              (payload.attachmentUrl ? "Sent an attachment" : "Sent a message"),
+            category: "message",
+            action_url: "/messages",
+            target_type: "user",
+            target_user_id: payload.recipientId,
+          }).catch(() => {});
+        }
         return !error;
       },
       () => false
@@ -4771,6 +4808,21 @@ export const supabaseSyncBridge = {
         const { error } = await client
           .from("direct_messages")
           .update({ is_pinned: nextPinned })
+          .eq("id", messageId);
+        return !error;
+      },
+      () => false
+    );
+  },
+
+  async deleteDirectMessage(messageId: string): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(messageId)) return false;
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { error } = await client
+          .from("direct_messages")
+          .delete()
           .eq("id", messageId);
         return !error;
       },

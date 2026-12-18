@@ -958,7 +958,7 @@ class _AdminCertificatesScreenState extends State<AdminCertificatesScreen> {
                                         UcButton(
                                           label: 'Revoke',
                                           height: 44,
-                                          variant: UcButtonVariant.danger,
+                                          variant: UcButtonVariant.dangerTonal,
                                           onPressed: () =>
                                               _confirmRevoke(cert),
                                         ),

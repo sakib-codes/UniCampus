@@ -201,7 +201,7 @@ export function MoreSheet({
                 type="button"
                 onClick={onClose}
                 aria-label="Close menu"
-                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-fg-muted hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center bg-surface-2/70 text-fg-muted border border-line/60 hover:bg-danger-light hover:text-danger hover:border-danger/25 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>

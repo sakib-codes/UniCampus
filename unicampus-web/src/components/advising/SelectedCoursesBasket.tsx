@@ -294,7 +294,7 @@ export function SelectedCoursesBasket({
                       disabled={hasHold}
                       onClick={() => onRemoveItem(item.courseCode)}
                       aria-label={`Remove ${item.courseCode}`}
-                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-danger/80 hover:text-danger hover:bg-danger-light disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

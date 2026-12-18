@@ -528,11 +528,8 @@ class _TeacherNoticesScreenState extends State<TeacherNoticesScreen> {
                       ),
                       if (_canDeleteNotice(n))
                         IconButton(
-                          constraints: const BoxConstraints(
-                            minWidth: 44,
-                            minHeight: 44,
-                          ),
-                          icon: Icon(Icons.delete_outline, color: colors.danger),
+                          style: ucDangerIconStyle(colors),
+                          icon: const Icon(Icons.delete_outline, size: 18),
                           tooltip: 'Delete Notice',
                           onPressed: () => _deleteNotice(n),
                         ),

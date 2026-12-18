@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Collapse } from "@/components/ui/Collapse";
 import { Modal } from "@/components/ui/Modal";
+import { Tabs } from "@/components/ui/Tabs";
 import { adminService } from "@/lib/services/adminService";
 import { studentPaymentService } from "@/lib/services/studentPaymentService";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
@@ -676,38 +677,29 @@ export function SemesterDuesTab({
             <label className="block text-xs font-semibold text-fg-muted mb-1.5">
               Adjustment Operation
             </label>
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-surface-2 border border-line">
-              <button
-                type="button"
-                onClick={() => {
+            <Tabs
+              tabs={[
+                { id: "custom_fee", label: "Issue Fee / Fine (+)" },
+                { id: "waiver", label: "Apply Tuition Waiver (-)" },
+              ]}
+              value={adjType}
+              onChange={(val) => {
+                if (val === "custom_fee") {
                   setAdjType("custom_fee");
                   setAdjLabel("");
                   setAdjCategory("Late Fine");
-                }}
-                className={`py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  adjType === "custom_fee"
-                    ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                    : "text-fg-muted hover:text-fg"
-                }`}
-              >
-                Issue Fee / Fine (+)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
+                } else {
                   setAdjType("waiver");
                   setAdjLabel("Merit-Based Tuition Waiver (20%)");
                   setAdjCategory("Tuition");
-                }}
-                className={`py-2 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  adjType === "waiver"
-                    ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                    : "text-fg-muted hover:text-fg"
-                }`}
-              >
-                Apply Tuition Waiver (-)
-              </button>
-            </div>
+                }
+              }}
+              layoutId="semester-dues-adj-tabs"
+              size="sm"
+              ariaLabel="Adjustment Operation"
+              className="w-full grid grid-cols-2"
+              tabClassName="justify-center"
+            />
           </div>
 
           {/* Student Selector */}

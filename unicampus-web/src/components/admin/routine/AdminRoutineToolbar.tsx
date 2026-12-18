@@ -46,7 +46,7 @@ export function AdminRoutineToolbar({
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
           {/* Building Selector Segmented Pills */}
-          <div className="w-full sm:w-auto overflow-x-auto max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="w-full sm:w-auto overflow-x-auto overflow-y-hidden max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div className="inline-flex items-center bg-surface-2 p-1 rounded-xl border border-line text-xs relative min-w-max">
               {(
                 [
@@ -70,7 +70,7 @@ export function AdminRoutineToolbar({
                       <motion.div
                         layoutId="admin-routine-bldg-pill"
                         className="absolute inset-0 bg-surface border border-line/80 rounded-lg shadow-2xs -z-10"
-                        transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                       />
                     )}
                     {b.label}
@@ -83,7 +83,7 @@ export function AdminRoutineToolbar({
           <div className="hidden sm:block h-5 w-px bg-line shrink-0" />
 
           {/* Day Picker */}
-          <div className="w-full sm:w-auto overflow-x-auto max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="w-full sm:w-auto overflow-x-auto overflow-y-hidden max-w-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div className="inline-flex items-center gap-1 p-1 bg-surface-2 rounded-xl border border-line relative min-w-max">
               {workingDays.map((day) => {
                 const isActive = selectedDay === day;
@@ -100,7 +100,7 @@ export function AdminRoutineToolbar({
                       <motion.div
                         layoutId="admin-routine-day-pill"
                         className="absolute inset-0 bg-surface border border-line/80 rounded-lg shadow-2xs -z-10"
-                        transition={{ type: "spring", stiffness: 450, damping: 32 }}
+                        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                       />
                     )}
                     {day}

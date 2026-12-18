@@ -3,6 +3,7 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { generateClientUuid } from "@/lib/supabase/syncBridge";
+import { callTonePlayer } from "@/lib/services/callTones";
 
 export type CallPhase =
   | "idle"
@@ -68,14 +69,30 @@ const INITIAL_STATE: CallSessionState = {
   incomingInvite: null,
 };
 
+/** Comma-separated list, e.g. `turn:a.example.com:80,turns:a.example.com:443?transport=tcp` */
+const TURN_URLS = (process.env.NEXT_PUBLIC_TURN_URL || "")
+  .split(",")
+  .map((u) => u.trim())
+  .filter(Boolean);
+const HAS_TURN_RELAY = TURN_URLS.length > 0;
+
+/** Max wait for the callee to answer before auto-cancelling. */
+const RING_TIMEOUT_MS = 45_000;
+/** Max wait for ICE/DTLS to connect after the call is accepted. */
+const CONNECT_TIMEOUT_MS = 30_000;
+/** `disconnected` is often transient on mobile networks; allow it to recover. */
+const DISCONNECT_GRACE_MS = 8_000;
+
+const NO_RELAY_FAILURE_MESSAGE =
+  "Could not connect audio — the network blocks direct calls. Configure a TURN relay server.";
+
 function buildIceServers(): RTCIceServer[] {
   const servers: RTCIceServer[] = [
     { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
   ];
-  const turnUrl = process.env.NEXT_PUBLIC_TURN_URL?.trim();
-  if (turnUrl) {
+  if (HAS_TURN_RELAY) {
     servers.push({
-      urls: turnUrl,
+      urls: TURN_URLS,
       username: process.env.NEXT_PUBLIC_TURN_USERNAME?.trim() || undefined,
       credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim() || undefined,
     });
@@ -104,6 +121,13 @@ class CallSignalingService {
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
   private remoteAudioEl: HTMLAudioElement | null = null;
   private pendingAutoScreenShare = false;
+  /** Serializes realtime signal handling so ICE never races the offer/answer. */
+  private signalQueue: Promise<void> = Promise.resolve();
+  private ringTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private endedTimer: ReturnType<typeof setTimeout> | null = null;
 
   getState(): CallSessionState {
     return this.state;
@@ -119,8 +143,105 @@ class CallSignalingService {
 
   private setState(patch: Partial<CallSessionState>) {
     this.state = { ...this.state, ...patch };
+    this.syncTones();
     for (const listener of this.listeners) {
       listener(this.state);
+    }
+  }
+
+  private syncTones(): void {
+    if (this.state.phase === "ringing_out") {
+      callTonePlayer.play("ringback");
+    } else if (this.state.phase === "ringing_in") {
+      callTonePlayer.play("ringtone");
+    } else {
+      callTonePlayer.stop();
+    }
+  }
+
+  private clearTimer(name: "ringTimer" | "connectTimer" | "disconnectTimer" | "endedTimer"): void {
+    const t = this[name];
+    if (t) clearTimeout(t);
+    this[name] = null;
+  }
+
+  private clearPollTimer(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  dismissEndedState(): void {
+    if (this.state.phase !== "ended") return;
+    this.clearTimer("endedTimer");
+    this.setState({ ...INITIAL_STATE });
+  }
+
+  private startOutgoingPoll(callId: string): void {
+    this.clearPollTimer();
+    this.pollTimer = setInterval(() => {
+      if (this.state.callId !== callId || this.state.phase !== "ringing_out") {
+        this.clearPollTimer();
+        return;
+      }
+      const supabase = getSupabaseClient();
+      const uid = this.currentUserId;
+      if (!supabase || !uid) return;
+      void (async () => {
+        try {
+          const { data } = await supabase
+            .from("call_signals")
+            .select("*")
+            .eq("call_id", callId)
+            .eq("recipient_id", uid)
+            .in("signal_type", ["reject", "accept", "hangup"])
+            .order("created_at", { ascending: true });
+          for (const row of (data ?? []) as CallSignalRow[]) {
+            if (!row.id || this.processedSignalIds.has(row.id)) continue;
+            this.processedSignalIds.add(row.id);
+            await this.handleIncomingSignal(row);
+          }
+        } catch {
+          // Ignore transient poll errors
+        }
+      })();
+    }, 1500);
+  }
+
+  private startRingTimeout(callId: string): void {
+    this.clearTimer("ringTimer");
+    this.ringTimer = setTimeout(() => {
+      if (this.state.callId !== callId) return;
+      if (this.state.phase === "ringing_out") {
+        void this.endCall("No answer.");
+      } else if (this.state.phase === "ringing_in") {
+        this.cleanupCall("Missed call.");
+      }
+    }, RING_TIMEOUT_MS);
+  }
+
+  private startConnectTimeout(callId: string): void {
+    this.clearTimer("ringTimer");
+    this.clearTimer("connectTimer");
+    this.connectTimer = setTimeout(() => {
+      if (this.state.callId !== callId || this.state.phase !== "connecting") return;
+      void this.endCall(
+        HAS_TURN_RELAY
+          ? "Could not connect audio. Please check your network and try again."
+          : NO_RELAY_FAILURE_MESSAGE
+      );
+    }, CONNECT_TIMEOUT_MS);
+  }
+
+  private markConnected(): void {
+    this.clearTimer("connectTimer");
+    this.clearTimer("disconnectTimer");
+    if (this.state.phase === "connected") return;
+    this.setState({ phase: "connected", error: null });
+    if (this.pendingAutoScreenShare && !this.state.isIncoming) {
+      this.pendingAutoScreenShare = false;
+      void this.startScreenShare();
     }
   }
 
@@ -134,6 +255,7 @@ class CallSignalingService {
     if (!client) return;
 
     this.currentUserId = userId;
+    callTonePlayer.installUnlockListeners();
     const channel = client
       .channel(`unicampus-call-signals-${userId}`)
       .on(
@@ -148,7 +270,9 @@ class CallSignalingService {
           const row = payload.new as CallSignalRow | undefined;
           if (!row?.id || this.processedSignalIds.has(row.id)) return;
           this.processedSignalIds.add(row.id);
-          void this.handleIncomingSignal(row);
+          this.signalQueue = this.signalQueue
+            .then(() => this.handleIncomingSignal(row))
+            .catch(() => {});
         }
       )
       .subscribe();
@@ -186,6 +310,21 @@ class CallSignalingService {
     if (error) {
       throw new Error(error.message || "Failed to send call signal.");
     }
+    if (params.signalType === "invite" || params.signalType === "cancel") {
+      void client.functions
+        .invoke("send-call-push", {
+          body: {
+            type:
+              params.signalType === "invite" ? "call_invite" : "call_cancel",
+            callId: params.callId,
+            threadId: params.threadId ?? this.state.threadId ?? "",
+            recipientId: params.recipientId,
+            callerName: this.currentUserName,
+            withScreenShare: params.payload?.withScreenShare === true,
+          },
+        })
+        .catch(() => {});
+    }
   }
 
   private async handleIncomingSignal(row: CallSignalRow): Promise<void> {
@@ -220,6 +359,7 @@ class CallSignalingService {
           incomingInvite: invite,
           error: null,
         });
+        this.startRingTimeout(invite.callId);
         return;
       }
 
@@ -232,11 +372,13 @@ class CallSignalingService {
 
       case "accept": {
         if (row.call_id !== this.state.callId || this.state.isIncoming) return;
+        if (this.state.phase !== "ringing_out") return;
         this.setState({ phase: "connecting" });
-        await this.createAndSendOffer();
-        if (this.pendingAutoScreenShare) {
-          this.pendingAutoScreenShare = false;
-          await this.startScreenShare();
+        this.startConnectTimeout(row.call_id);
+        try {
+          await this.createAndSendOffer();
+        } catch {
+          await this.endCall("Failed to start call audio.");
         }
         return;
       }
@@ -267,7 +409,7 @@ class CallSignalingService {
             payload: { sdp: answer.sdp, type: answer.type },
           });
         } catch {
-          this.cleanupCall("Failed to negotiate call audio.");
+          await this.endCall("Failed to negotiate call audio.");
         }
         return;
       }
@@ -338,7 +480,8 @@ class CallSignalingService {
       return;
     }
 
-    if (this.state.phase !== "idle") {
+    this.clearTimer("endedTimer");
+    if (this.state.phase !== "idle" && this.state.phase !== "ended") {
       await this.endCall();
     }
 
@@ -357,6 +500,7 @@ class CallSignalingService {
       error: null,
       incomingInvite: null,
     });
+    this.startOutgoingPoll(callId);
 
     try {
       await this.acquireLocalAudio();
@@ -368,6 +512,7 @@ class CallSignalingService {
         signalType: "invite",
         payload: { withScreenShare: Boolean(params.withScreenShare) },
       });
+      this.startRingTimeout(callId);
     } catch (err) {
       const msg =
         err instanceof Error
@@ -382,6 +527,7 @@ class CallSignalingService {
     if (!invite || !this.currentUserId) return;
 
     this.setState({ phase: "connecting", error: null });
+    this.startConnectTimeout(invite.callId);
 
     try {
       await this.acquireLocalAudio();
@@ -415,7 +561,7 @@ class CallSignalingService {
     this.cleanupCall();
   }
 
-  async endCall(): Promise<void> {
+  async endCall(errorMessage: string | null = null): Promise<void> {
     const { callId, peerId, phase } = this.state;
     if (callId && peerId && this.currentUserId) {
       const signalType = phase === "ringing_out" ? "cancel" : "hangup";
@@ -425,7 +571,7 @@ class CallSignalingService {
         signalType,
       }).catch(() => {});
     }
-    this.cleanupCall();
+    this.cleanupCall(errorMessage);
   }
 
   toggleMute(): void {
@@ -594,18 +740,52 @@ class CallSignalingService {
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") {
-        this.setState({ phase: "connected", error: null });
-      } else if (
-        pc.connectionState === "failed" ||
-        pc.connectionState === "disconnected"
-      ) {
-        this.cleanupCall("Call disconnected.");
+      if (this.pc !== pc) return;
+      switch (pc.connectionState) {
+        case "connected":
+          this.markConnected();
+          break;
+        case "disconnected":
+          this.scheduleDisconnect(pc);
+          break;
+        case "failed":
+          void this.endCall(
+            this.state.phase === "connected" || HAS_TURN_RELAY
+              ? "Call connection lost."
+              : NO_RELAY_FAILURE_MESSAGE
+          );
+          break;
+      }
+    };
+
+    // Fallback for browsers that don't fire `connectionstatechange` reliably.
+    pc.oniceconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      const ice = pc.iceConnectionState;
+      if (ice === "connected" || ice === "completed") {
+        this.markConnected();
+      } else if (ice === "disconnected") {
+        this.scheduleDisconnect(pc);
       }
     };
 
     this.pc = pc;
     return pc;
+  }
+
+  private scheduleDisconnect(pc: RTCPeerConnection): void {
+    if (this.disconnectTimer) return;
+    this.disconnectTimer = setTimeout(() => {
+      this.disconnectTimer = null;
+      if (this.pc !== pc) return;
+      const recovered =
+        pc.connectionState === "connected" ||
+        pc.iceConnectionState === "connected" ||
+        pc.iceConnectionState === "completed";
+      if (!recovered) {
+        void this.endCall("Call disconnected.");
+      }
+    }, DISCONNECT_GRACE_MS);
   }
 
   private attachRemoteAudio(stream: MediaStream): void {
@@ -643,7 +823,15 @@ class CallSignalingService {
   }
 
   private cleanupCall(errorMessage: string | null = null): void {
+    const wasActive =
+      this.state.phase !== "idle" && this.state.phase !== "ended";
+    const lastPeerName = this.state.peerName;
     this.pendingAutoScreenShare = false;
+    this.clearTimer("ringTimer");
+    this.clearTimer("connectTimer");
+    this.clearTimer("disconnectTimer");
+    this.clearTimer("endedTimer");
+    this.clearPollTimer();
     if (this.localAudioStream) {
       for (const t of this.localAudioStream.getTracks()) t.stop();
       this.localAudioStream = null;
@@ -661,6 +849,20 @@ class CallSignalingService {
       this.remoteAudioEl.srcObject = null;
     }
     this.pendingIceCandidates = [];
+
+    if (wasActive && errorMessage) {
+      this.setState({
+        ...INITIAL_STATE,
+        phase: "ended",
+        peerName: lastPeerName,
+        error: errorMessage,
+      });
+      this.endedTimer = setTimeout(() => {
+        if (this.state.phase !== "ended") return;
+        this.setState({ ...INITIAL_STATE });
+      }, 1800);
+      return;
+    }
 
     this.setState({
       ...INITIAL_STATE,

@@ -517,11 +517,8 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
                     ),
                     IconButton(
                       tooltip: 'Delete Slot',
-                      constraints: const BoxConstraints(
-                        minWidth: 44,
-                        minHeight: 44,
-                      ),
-                      icon: Icon(Icons.delete_outline, color: colors.danger),
+                      style: ucDangerIconStyle(colors),
+                      icon: const Icon(Icons.delete_outline, size: 18),
                       onPressed: () => _deleteSlot(slot),
                     ),
                   ],

@@ -10,7 +10,7 @@ import {
   ExternalLink,
   Award,
 } from "lucide-react";
-import { Badge, Button, EmptyState, Modal, PageHeader, Toast } from "@/components/ui";
+import { Badge, Button, EmptyState, Modal, PageHeader, Tabs, Toast } from "@/components/ui";
 import {
   assignmentService,
   type AssignmentSubmission,
@@ -264,29 +264,19 @@ export default function StudentAssignmentsPage() {
       />
 
       {/* Filter Tabs */}
-      <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line overflow-x-auto max-w-full [scrollbar-width:none]">
-        {(
-          [
-            { id: "all", label: `All Tasks (${scopedAssignments.length})` },
-            { id: "pending", label: "Pending Submission" },
-            { id: "submitted", label: "Submitted" },
-            { id: "graded", label: "Graded" },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setFilter(tab.id)}
-            className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors shrink-0 cursor-pointer ${
-              filter === tab.id
-                ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                : "text-fg-muted hover:text-fg"
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        tabs={[
+          { id: "all", label: `All Tasks (${scopedAssignments.length})` },
+          { id: "pending", label: "Pending Submission" },
+          { id: "submitted", label: "Submitted" },
+          { id: "graded", label: "Graded" },
+        ]}
+        value={filter}
+        onChange={(v) => setFilter(v as typeof filter)}
+        layoutId="assignments-filter-tabs"
+        size="sm"
+        ariaLabel="Filter assignments by status"
+      />
 
       {/* Assignments Grid */}
       {filteredAssignments.length === 0 ? (

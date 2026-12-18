@@ -11,7 +11,7 @@ import {
   Lock,
   Unlock,
 } from "lucide-react";
-import { Button, Collapse, Modal, Select, TabPanel } from "@/components/ui";
+import { Button, Collapse, Modal, Select, TabPanel, Tabs } from "@/components/ui";
 import { Switch } from "@/components/common/Switch";
 import type { DepartmentData } from "./departmentsData";
 import type {
@@ -902,49 +902,27 @@ export function DepartmentModals({
                 )}
 
                 {/* Dynamic Term Segmented Tabs */}
-                <div
-                  role="tablist"
-                  aria-label="Select term to view or add subjects"
-                  className="flex items-center gap-1 p-1 rounded-xl bg-surface-2 border border-line overflow-x-auto max-w-full [scrollbar-width:none]"
-                >
-                  {activeDeptTermLabels.map((term) => {
-                    const isActive = activeSemester === term;
+                <Tabs
+                  tabs={activeDeptTermLabels.map((term) => {
                     const countInTerm =
                       selectedCurriculumDept.curriculumList.filter(
                         (c) => c.semester === term
                       ).length;
-                    return (
-                      <button
-                        key={term}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        onClick={() => {
-                          setSelectedSemester(term);
-                          setIsAddingCourse(false);
-                        }}
-                        className={`h-9 px-3 rounded-lg text-xs font-medium transition-colors shrink-0 cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
-                          isActive
-                            ? "bg-surface text-fg font-semibold border border-line/80 shadow-2xs"
-                            : "text-fg-muted hover:text-fg"
-                        }`}
-                      >
-                        <span>{term.replace(" Semester", " Sem")}</span>
-                        {countInTerm > 0 && (
-                          <span
-                            className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold tabular-nums ${
-                              isActive
-                                ? "bg-brand-soft text-brand"
-                                : "bg-surface text-fg-muted border border-line"
-                            }`}
-                          >
-                            {countInTerm}
-                          </span>
-                        )}
-                      </button>
-                    );
+                    return {
+                      id: term,
+                      label: term.replace(" Semester", " Sem"),
+                      count: countInTerm > 0 ? countInTerm : undefined,
+                    };
                   })}
-                </div>
+                  value={activeSemester}
+                  onChange={(term) => {
+                    setSelectedSemester(term);
+                    setIsAddingCourse(false);
+                  }}
+                  layoutId="dept-curriculum-semester-tabs"
+                  size="md"
+                  ariaLabel="Select term to view or add subjects"
+                />
 
                 <TabPanel tabKey={activeSemester} className="space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1465,7 +1443,7 @@ export function DepartmentModals({
                               }
                               title={`Delete subject ${course.code}`}
                               aria-label={`Delete subject ${course.code}`}
-                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-danger/80 hover:text-danger hover:bg-danger-light transition-colors cursor-pointer"
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl bg-danger-light/70 hover:bg-danger-light text-danger border border-danger/20 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1908,7 +1886,7 @@ export function DepartmentModals({
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteDept(true)}
-                        className="min-h-[38px] px-3 rounded-xl bg-surface border border-danger/40 text-danger hover:bg-danger hover:text-on-brand text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        className="min-h-[38px] px-3 rounded-xl bg-danger-light hover:bg-danger/15 border border-danger/25 text-danger text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Delete Group</span>
