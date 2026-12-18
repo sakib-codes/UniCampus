@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit, getClientRateLimitKey } from "@/lib/scalability/rateLimiter";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/client";
-import { hashOtp, normalizeTarget, otpMemoryStore } from "../send/route";
+import {
+  hashOtp,
+  normalizeTarget,
+  otpMemoryStore,
+  verifySignedOtpToken,
+} from "../send/route";
 
 export async function POST(req: NextRequest) {
   try {
@@ -20,6 +25,7 @@ export async function POST(req: NextRequest) {
     const channel = body.channel === "phone" ? "phone" : body.channel === "email" ? "email" : null;
     const rawTarget = typeof body.target === "string" ? body.target.trim() : "";
     const code = typeof body.code === "string" ? body.code.replace(/\D/g, "").trim() : "";
+    const otpToken = typeof body.otpToken === "string" ? body.otpToken.trim() : "";
 
     if (!channel || !rawTarget || code.length !== 6) {
       return NextResponse.json(
@@ -101,9 +107,40 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 3. Fallback to in-memory hashed OTP ledger (dev / sandbox)
+    // 3. Fallback to in-memory hashed OTP ledger (dev / sandbox) or stateless HMAC token (serverless)
     const record = otpMemoryStore.get(storeKey);
     if (!record) {
+      if (otpToken) {
+        const tokenCheck = verifySignedOtpToken(
+          otpToken,
+          channel,
+          target,
+          candidateHash
+        );
+        if (tokenCheck.expired) {
+          return NextResponse.json(
+            { error: "Verification code expired. Please request a new code." },
+            { status: 400 }
+          );
+        }
+        if (tokenCheck.wrongCode) {
+          return NextResponse.json(
+            { error: "Incorrect 6-digit code. Please double-check and try again." },
+            { status: 400 }
+          );
+        }
+        if (tokenCheck.valid) {
+          return NextResponse.json(
+            {
+              verified: true,
+              channel,
+              target,
+              verifiedAt: new Date().toISOString(),
+            },
+            { status: 200, headers: rl.headers }
+          );
+        }
+      }
       return NextResponse.json(
         { error: "No active verification code found. Please click Send Code first." },
         { status: 400 }

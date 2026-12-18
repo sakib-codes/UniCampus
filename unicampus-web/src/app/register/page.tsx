@@ -1725,8 +1725,8 @@ export default function RegisterPage() {
                         }
                         phone={
                           role === "student"
-                            ? `${studentForm.countryCode}${studentForm.phone.trim()}`
-                            : `${teacherForm.countryCode}${teacherForm.phone.trim()}`
+                            ? `${studentForm.countryCode}${studentForm.phone.trim().replace(/^0+/, "")}`
+                            : `${teacherForm.countryCode}${teacherForm.phone.trim().replace(/^0+/, "")}`
                         }
                         emailVerified={emailVerified}
                         phoneVerified={phoneVerified}

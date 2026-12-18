@@ -38,10 +38,74 @@ export function normalizeTarget(channel: "email" | "phone", raw: string): string
     return raw.trim().toLowerCase();
   }
   const digits = raw.replace(/[^\d+]/g, "");
+  if (digits.startsWith("+8800")) return `+880${digits.slice(5)}`;
   if (digits.startsWith("+880")) return digits;
+  if (digits.startsWith("8800")) return `+880${digits.slice(4)}`;
   if (digits.startsWith("880")) return `+${digits}`;
   if (digits.startsWith("01") && digits.length === 11) return `+88${digits}`;
   return digits.startsWith("+") ? digits : `+${digits}`;
+}
+
+export function createSignedOtpToken(
+  channel: string,
+  target: string,
+  codeHash: string,
+  expiresAtMs: number
+): string {
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY || "unicampus-otp-salt-v1";
+  const payload = Buffer.from(
+    `${channel}|${target}|${codeHash}|${expiresAtMs}`,
+    "utf8"
+  ).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", secret)
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifySignedOtpToken(
+  token: string,
+  channel: string,
+  target: string,
+  candidateHash: string
+): { valid: boolean; expired?: boolean; wrongCode?: boolean } {
+  const parts = token.split(".");
+  if (parts.length !== 2) return { valid: false };
+  const [payload, sig] = parts;
+  if (!payload || !sig) return { valid: false };
+
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY || "unicampus-otp-salt-v1";
+  const expectedSig = crypto
+    .createHmac("sha256", secret)
+    .update(payload)
+    .digest("base64url");
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { valid: false };
+  }
+
+  const decoded = Buffer.from(payload, "base64url").toString("utf8");
+  const [tokChannel, tokTarget, tokHash, tokExpStr] = decoded.split("|");
+  const tokExp = Number(tokExpStr);
+  if (
+    tokChannel !== channel ||
+    tokTarget !== target ||
+    !tokHash ||
+    !Number.isFinite(tokExp)
+  ) {
+    return { valid: false };
+  }
+
+  if (Date.now() > tokExp) {
+    return { valid: false, expired: true };
+  }
+  if (tokHash !== candidateHash) {
+    return { valid: false, wrongCode: true };
+  }
+  return { valid: true };
 }
 
 export async function POST(req: NextRequest) {
@@ -189,6 +253,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const otpToken = createSignedOtpToken(channel, target, codeHash, expiresAtMs);
+
     return NextResponse.json(
       {
         sent: true,
@@ -196,6 +262,7 @@ export async function POST(req: NextRequest) {
         target,
         expiresInSeconds: 300,
         deliveryMode,
+        otpToken,
         sandboxCode:
           deliveryMode === "sandbox-preview" && isSandboxAllowed ? code : undefined,
       },

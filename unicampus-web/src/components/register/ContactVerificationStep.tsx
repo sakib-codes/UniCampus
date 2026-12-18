@@ -24,6 +24,7 @@ interface ChannelState {
   error: string | null;
   sandboxHint: string | null;
   deliveryNote: string | null;
+  otpToken: string | null;
 }
 
 const INITIAL_CHANNEL: ChannelState = {
@@ -35,6 +36,7 @@ const INITIAL_CHANNEL: ChannelState = {
   error: null,
   sandboxHint: null,
   deliveryNote: null,
+  otpToken: null,
 };
 
 export function ContactVerificationStep({
@@ -111,6 +113,7 @@ export function ContactVerificationStep({
         code: "",
         error: null,
         sandboxHint: data.sandboxCode || null,
+        otpToken: data.otpToken || null,
         deliveryNote:
           data.deliveryMode === "email-provider"
             ? "6-digit verification code sent to your email."
@@ -129,12 +132,13 @@ export function ContactVerificationStep({
     }
   };
 
-  const verifyOtp = async (channel: "email" | "phone") => {
+  const verifyOtp = async (channel: "email" | "phone", codeOverride?: string) => {
     const target = channel === "email" ? email : phone;
     const state = channel === "email" ? emailState : phoneState;
     const setState = channel === "email" ? setEmailState : setPhoneState;
+    const activeCode = (codeOverride ?? state.code).trim();
 
-    if (state.code.length !== 6) {
+    if (activeCode.length !== 6) {
       setState((prev) => ({ ...prev, error: "Enter all 6 digits to verify." }));
       return;
     }
@@ -144,7 +148,12 @@ export function ContactVerificationStep({
       const res = await fetch("/api/auth/otp/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ channel, target, code: state.code }),
+        body: JSON.stringify({
+          channel,
+          target,
+          code: activeCode,
+          ...(state.otpToken ? { otpToken: state.otpToken } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.verified) {
@@ -232,26 +241,32 @@ export function ContactVerificationStep({
           <div className="mt-3.5 pt-3.5 border-t border-line space-y-3">
             <OtpDigitInput
               value={emailState.code}
-              onChange={(next) =>
-                setEmailState((prev) => ({ ...prev, code: next, error: null }))
-              }
+              onChange={(next) => {
+                setEmailState((prev) => ({ ...prev, code: next, error: null }));
+                if (next.length === 6) {
+                  void verifyOtp("email", next);
+                }
+              }}
               disabled={emailState.verifying}
               ariaLabelPrefix="Email OTP"
             />
 
             {emailState.sandboxHint && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface border border-line text-xs">
-                <span className="text-fg-muted">
-                  Test OTP: <strong className="font-mono text-fg">{emailState.sandboxHint}</strong>
+              <div className="flex items-center justify-between gap-2 text-xs text-fg-muted px-0.5">
+                <span>
+                  Sandbox code:{" "}
+                  <strong className="font-mono text-fg">{emailState.sandboxHint}</strong>
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    setEmailState((prev) => ({ ...prev, code: prev.sandboxHint || "" }))
-                  }
+                  onClick={() => {
+                    const code = emailState.sandboxHint || "";
+                    setEmailState((prev) => ({ ...prev, code, error: null }));
+                    if (code.length === 6) void verifyOtp("email", code);
+                  }}
                   className="text-brand font-semibold hover:underline cursor-pointer"
                 >
-                  Auto-fill
+                  Auto-fill &amp; verify
                 </button>
               </div>
             )}
@@ -266,13 +281,13 @@ export function ContactVerificationStep({
 
             <Button
               type="button"
-              variant="primary"
+              variant="secondary"
               size="sm"
               fullWidth
               loading={emailState.verifying}
               disabled={emailState.code.length !== 6}
-              onClick={() => verifyOtp("email")}
-              className="min-h-[44px] rounded-xl"
+              onClick={() => void verifyOtp("email")}
+              className="h-10 rounded-xl"
             >
               Verify email code
             </Button>
@@ -343,26 +358,32 @@ export function ContactVerificationStep({
           <div className="mt-3.5 pt-3.5 border-t border-line space-y-3">
             <OtpDigitInput
               value={phoneState.code}
-              onChange={(next) =>
-                setPhoneState((prev) => ({ ...prev, code: next, error: null }))
-              }
+              onChange={(next) => {
+                setPhoneState((prev) => ({ ...prev, code: next, error: null }));
+                if (next.length === 6) {
+                  void verifyOtp("phone", next);
+                }
+              }}
               disabled={phoneState.verifying}
               ariaLabelPrefix="Phone OTP"
             />
 
             {phoneState.sandboxHint && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface border border-line text-xs">
-                <span className="text-fg-muted">
-                  Test SMS OTP: <strong className="font-mono text-fg">{phoneState.sandboxHint}</strong>
+              <div className="flex items-center justify-between gap-2 text-xs text-fg-muted px-0.5">
+                <span>
+                  Sandbox code:{" "}
+                  <strong className="font-mono text-fg">{phoneState.sandboxHint}</strong>
                 </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    setPhoneState((prev) => ({ ...prev, code: prev.sandboxHint || "" }))
-                  }
+                  onClick={() => {
+                    const code = phoneState.sandboxHint || "";
+                    setPhoneState((prev) => ({ ...prev, code, error: null }));
+                    if (code.length === 6) void verifyOtp("phone", code);
+                  }}
                   className="text-brand font-semibold hover:underline cursor-pointer"
                 >
-                  Auto-fill
+                  Auto-fill &amp; verify
                 </button>
               </div>
             )}
@@ -377,13 +398,13 @@ export function ContactVerificationStep({
 
             <Button
               type="button"
-              variant="primary"
+              variant="secondary"
               size="sm"
               fullWidth
               loading={phoneState.verifying}
               disabled={phoneState.code.length !== 6}
-              onClick={() => verifyOtp("phone")}
-              className="min-h-[44px] rounded-xl"
+              onClick={() => void verifyOtp("phone")}
+              className="h-10 rounded-xl"
             >
               Verify phone code
             </Button>
