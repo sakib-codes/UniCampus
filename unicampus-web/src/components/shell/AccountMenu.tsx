@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   BarChart3,
+  Check,
+  ChevronDown,
   Keyboard,
   Lock,
   LogOut,
@@ -20,6 +22,12 @@ import {
   adminService,
   PROGRAMS_UPDATED_EVENT,
 } from "@/lib/services/adminService";
+import {
+  getPresenceOptionsForRole,
+  persistPresenceStatus,
+  usePresenceStatus,
+} from "@/lib/presenceStatus";
+import { PresenceDot } from "@/components/ui/PresenceDot";
 import { isSchoolOrCollegeTier } from "@/lib/programTerminology";
 import type { PortalRole } from "@/lib/navigation";
 import ProfileAvatar from "@/components/common/ProfileAvatar";
@@ -32,7 +40,16 @@ interface AccountMenuProps {
 export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
   const router = useRouter();
   const { currentUser, isSuperAdmin, isDeptAdmin, isDemoMode, logout } = useAdminAuth();
+  const presenceStatus = usePresenceStatus(
+    currentUser?.availability_status,
+    role
+  );
+  const rolePresenceOptions = useMemo(
+    () => getPresenceOptionsForRole(role),
+    [role]
+  );
   const [open, setOpen] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [syncTick, setSyncTick] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
@@ -191,11 +208,18 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
         aria-haspopup="menu"
         className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-9 sm:h-9 sm:min-w-0 sm:min-h-0 rounded-lg flex items-center justify-center hover:bg-surface-2 transition-colors cursor-pointer"
       >
-        <ProfileAvatar
-          alt={displayName}
-          size="sm"
-          className="border border-line"
-        />
+        <span className="relative inline-flex">
+          <ProfileAvatar
+            alt={displayName}
+            size="sm"
+            className="border border-line"
+          />
+          <PresenceDot
+            status={presenceStatus}
+            size="sm"
+            className="absolute -bottom-0.5 -right-0.5"
+          />
+        </span>
       </button>
 
       <AnimatePresence>
@@ -220,7 +244,14 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
           >
             {/* User Header */}
             <div className="flex items-center gap-3 pb-3.5 border-b border-line">
-              <ProfileAvatar size="md" alt={displayName} />
+              <div className="relative shrink-0">
+                <ProfileAvatar size="md" alt={displayName} />
+                <PresenceDot
+                  status={presenceStatus}
+                  size="md"
+                  className="absolute -bottom-0.5 -right-0.5"
+                />
+              </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-fg truncate">
                   {displayName}
@@ -232,6 +263,74 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
                   {roleBadge}
                 </span>
               </div>
+            </div>
+
+            {/* Teams-style Presence Status Picker */}
+            <div className="py-2 border-b border-line">
+              <button
+                type="button"
+                onClick={() => setStatusMenuOpen((prev) => !prev)}
+                aria-expanded={statusMenuOpen}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-sm font-medium text-fg hover:bg-surface-2 transition-colors min-h-[44px] cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <PresenceDot status={presenceStatus} size="md" />
+                  <span className="truncate">{presenceStatus}</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-fg-muted shrink-0 transition-transform duration-150 ${
+                    statusMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {statusMenuOpen && (
+                <div className="mt-1 space-y-0.5 pl-1">
+                  {rolePresenceOptions.map((opt) => {
+                    const isSelected = opt.value === presenceStatus;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        onClick={() => {
+                          void persistPresenceStatus(
+                            opt.value,
+                            currentUser?.id,
+                            isDemoMode
+                          );
+                          setStatusMenuOpen(false);
+                        }}
+                        className={`w-full flex items-start justify-between gap-2 px-3 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                          isSelected
+                            ? "bg-surface-2 text-fg"
+                            : "text-fg-muted hover:text-fg hover:bg-surface-2/60"
+                        }`}
+                      >
+                        <span className="flex items-start gap-2.5 min-w-0">
+                          <PresenceDot
+                            status={opt.value}
+                            size="sm"
+                            className="mt-1"
+                          />
+                          <span className="min-w-0">
+                            <span className="block text-xs font-semibold text-fg leading-snug">
+                              {opt.label}
+                            </span>
+                            <span className="block text-[11px] text-fg-muted leading-snug">
+                              {opt.description}
+                            </span>
+                          </span>
+                        </span>
+                        {isSelected && (
+                          <Check className="w-3.5 h-3.5 text-brand shrink-0 mt-1" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Links */}

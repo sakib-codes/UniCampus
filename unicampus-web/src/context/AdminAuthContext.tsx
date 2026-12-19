@@ -7,6 +7,12 @@ import { adminService } from '@/lib/services/adminService';
 import { notifySystem } from '@/lib/systemNotifications';
 import { supabaseSyncBridge } from '@/lib/supabase/syncBridge';
 import { ROLE_PREVIEW_COOKIE_NAME } from '@/lib/routeAccess';
+import {
+  PRESENCE_UPDATED_EVENT,
+  normalizePresenceStatus,
+  writeCachedPresenceStatus,
+  type PresenceStatus,
+} from '@/lib/presenceStatus';
 
 interface AdminAuthContextType {
   currentUser: Profile | null;
@@ -417,10 +423,36 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     window.addEventListener('unicampus:profiles-updated', handleProfilesUpdated);
+    const handlePresenceUpdated = (event: Event) => {
+      const nextStatus = (event as CustomEvent<PresenceStatus>).detail;
+      if (!nextStatus) return;
+      setCurrentUser((prev) => {
+        if (!prev) return prev;
+        const updated = { ...prev, availability_status: nextStatus };
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+        }
+        return updated;
+      });
+    };
+    window.addEventListener(PRESENCE_UPDATED_EVENT, handlePresenceUpdated);
     return () => {
       window.removeEventListener('unicampus:profiles-updated', handleProfilesUpdated);
+      window.removeEventListener(PRESENCE_UPDATED_EVENT, handlePresenceUpdated);
     };
   }, []);
+
+  useEffect(() => {
+    if (baseUser?.availability_status) {
+      writeCachedPresenceStatus(
+        normalizePresenceStatus(baseUser.availability_status, baseUser.role)
+      );
+    }
+  }, [baseUser?.availability_status, baseUser?.role]);
 
   const saveUser = (user: Profile | null) => {
     setCurrentUser(user);

@@ -4,6 +4,8 @@ import React, { memo } from "react";
 import { ArrowLeft, BellOff, Info, Monitor, Phone, Search, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Collapse } from "@/components/ui/Collapse";
+import { PresenceDot } from "@/components/ui/PresenceDot";
+import { normalizePresenceStatus } from "@/lib/presenceStatus";
 import { Conversation } from "./types";
 
 interface ChatHeaderProps {
@@ -57,6 +59,11 @@ export const ChatHeader = memo(function ChatHeader({
               name={activeConv.nickname || activeConv.name}
               size="md"
             />
+            <PresenceDot
+              status={activeConv.presenceStatus}
+              size="md"
+              className="absolute -bottom-0.5 -right-0.5"
+            />
           </div>
 
           <div className="min-w-0">
@@ -69,7 +76,7 @@ export const ChatHeader = memo(function ChatHeader({
               )}
             </div>
             <p className="text-xs text-fg-muted truncate">
-              {activeConv.role}
+              {normalizePresenceStatus(activeConv.presenceStatus)} • {activeConv.role}
             </p>
           </div>
         </div>

@@ -1,7 +1,7 @@
 "use client";
 
-import React, { memo, useState, useEffect, useRef } from "react";
-import { Loader2, Paperclip, Reply, Send, Smile, X } from "lucide-react";
+import React, { memo, useState, useEffect, useRef, useCallback } from "react";
+import { Loader2, Mic, Paperclip, Reply, Send, Smile, Trash2, X } from "lucide-react";
 import { SendIcon, type SendIconHandle } from "@/components/icons/send";
 import { Conversation, MessageItem, THEME_GRADIENTS, formatTimer } from "./types";
 
@@ -12,6 +12,7 @@ interface MessageComposerProps {
   disabledReason?: string;
   onClearReply: () => void;
   onUploadFile?: (file: File) => Promise<void>;
+  onUploadVoice?: (file: File, durationLabel: string) => Promise<void>;
   onSendMessage: (
     textToSend?: string,
     isThumbsUp?: boolean,
@@ -21,6 +22,20 @@ interface MessageComposerProps {
   ) => void;
 }
 
+function pickAudioMimeType(): string {
+  if (typeof window === "undefined" || typeof MediaRecorder === "undefined") {
+    return "";
+  }
+  const candidates = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/mp4",
+    "audio/ogg;codecs=opus",
+    "audio/ogg",
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
 export const MessageComposer = memo(function MessageComposer({
   activeConv,
   replyingToMessage,
@@ -28,18 +43,32 @@ export const MessageComposer = memo(function MessageComposer({
   disabledReason,
   onClearReply,
   onUploadFile,
+  onUploadVoice,
   onSendMessage,
 }: MessageComposerProps) {
   const [inputText, setInputText] = useState("");
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [isUploadingVoice, setIsUploadingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
   const [isUploadingFile, setIsUploadingFile] = useState(false);
 
   const recordingTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<BlobPart[]>([]);
+  const cancelRecordingRef = useRef(false);
   const sendIconRef = useRef<SendIconHandle>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeTheme = THEME_GRADIENTS[activeConv?.themeColor || "classic"];
+
+  const stopStreamTracks = useCallback(() => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (isRecordingVoice) {
@@ -47,13 +76,27 @@ export const MessageComposer = memo(function MessageComposer({
       recordingTimerRef.current = setInterval(() => {
         setRecordingSeconds((prev) => prev + 1);
       }, 1000);
-    } else {
-      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+    } else if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
     }
     return () => {
-      if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
     };
   }, [isRecordingVoice]);
+
+  useEffect(() => {
+    return () => {
+      cancelRecordingRef.current = true;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      }
+      stopStreamTracks();
+    };
+  }, [stopStreamTracks]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,13 +106,115 @@ export const MessageComposer = memo(function MessageComposer({
     setInputText("");
   };
 
-  const handleSendVoiceNote = () => {
-    if (disabled) return;
-    const durationStr = `0:${recordingSeconds < 10 ? "0" : ""}${
-      recordingSeconds || 4
-    }`;
-    onSendMessage(undefined, false, undefined, true, durationStr);
+  const handleStartRecording = async () => {
+    if (disabled || isRecordingVoice || isUploadingVoice) return;
+    setRecordingError(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setRecordingError("Voice recording is not supported in this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const mimeType = pickAudioMimeType();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      cancelRecordingRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.start();
+      mediaRecorderRef.current = recorder;
+      setIsRecordingVoice(true);
+    } catch {
+      stopStreamTracks();
+      setRecordingError(
+        "Microphone permission is required to record a voice message. Allow access and try again."
+      );
+    }
+  };
+
+  const handleCancelRecording = () => {
+    cancelRecordingRef.current = true;
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder && recorder.state !== "inactive") {
+      recorder.onstop = () => {
+        audioChunksRef.current = [];
+        stopStreamTracks();
+      };
+      recorder.stop();
+    } else {
+      audioChunksRef.current = [];
+      stopStreamTracks();
+    }
     setIsRecordingVoice(false);
+    setRecordingSeconds(0);
+  };
+
+  const handleSendVoiceNote = () => {
+    if (disabled || isUploadingVoice) return;
+    const durationStr = formatTimer(Math.max(1, recordingSeconds));
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    cancelRecordingRef.current = false;
+
+    if (!recorder || recorder.state === "inactive") {
+      setIsRecordingVoice(false);
+      stopStreamTracks();
+      return;
+    }
+
+    setIsRecordingVoice(false);
+    setIsUploadingVoice(true);
+
+    recorder.onstop = async () => {
+      const mimeType = recorder.mimeType || "audio/webm";
+      const chunks = audioChunksRef.current;
+      audioChunksRef.current = [];
+      stopStreamTracks();
+
+      if (cancelRecordingRef.current || chunks.length === 0) {
+        setIsUploadingVoice(false);
+        return;
+      }
+
+      const cleanMime = mimeType.split(";")[0] || "audio/webm";
+      const ext = cleanMime.includes("mp4")
+        ? "m4a"
+        : cleanMime.includes("ogg")
+        ? "ogg"
+        : "webm";
+      const blob = new Blob(chunks, { type: cleanMime });
+      const file = new File([blob], `voice_${Date.now()}.${ext}`, {
+        type: cleanMime,
+      });
+
+      try {
+        if (onUploadVoice) {
+          await onUploadVoice(file, durationStr);
+        } else {
+          onSendMessage(undefined, false, undefined, true, durationStr);
+        }
+      } catch {
+        setRecordingError("Could not upload voice message. Please try again.");
+      } finally {
+        setIsUploadingVoice(false);
+      }
+    };
+
+    recorder.stop();
   };
 
   return (
@@ -104,42 +249,51 @@ export const MessageComposer = memo(function MessageComposer({
 
       {/* MESSENGER INPUT COMPOSER / VOICE RECORDER */}
       <div className="p-3 sm:p-4">
+        {recordingError && (
+          <div className="max-w-4xl mx-auto mb-2 px-3 py-2 rounded-xl bg-danger-light border border-danger/25 text-xs text-danger flex items-center justify-between gap-2">
+            <span>{recordingError}</span>
+            <button
+              type="button"
+              onClick={() => setRecordingError(null)}
+              className="p-0.5 rounded-full hover:bg-danger/10 cursor-pointer shrink-0"
+              aria-label="Dismiss voice recording error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {isRecordingVoice ? (
           /* Live Audio Recording State */
-          <div className="flex items-center justify-between gap-3 max-w-5xl mx-auto p-1">
-            <div className="flex items-center gap-3">
-              <span className="w-3 h-3 rounded-full bg-danger" />
-              <span className="text-xs font-sans font-semibold tabular-nums text-danger">
-                Recording {formatTimer(recordingSeconds)}
+          <div className="flex items-center justify-between gap-3 max-w-4xl mx-auto">
+            <button
+              type="button"
+              onClick={handleCancelRecording}
+              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full text-danger hover:bg-danger-light flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              title="Cancel recording"
+              aria-label="Cancel voice recording"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+
+            <div className="flex-1 min-w-0 h-11 px-4 rounded-full bg-danger-light border border-danger/30 flex items-center gap-2.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-danger animate-pulse shrink-0" />
+              <span className="text-xs font-sans font-semibold tabular-nums text-danger shrink-0">
+                {formatTimer(recordingSeconds)}
               </span>
-              <div className="hidden sm:flex items-center gap-1 h-4">
-                {[20, 60, 100, 40, 80, 50, 90, 30].map((h, i) => (
-                  <span
-                    key={i}
-                    className="w-1 bg-danger rounded-full animate-pulse"
-                    style={{ height: `${h}%` }}
-                  />
-                ))}
-              </div>
+              <span className="text-xs text-fg-muted truncate">
+                Recording voice message…
+              </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsRecordingVoice(false)}
-                className="px-3 py-1.5 rounded-full text-xs font-semibold text-fg-muted hover:bg-surface-2 transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSendVoiceNote}
-                className="px-4 py-2 rounded-full bg-danger hover:bg-danger/90 text-on-brand font-semibold text-xs flex items-center gap-1.5 shadow-md cursor-pointer"
-              >
-                <span>Send Voice</span>
-                <Send className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleSendVoiceNote}
+              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-brand hover:bg-brand-hover text-on-brand flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              title="Send voice message"
+              aria-label="Send voice message"
+            >
+              <Send className="w-4 h-4" />
+            </button>
           </div>
         ) : (
           /* Regular Messenger Input Composer */
@@ -231,7 +385,7 @@ export const MessageComposer = memo(function MessageComposer({
                         setInputText((prev) => prev + em);
                         setShowEmojiPicker(false);
                       }}
-                      className="p-1.5 hover:bg-surface-2 rounded-lg text-lg cursor-pointer"
+                      className="p-1.5 hover:bg-surface-2 rounded-lg text-lg cursor-pointer emoji-glyph"
                       aria-label={`Insert emoji ${em}`}
                     >
                       {em}
@@ -241,19 +395,26 @@ export const MessageComposer = memo(function MessageComposer({
               )}
             </div>
 
-            {/* Action Button: Quick Emoji or Send Message */}
-            {inputText.trim().length === 0 ? (
+            {/* Action Button: Mic (Voice Message) or Send Message */}
+            {isUploadingVoice ? (
+              <div
+                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-surface-2 border border-line flex items-center justify-center shrink-0"
+                aria-label="Uploading voice message"
+              >
+                <Loader2 className="w-4 h-4 animate-spin text-brand" />
+              </div>
+            ) : inputText.trim().length === 0 ? (
               <button
                 type="button"
                 disabled={disabled}
                 onClick={() => {
-                  if (!disabled) onSendMessage(undefined, true);
+                  void handleStartRecording();
                 }}
-                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full flex items-center justify-center hover:scale-115 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100 transition-transform motion-reduce:hover:scale-100 text-xl cursor-pointer"
-                title={disabled ? disabledReason || "Messaging disabled" : `Send ${activeConv.quickEmoji || "👍"}`}
-                aria-label={`Send ${activeConv.quickEmoji || "thumbs up"}`}
+                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-surface-2 border border-line text-fg hover:bg-surface-2/80 hover:border-brand/40 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                title={disabled ? disabledReason || "Messaging disabled" : "Record voice message"}
+                aria-label="Record voice message"
               >
-                <span>{activeConv.quickEmoji || "👍"}</span>
+                <Mic className="w-4 h-4" />
               </button>
             ) : (
               <button

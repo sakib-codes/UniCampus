@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, Select } from "@/components/ui";
 import { sanitizeHttpUrl } from "@/components/routine/routineData";
-import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { useActiveAcademicTerm } from "@/lib/adminSettings";
 import { COURSE_OPTIONS, type SlotData } from "./adminRoutineData";
 
 export interface RoutineCourseOption {
@@ -66,6 +66,7 @@ export function SlotInspectorPanel({
   onSyncSlot,
   onReassignClick,
 }: SlotInspectorPanelProps) {
+  const activeAcademicTerm = useActiveAcademicTerm();
   const rawMeetingUrl = activeSlot?.meetingUrl ?? "";
   const hasInvalidMeetingUrl =
     Boolean(rawMeetingUrl.trim()) && !sanitizeHttpUrl(rawMeetingUrl);
@@ -364,7 +365,7 @@ export function SlotInspectorPanel({
                       Weekly on {activeSlot.day}
                     </p>
                     <p className="text-xs text-fg-muted font-sans">
-                      Effective {ACTIVE_TERM} Term
+                      Effective {activeAcademicTerm} Term
                     </p>
                   </div>
                 </div>
@@ -396,7 +397,7 @@ export function SlotInspectorPanel({
             </Button>
 
             <p className="text-xs font-sans text-fg-muted text-center pt-1">
-              {lastModifiedLabel || `Managed by Academic Registry • ${ACTIVE_TERM}`}
+              {lastModifiedLabel || `Managed by Academic Registry • ${activeAcademicTerm}`}
             </p>
           </div>
         </>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { formatAcademicTerm } from "@/lib/canonicalCampus";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import type { InstitutionPresetKey } from "@/types/admin";
 
@@ -113,6 +114,7 @@ export interface AdminSettingsData {
   institutionTagline: string;
   institutionLogoUrl: string | null;
   institutionPreset: InstitutionPresetKey;
+  activeAcademicYear: string;
 }
 
 export const DEFAULT_ADMIN_SETTINGS: AdminSettingsData = {
@@ -130,7 +132,12 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettingsData = {
   institutionTagline: "Unified Campus ERP",
   institutionLogoUrl: null,
   institutionPreset: "university",
+  activeAcademicYear: "",
 };
+
+function normalizeActiveAcademicYear(raw: unknown): string {
+  return typeof raw === "string" ? raw.trim().slice(0, 32) : "";
+}
 
 export function clampSessionTimeout(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_ADMIN_SETTINGS.sessionTimeoutMinutes;
@@ -148,7 +155,7 @@ function normalizeWeeklyHolidays(raw: unknown): WeekdayShort[] {
     : Array.from(new Set(valid));
 }
 
-function normalizeAcademicIdFormats(raw: unknown): AcademicIdFormat[] {
+export function normalizeAcademicIdFormats(raw: unknown): AcademicIdFormat[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     return DEFAULT_ACADEMIC_ID_FORMATS;
   }
@@ -212,6 +219,7 @@ export function readAdminSettings(): AdminSettingsData {
         "teacher",
         parsed.activeTeacherIdFormatId
       ),
+      activeAcademicYear: normalizeActiveAcademicYear(parsed.activeAcademicYear),
     };
   } catch {
     return DEFAULT_ADMIN_SETTINGS;
@@ -261,6 +269,7 @@ export function saveAdminSettings(
       "teacher",
       settings.activeTeacherIdFormatId
     ),
+    activeAcademicYear: normalizeActiveAcademicYear(settings.activeAcademicYear),
   };
   if (typeof window !== "undefined") {
     try {
@@ -329,6 +338,10 @@ export async function hydrateAdminSettingsFromSupabase(): Promise<AdminSettingsD
       (remote as Partial<AdminSettingsData>).activeTeacherIdFormatId ??
         local.activeTeacherIdFormatId
     ),
+    activeAcademicYear: normalizeActiveAcademicYear(
+      (remote as Partial<AdminSettingsData>).activeAcademicYear ??
+        local.activeAcademicYear
+    ),
   };
   try {
     window.localStorage.setItem(
@@ -382,4 +395,28 @@ export function useMaintenanceLockdown(role?: string | null): {
   }, [role]);
 
   return state;
+}
+
+export function getActiveAcademicTerm(settings?: AdminSettingsData): string {
+  const year = (settings ?? readAdminSettings()).activeAcademicYear;
+  return formatAcademicTerm(year);
+}
+
+export function useActiveAcademicTerm(): string {
+  const [term, setTerm] = useState<string>(() => formatAcademicTerm());
+
+  useEffect(() => {
+    const sync = () => {
+      setTerm(getActiveAcademicTerm());
+    };
+    queueMicrotask(sync);
+    window.addEventListener(ADMIN_SETTINGS_UPDATED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(ADMIN_SETTINGS_UPDATED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+
+  return term;
 }

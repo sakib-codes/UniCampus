@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/models/presence_status.dart';
 import '../../../core/models/user_role.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 
 enum AuthGateState {
@@ -40,6 +42,30 @@ class AuthController extends ChangeNotifier {
 
   UserRole get currentRole => _currentRole;
   UserProfile get user => _user;
+  PresenceStatus get presenceStatus =>
+      PresenceStatus.fromRaw(_user.availabilityStatus, role: _currentRole);
+
+  /// Updates the user's Microsoft Teams–style presence status optimistically,
+  /// immediately syncing Do Not Disturb into PushNotificationService & Supabase.
+  Future<void> setPresenceStatus(PresenceStatus status) async {
+    final nextValue = status.toDbValue();
+    _user = _user.copyWith(availabilityStatus: nextValue);
+    PushNotificationService.instance.setDoNotDisturb(status.isDnd);
+    notifyListeners();
+
+    final supabase = SupabaseService.instance;
+    if (!isLiveMode || supabase.client == null) return;
+    final uid = supabase.currentUser?.id ?? _user.id;
+    if (uid.trim().isEmpty) return;
+    try {
+      await supabase.updateProfile(
+        uid,
+        <String, dynamic>{'availability_status': nextValue},
+      );
+    } catch (_) {
+      // Keep optimistic status locally; server sync will reconcile on refresh.
+    }
+  }
   bool get isAuthenticated => _isAuthenticated;
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
@@ -147,6 +173,9 @@ class AuthController extends ChangeNotifier {
       } else {
         _user = profile;
         _currentRole = profile.role;
+        PushNotificationService.instance.setDoNotDisturb(
+          PresenceStatus.fromRaw(profile.availabilityStatus).isDnd,
+        );
         _isAuthenticated = true;
       }
     } catch (e) {
@@ -289,6 +318,9 @@ class AuthController extends ChangeNotifier {
 
       _user = profile;
       _currentRole = profile.role;
+      PushNotificationService.instance.setDoNotDisturb(
+        PresenceStatus.fromRaw(profile.availabilityStatus).isDnd,
+      );
       _pendingOrRejectedProfile = null;
       _oauthUnregisteredEmail = null;
       _oauthUnregisteredName = null;
@@ -825,6 +857,9 @@ class AuthController extends ChangeNotifier {
     final profile = await SupabaseService.instance.fetchCurrentProfile();
     if (profile != null) {
       _user = profile;
+      PushNotificationService.instance.setDoNotDisturb(
+        PresenceStatus.fromRaw(profile.availabilityStatus).isDnd,
+      );
       _currentRole = profile.role;
       notifyListeners();
     }
@@ -880,6 +915,7 @@ class AuthController extends ChangeNotifier {
       _errorMessage = null;
       _currentRole = UserRole.student;
       _user = UserProfile.studentDefault;
+      PushNotificationService.instance.setDoNotDisturb(false);
       notifyListeners();
     }
   }

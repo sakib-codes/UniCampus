@@ -302,7 +302,12 @@ class _ProfileScreenState extends State<ProfileScreen>
               ],
             ),
             body: SingleChildScrollView(
-              padding: const EdgeInsets.all(AppSpacing.lg),
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.lg,
+                AppSpacing.lg,
+                AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+              ),
               child: Column(
                 children: [
                   UcSegmentedTabs(

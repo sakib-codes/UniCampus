@@ -1079,6 +1079,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 ? 'studentIdDocFile'
                 : 'teacherNidFile'] = file;
           }),
+          bloodGroupProofFileName: _pickedFiles['bloodGroupProofFile']?.name,
+          onBloodGroupProofPicked: (file) => setState(() {
+            _pickedFiles['bloodGroupProofFile'] = file;
+          }),
           onContinue: () {
             if (_dateOfBirth.isEmpty ||
                 _nidOrBirthCertController.text.trim().isEmpty) {

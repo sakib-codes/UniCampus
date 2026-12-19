@@ -4,9 +4,12 @@ import '../../../widgets/common/uc_loading_indicator.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/presence_status.dart';
 import '../../../core/models/user_role.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
+import '../../../core/utils/emoji_text.dart';
 import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
@@ -40,6 +43,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   @override
   void initState() {
     super.initState();
+    PushNotificationService.instance.setViewingInbox(true);
     if (SupabaseService.instance.isLiveMode) {
       _conversations = const [];
       _activePeers = const [];
@@ -148,9 +152,14 @@ class _MessagesScreenState extends State<MessagesScreen> {
           lastMessage: lastMessage,
           timestamp: _formatConvTimestamp(latest['created_at']),
           unreadCount: unread,
-          isOnline: (profile?.availabilityStatus ?? '').toLowerCase() ==
-                  'online' ||
-              (profile?.availabilityStatus ?? '').toLowerCase() == 'available',
+          isOnline: PresenceStatus.fromRaw(
+            profile?.availabilityStatus,
+            role: profile?.role,
+          ).isOnline,
+          peerPresenceStatus: PresenceStatus.fromRaw(
+            profile?.availabilityStatus,
+            role: profile?.role,
+          ).toDbValue(),
         ),
       ));
     });
@@ -186,6 +195,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   @override
   void dispose() {
+    PushNotificationService.instance.setViewingInbox(false);
     _dmSub?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -206,27 +216,38 @@ class _MessagesScreenState extends State<MessagesScreen> {
     final contacts = isLive
         ? _directory
             .map(
-              (p) => (
-                id: p.id,
-                name: p.name,
-                subtitle: p.designation ?? '${p.role.label} • ${p.department}',
-                avatar: p.avatarUrl,
-                isOnline: (p.availabilityStatus ?? '').toLowerCase() ==
-                        'online' ||
-                    (p.availabilityStatus ?? '').toLowerCase() == 'available',
-              ),
+              (p) {
+                final presence = PresenceStatus.fromRaw(
+                  p.availabilityStatus,
+                  role: p.role,
+                );
+                return (
+                  id: p.id,
+                  name: p.name,
+                  subtitle: p.designation ?? '${p.role.label} • ${p.department}',
+                  avatar: p.avatarUrl,
+                  isOnline: presence.isOnline,
+                  presenceStatus: presence.toDbValue(),
+                );
+              },
             )
             .toList()
         : [
             ...MockData.faculty.map(
-              (f) => (
-                id: f.id,
-                name: f.name,
-                subtitle: '${f.designation} • ${f.department}',
-                avatar: f.avatar,
-                isOnline: f.status.toLowerCase() == 'in office' ||
-                    f.status.toLowerCase() == 'available',
-              ),
+              (f) {
+                final presence = PresenceStatus.fromRaw(
+                  f.status,
+                  role: UserRole.teacher,
+                );
+                return (
+                  id: f.id,
+                  name: f.name,
+                  subtitle: '${f.designation} • ${f.department}',
+                  avatar: f.avatar,
+                  isOnline: presence.isOnline,
+                  presenceStatus: presence.toDbValue(),
+                );
+              },
             ),
             ...MockData.peers.map(
               (s) => (
@@ -235,6 +256,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                 subtitle: '${s.roll} • ${s.department}',
                 avatar: s.avatar,
                 isOnline: s.isOnline,
+                presenceStatus: s.isOnline ? 'Active' : 'Offline',
               ),
             ),
           ];
@@ -375,8 +397,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
                                     name: c.name,
                                     imageUrl: c.avatar,
                                     size: 42,
-                                    showOnlineDot: c.isOnline,
-                                    isOnline: c.isOnline,
+                                    presenceStatus: PresenceStatus.fromRaw(
+                                      c.presenceStatus,
+                                    ),
                                   ),
                                   title: Text(
                                     c.name,
@@ -422,6 +445,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                                         lastMessage: 'Start a conversation...',
                                         timestamp: 'Now',
                                         isOnline: c.isOnline,
+                                        peerPresenceStatus: c.presenceStatus,
                                       ),
                                     );
                                   },
@@ -762,8 +786,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
                     name: conv.peerName,
                     imageUrl: conv.avatar,
                     size: 48,
-                    showOnlineDot: conv.isOnline,
-                    isOnline: conv.isOnline,
+                    presenceStatus: PresenceStatus.fromRaw(
+                      conv.peerPresenceStatus ??
+                          (conv.isOnline ? 'Active' : 'Offline'),
+                    ),
                   ),
                   title: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -794,19 +820,21 @@ class _MessagesScreenState extends State<MessagesScreen> {
                   subtitle: Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          conv.lastMessage,
+                        child: Text.rich(
+                          buildEmojiSafeTextSpan(
+                            conv.lastMessage,
+                            TextStyle(
+                              fontSize: 13,
+                              color: conv.unreadCount > 0
+                                  ? colors.fg
+                                  : colors.fgMuted,
+                              fontWeight: conv.unreadCount > 0
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: conv.unreadCount > 0
-                                ? colors.fg
-                                : colors.fgMuted,
-                            fontWeight: conv.unreadCount > 0
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                          ),
                         ),
                       ),
                       if (conv.unreadCount > 0)

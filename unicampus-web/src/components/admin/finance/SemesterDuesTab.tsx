@@ -644,7 +644,7 @@ export function SemesterDuesTab({
               Portal Noticeboard Preview
             </div>
             <p className="text-fg leading-relaxed">
-              &quot;Dear Student, your semester fee payment for <strong>{reminderModalSemester}</strong> is currently pending. Please settle through bKash, SSLCommerz, or university bank counters to avoid academic holds.&quot;
+              &quot;Dear Student, your semester fee payment for <strong>{reminderModalSemester}</strong> is currently pending. Please settle through Moneybag (Cards, bKash, Nagad) or university bank counters to avoid academic holds.&quot;
             </p>
           </div>
         </div>

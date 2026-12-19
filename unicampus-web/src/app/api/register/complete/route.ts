@@ -1,4 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { normalizeAcademicIdFormats } from "@/lib/adminSettings";
+import {
+  getActiveAcademicIdFormat,
+  renderAcademicIdFromPattern,
+} from "@/lib/academicIdGenerator";
 import { checkRateLimit, getClientRateLimitKey } from "@/lib/scalability/rateLimiter";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import {
@@ -139,15 +144,66 @@ export async function POST(req: NextRequest) {
     let teacherCode = existingProfile?.teacher_code || null;
 
     if ((role === "student" && !studentId) || (role === "teacher" && !teacherCode)) {
+      const admissionYear = new Date().getFullYear();
+      const safeDept = (deptCode || "GEN").toUpperCase();
+
+      const { data: settingsRow } = await supabaseAdmin
+        .from("system_settings")
+        .select(
+          "academic_id_formats, active_student_id_format_id, active_teacher_id_format_id"
+        )
+        .eq("id", "global")
+        .maybeSingle();
+
+      const formats = normalizeAcademicIdFormats(settingsRow?.academic_id_formats);
+      const activeFormatId =
+        role === "student"
+          ? settingsRow?.active_student_id_format_id
+            ? String(settingsRow.active_student_id_format_id)
+            : undefined
+          : settingsRow?.active_teacher_id_format_id
+            ? String(settingsRow.active_teacher_id_format_id)
+            : undefined;
+      const activeFormat = getActiveAcademicIdFormat(role, formats, activeFormatId);
+
       const { data: atomicId } = await supabaseAdmin.rpc("generate_academic_id", {
         p_role: role,
-        p_dept_code: (deptCode || "GEN").toUpperCase(),
-        p_admission_year: 2026,
+        p_dept_code: safeDept,
+        p_admission_year: admissionYear,
       });
-      if (typeof atomicId === "string" && atomicId) {
-        if (role === "student") studentId = atomicId;
-        if (role === "teacher") teacherCode = atomicId;
+
+      const trailingDigits =
+        typeof atomicId === "string" ? atomicId.match(/(\d+)$/)?.[1] : undefined;
+      let seq = Math.max(
+        1,
+        trailingDigits ? Number(trailingDigits) : Number(activeFormat.startSeq) || 1001
+      );
+      let candidate = renderAcademicIdFromPattern(
+        activeFormat.pattern,
+        safeDept,
+        seq,
+        admissionYear
+      );
+
+      const idCol = role === "student" ? "student_id" : "teacher_code";
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const { data: taken } = await supabaseAdmin
+          .from("profiles")
+          .select("id")
+          .eq(idCol, candidate)
+          .maybeSingle();
+        if (!taken) break;
+        seq += 1;
+        candidate = renderAcademicIdFromPattern(
+          activeFormat.pattern,
+          safeDept,
+          seq,
+          admissionYear
+        );
       }
+
+      if (role === "student") studentId = candidate;
+      if (role === "teacher") teacherCode = candidate;
     }
 
     const uploaded = await applyServerRegistrationUploads(

@@ -7,7 +7,9 @@ import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_sub_app_bar.dart';
+import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
+import '../utils/notice_action_resolver.dart';
 
 class NoticeDetailScreen extends StatelessWidget {
   final NoticeItem notice;
@@ -17,6 +19,10 @@ class NoticeDetailScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final action = resolveNoticeAction(
+      notice,
+      AuthController.instance.currentRole,
+    );
 
     return ValueListenableBuilder<String>(
       valueListenable: AppLocale.localeNotifier,
@@ -45,7 +51,12 @@ class NoticeDetailScreen extends StatelessWidget {
           ],
         ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -145,6 +156,21 @@ class NoticeDetailScreen extends StatelessWidget {
                 ],
               ),
             ),
+            if (action != null) ...[
+              const SizedBox(height: AppSpacing.lg),
+              UcButton(
+                label: action.label,
+                width: double.infinity,
+                height: 48,
+                icon: Icon(action.icon, size: 18),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: action.screenBuilder),
+                  );
+                },
+              ),
+            ],
             if (notice.attachmentName != null) ...[
               const SizedBox(height: AppSpacing.xl),
               Text(

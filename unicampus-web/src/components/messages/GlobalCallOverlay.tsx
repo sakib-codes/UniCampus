@@ -1,12 +1,21 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useAdminAuth } from "@/context/AdminAuthContext";
+import {
+  isDoNotDisturbStatus,
+  readCachedPresenceStatus,
+} from "@/lib/presenceStatus";
 import {
   callSignalingService,
   type CallSessionState,
 } from "@/lib/services/callSignalingService";
-import { ActiveCallModal } from "./ActiveCallModal";
+
+const ActiveCallModal = dynamic(
+  () => import("./ActiveCallModal").then((mod) => mod.ActiveCallModal),
+  { ssr: false }
+);
 
 /**
  * Mounted globally in AppShell so incoming WebRTC audio/screen-share calls
@@ -30,6 +39,7 @@ export function GlobalCallOverlay() {
       setCallState(next);
       if (next.phase === "ringing_in" && next.callId) {
         if (
+          !isDoNotDisturbStatus(readCachedPresenceStatus()) &&
           notifiedCallIdRef.current !== next.callId &&
           typeof window !== "undefined" &&
           "Notification" in window &&
@@ -77,6 +87,10 @@ export function GlobalCallOverlay() {
       unsub();
     };
   }, [currentUserId, currentUserName, isDemoMode]);
+
+  if (callState.phase === "idle") {
+    return null;
+  }
 
   return (
     <ActiveCallModal

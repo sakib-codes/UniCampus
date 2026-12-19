@@ -125,65 +125,202 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _openLanguageSelector(AppColors colors) {
     showModalBottomSheet<void>(
       context: context,
+      backgroundColor: colors.canvas,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (ctx) {
         return ValueListenableBuilder<String>(
           valueListenable: AppLocale.localeNotifier,
           builder: (ctx, currentLoc, _) {
-            return SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      AppLocale.tr('settings.language'),
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: colors.fg,
+            final sheetColors = ctx.appColors;
+            Widget buildOption({
+              required String code,
+              required String badge,
+              required String label,
+              required String subtitle,
+              required bool selected,
+            }) {
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () async {
+                    AppHaptics.selection();
+                    await AppLocale.setLocale(code);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 60),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.sm,
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 36,
+                            height: 36,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? sheetColors.brandSoft
+                                  : sheetColors.surface2,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              badge,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: selected
+                                    ? sheetColors.brand
+                                    : sheetColors.fgMuted,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: sheetColors.fg,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  subtitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: sheetColors.fgMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (selected) ...[
+                            const SizedBox(width: AppSpacing.sm),
+                            Icon(
+                              Icons.check_rounded,
+                              size: 20,
+                              color: sheetColors.brand,
+                            ),
+                          ],
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 4),
+                  ),
+                ),
+              );
+            }
+
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.sm,
+                  AppSpacing.lg,
+                  AppSpacing.lg + MediaQuery.paddingOf(ctx).bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: sheetColors.line,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            AppLocale.tr('settings.language'),
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: sheetColors.fg,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: IconButton(
+                            tooltip: 'Close',
+                            onPressed: () => Navigator.pop(ctx),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 20,
+                              color: sheetColors.fgMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     Text(
                       AppLocale.pick(
                         'Choose your preferred portal display language',
                         'পোর্টালের পছন্দের ভাষা নির্বাচন করুন',
                       ),
-                      style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: sheetColors.fgMuted,
+                      ),
                     ),
                     const SizedBox(height: AppSpacing.md),
-                    ListTile(
-                      minTileHeight: 52,
-                      leading: const Text('EN', style: TextStyle(fontWeight: FontWeight.w700)),
-                      title: const Text('English (BD)'),
-                      subtitle: const Text('Asia/Dhaka (UTC+6)'),
-                      trailing: currentLoc == 'en'
-                          ? Icon(Icons.check_circle, color: colors.brand)
-                          : const Icon(Icons.radio_button_unchecked),
-                      onTap: () async {
-                        AppHaptics.selection();
-                        await AppLocale.setLocale('en');
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      },
-                    ),
-                    const Divider(),
-                    ListTile(
-                      minTileHeight: 52,
-                      leading: const Text('বাং', style: TextStyle(fontWeight: FontWeight.w700)),
-                      title: const Text('বাংলা (BN)'),
-                      subtitle: const Text('এশিয়া/ঢাকা (UTC+6)'),
-                      trailing: currentLoc == 'bn'
-                          ? Icon(Icons.check_circle, color: colors.brand)
-                          : const Icon(Icons.radio_button_unchecked),
-                      onTap: () async {
-                        AppHaptics.selection();
-                        await AppLocale.setLocale('bn');
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      },
+                    Container(
+                      decoration: BoxDecoration(
+                        color: sheetColors.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: sheetColors.line,
+                          width: 1.0,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          buildOption(
+                            code: 'en',
+                            badge: 'EN',
+                            label: 'English (BD)',
+                            subtitle: 'Asia/Dhaka · UTC+6',
+                            selected: currentLoc == 'en',
+                          ),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: sheetColors.line,
+                          ),
+                          buildOption(
+                            code: 'bn',
+                            badge: 'বাং',
+                            label: 'বাংলা (BN)',
+                            subtitle: 'এশিয়া/ঢাকা · UTC+6',
+                            selected: currentLoc == 'bn',
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -246,7 +383,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           body: ListView(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           // Section 1: General & Appearance
           _buildSectionHeader(
@@ -384,7 +526,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _pushNotifications,
-                  activeThumbColor: colors.brand,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: colors.brandFill,
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _pushNotifications = val);
@@ -409,7 +552,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _offlineCache,
-                  activeThumbColor: colors.brand,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: colors.brandFill,
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _offlineCache = val);
@@ -434,7 +578,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _urgentNotices,
-                  activeThumbColor: colors.brand,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: colors.brandFill,
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _urgentNotices = val);
@@ -464,7 +609,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _routineReminders,
-                  activeThumbColor: colors.brand,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: colors.brandFill,
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _routineReminders = val);
@@ -489,7 +635,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _messageAlerts,
-                  activeThumbColor: colors.brand,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: colors.brandFill,
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _messageAlerts = val);
@@ -531,7 +678,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(fontSize: 12, color: colors.fgMuted),
                   ),
                   value: _biometricUnlock,
-                  activeThumbColor: colors.brand,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: colors.brandFill,
                   onChanged: (val) {
                     AppHaptics.selection();
                     setState(() => _biometricUnlock = val);
@@ -713,7 +861,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Calm Campus Option A Indigo Design System',
+                  '${SupabaseService.instance.institutionName} Campus Portal',
                   style: TextStyle(fontSize: 12, color: colors.fgSubtle),
                 ),
               ],

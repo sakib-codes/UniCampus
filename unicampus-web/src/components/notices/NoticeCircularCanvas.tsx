@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import {
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   Check,
   Download,
@@ -13,7 +15,9 @@ import {
   Share2,
   ShieldCheck,
 } from "lucide-react";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
+import { resolveWebNoticeAction } from "./noticeActionResolver";
 import { buildCircularTextExport, type NoticeItem } from "./noticeData";
 
 interface NoticeCircularCanvasProps {
@@ -30,7 +34,9 @@ export const NoticeCircularCanvas = React.memo(function NoticeCircularCanvas({
   onBackToList,
 }: NoticeCircularCanvasProps) {
   const [copied, setCopied] = useState(false);
+  const { currentUser } = useAdminAuth();
   const branding = useInstitutionBranding();
+  const noticeAction = resolveWebNoticeAction(activeNotice, currentUser?.role);
 
   const handlePrint = () => {
     window.print();
@@ -300,6 +306,19 @@ export const NoticeCircularCanvas = React.memo(function NoticeCircularCanvas({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Contextual Action CTA */}
+          {noticeAction && (
+            <div className="pt-1 print:hidden">
+              <Link
+                href={noticeAction.href}
+                className="min-h-[44px] px-4 rounded-xl bg-brand hover:bg-brand-hover text-on-brand text-sm font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              >
+                <span>{noticeAction.label}</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </Link>
             </div>
           )}
 

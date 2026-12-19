@@ -172,6 +172,60 @@ class SupabaseService {
   String? _cachedInstitutionName;
   String? _cachedInstitutionShortName;
 
+  // Lightweight in-memory TTL read cache + singleflight request coalescing
+  // to cut redundant Supabase API hits, Log Ingestion, and Egress.
+  final Map<String, ({Object? data, DateTime expiresAt})> _readCache = {};
+  final Map<String, Future<Object?>> _inFlightReads = {};
+
+  /// Clears cached read entries matching [prefix] (or all entries if omitted).
+  void invalidateReadCache([String? prefix]) {
+    if (prefix == null || prefix.isEmpty) {
+      _readCache.clear();
+      return;
+    }
+    _readCache.removeWhere((key, _) => key.startsWith(prefix));
+  }
+
+  /// Returns the number of cached entries currently held in memory.
+  int get readCacheEntryCount => _readCache.length;
+
+  Future<T> cachedRead<T>(
+    String key,
+    Duration ttl,
+    Future<T> Function() fetcher,
+  ) async {
+    final now = DateTime.now();
+    final cached = _readCache[key];
+    if (cached != null && now.isBefore(cached.expiresAt)) {
+      return cached.data as T;
+    }
+    final inFlight = _inFlightReads[key];
+    if (inFlight != null) {
+      return (await inFlight) as T;
+    }
+    final future = fetcher().then<Object?>((value) {
+      _readCache[key] = (data: value, expiresAt: DateTime.now().add(ttl));
+      return value;
+    }).whenComplete(() {
+      _inFlightReads.remove(key);
+    });
+    _inFlightReads[key] = future;
+    return (await future) as T;
+  }
+
+  /// Warms high-frequency read caches in parallel once on shell mount so
+  /// subsequent tab switches feel instant without duplicating requests.
+  Future<void> warmupPortalCache() async {
+    if (!isLiveMode || client == null) return;
+    await Future.wait<void>([
+      fetchSystemSettings().then((_) {}).catchError((_) {}),
+      fetchDepartments().then((_) {}).catchError((_) {}),
+      fetchAcademicPrograms().then((_) {}).catchError((_) {}),
+      fetchNotices().then((_) {}).catchError((_) {}),
+      fetchClassRoutines().then((_) {}).catchError((_) {}),
+    ]);
+  }
+
   /// Reactive system settings state shared across Shell, Routine, and Admin screens.
   final ValueNotifier<AdminSystemSettingsData> systemSettingsNotifier =
       ValueNotifier<AdminSystemSettingsData>(AdminSystemSettingsData.defaults());
@@ -354,6 +408,7 @@ class SupabaseService {
   Future<void> signOut() async {
     _cachedInstitutionName = null;
     _cachedInstitutionShortName = null;
+    invalidateReadCache();
     systemSettingsNotifier.value = AdminSystemSettingsData.defaults();
     final c = client;
     if (c == null) return;
@@ -633,8 +688,14 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> fetchDepartments() async {
     final c = client;
     if (c == null) return const [];
-    final rows = await c.from('departments').select().order('name');
-    return List<Map<String, dynamic>>.from(rows);
+    return cachedRead<List<Map<String, dynamic>>>(
+      'departments:all',
+      const Duration(minutes: 2),
+      () async {
+        final rows = await c.from('departments').select().order('name');
+        return List<Map<String, dynamic>>.from(rows);
+      },
+    );
   }
 
   static String _ordinalSemesterName(int index) {
@@ -749,7 +810,9 @@ class SupabaseService {
               };
             });
       await c.from('semesters').insert(semRows);
+      invalidateReadCache('semesters:');
     }
+    invalidateReadCache('departments:');
     return dept;
   }
 
@@ -760,12 +823,15 @@ class SupabaseService {
     final c = client;
     if (c == null || !isValidUuid(id)) return;
     await c.from('departments').update(updates).eq('id', id.trim());
+    invalidateReadCache('departments:');
   }
 
   Future<void> deleteDepartment(String id) async {
     final c = client;
     if (c == null || !isValidUuid(id)) return;
     await c.from('departments').delete().eq('id', id.trim());
+    invalidateReadCache('departments:');
+    invalidateReadCache('semesters:');
   }
 
   Future<List<Map<String, dynamic>>> fetchSemesters({
@@ -773,12 +839,19 @@ class SupabaseService {
   }) async {
     final c = client;
     if (c == null) return const [];
-    var query = c.from('semesters').select();
-    if (departmentId != null && departmentId.isNotEmpty) {
-      query = query.eq('department_id', departmentId);
-    }
-    final rows = await query.order('order_index');
-    return List<Map<String, dynamic>>.from(rows);
+    final key = 'semesters:${departmentId ?? "all"}';
+    return cachedRead<List<Map<String, dynamic>>>(
+      key,
+      const Duration(minutes: 2),
+      () async {
+        var query = c.from('semesters').select();
+        if (departmentId != null && departmentId.isNotEmpty) {
+          query = query.eq('department_id', departmentId);
+        }
+        final rows = await query.order('order_index');
+        return List<Map<String, dynamic>>.from(rows);
+      },
+    );
   }
 
   Future<List<Map<String, dynamic>>> fetchAcademicPrograms({
@@ -786,12 +859,18 @@ class SupabaseService {
   }) async {
     final c = client;
     if (c == null) return const [];
-    var query = c.from('academic_programs').select();
-    if (activeOnly) {
-      query = query.eq('is_enabled', true);
-    }
-    final rows = await query.order('sort_order');
-    return List<Map<String, dynamic>>.from(rows);
+    return cachedRead<List<Map<String, dynamic>>>(
+      'programs:$activeOnly',
+      const Duration(minutes: 2),
+      () async {
+        var query = c.from('academic_programs').select();
+        if (activeOnly) {
+          query = query.eq('is_enabled', true);
+        }
+        final rows = await query.order('sort_order');
+        return List<Map<String, dynamic>>.from(rows);
+      },
+    );
   }
 
   static bool isNoticeTargetedToUser(
@@ -859,26 +938,34 @@ class SupabaseService {
     final c = client;
     if (c == null) return const [];
 
-    var query = c.from('notices').select();
-    if (category != null && category.isNotEmpty && category != 'All') {
-      query = query.eq('category', category);
-    }
-    if (targetRole != null &&
-        targetRole.trim().isNotEmpty &&
-        targetRole.trim().toLowerCase() != 'all') {
-      final safeRole = targetRole.trim().toLowerCase();
-      query = query.eq('target_role', safeRole);
-    }
-    if (isValidUuid(departmentId)) {
-      query = query.eq('department_id', departmentId!.trim());
-    }
-    if (search != null && search.trim().isNotEmpty) {
-      query = query.ilike('title', '%${search.trim()}%');
-    }
-    final rows = await query
-        .order('pinned', ascending: false)
-        .order('created_at', ascending: false);
-    return List<Map<String, dynamic>>.from(rows);
+    final key =
+        'notices:${category ?? "All"}:${targetRole?.trim().toLowerCase() ?? "all"}:${departmentId?.trim() ?? "all"}:${search?.trim().toLowerCase() ?? ""}';
+    return cachedRead<List<Map<String, dynamic>>>(
+      key,
+      const Duration(seconds: 45),
+      () async {
+        var query = c.from('notices').select();
+        if (category != null && category.isNotEmpty && category != 'All') {
+          query = query.eq('category', category);
+        }
+        if (targetRole != null &&
+            targetRole.trim().isNotEmpty &&
+            targetRole.trim().toLowerCase() != 'all') {
+          final safeRole = targetRole.trim().toLowerCase();
+          query = query.eq('target_role', safeRole);
+        }
+        if (isValidUuid(departmentId)) {
+          query = query.eq('department_id', departmentId!.trim());
+        }
+        if (search != null && search.trim().isNotEmpty) {
+          query = query.ilike('title', '%${search.trim()}%');
+        }
+        final rows = await query
+            .order('pinned', ascending: false)
+            .order('created_at', ascending: false);
+        return List<Map<String, dynamic>>.from(rows);
+      },
+    );
   }
 
   Future<void> createNotice(Map<String, dynamic> data) async {
@@ -896,18 +983,21 @@ class SupabaseService {
       clean.remove('department_id');
     }
     await c.from('notices').insert(clean);
+    invalidateReadCache('notices:');
   }
 
   Future<void> updateNotice(String id, Map<String, dynamic> updates) async {
     final c = client;
     if (c == null || !isValidUuid(id)) return;
     await c.from('notices').update(updates).eq('id', id.trim());
+    invalidateReadCache('notices:');
   }
 
   Future<void> deleteNotice(String id) async {
     final c = client;
     if (c == null || !isValidUuid(id)) return;
     await c.from('notices').delete().eq('id', id.trim());
+    invalidateReadCache('notices:');
   }
 
   Future<List<Map<String, dynamic>>> fetchClassRoutines({
@@ -920,26 +1010,34 @@ class SupabaseService {
     final c = client;
     if (c == null) return const [];
 
-    var query = c.from('class_routines').select();
-    if (departmentName != null && departmentName.isNotEmpty) {
-      query = query.eq('department_name', departmentName);
-    }
-    if (semesterName != null && semesterName.isNotEmpty) {
-      query = query.eq('semester_name', semesterName);
-    }
-    if (teacherId != null && teacherId.isNotEmpty) {
-      query = query.eq('teacher_id', teacherId);
-    }
-    if (section != null && section.trim().isNotEmpty) {
-      query = query.eq('section', section.trim());
-    }
-    if (dayOfWeek != null && dayOfWeek >= 0 && dayOfWeek <= 6) {
-      query = query.eq('day_of_week', dayOfWeek);
-    }
-    final rows = await query
-        .order('day_of_week', ascending: true)
-        .order('start_time', ascending: true);
-    return List<Map<String, dynamic>>.from(rows);
+    final key =
+        'routines:${departmentName ?? "all"}:${semesterName ?? "all"}:${teacherId ?? "all"}:${section?.trim() ?? "all"}:${dayOfWeek ?? -1}';
+    return cachedRead<List<Map<String, dynamic>>>(
+      key,
+      const Duration(minutes: 1),
+      () async {
+        var query = c.from('class_routines').select();
+        if (departmentName != null && departmentName.isNotEmpty) {
+          query = query.eq('department_name', departmentName);
+        }
+        if (semesterName != null && semesterName.isNotEmpty) {
+          query = query.eq('semester_name', semesterName);
+        }
+        if (teacherId != null && teacherId.isNotEmpty) {
+          query = query.eq('teacher_id', teacherId);
+        }
+        if (section != null && section.trim().isNotEmpty) {
+          query = query.eq('section', section.trim());
+        }
+        if (dayOfWeek != null && dayOfWeek >= 0 && dayOfWeek <= 6) {
+          query = query.eq('day_of_week', dayOfWeek);
+        }
+        final rows = await query
+            .order('day_of_week', ascending: true)
+            .order('start_time', ascending: true);
+        return List<Map<String, dynamic>>.from(rows);
+      },
+    );
   }
 
   Future<void> upsertClassRoutine(Map<String, dynamic> data) async {
@@ -970,12 +1068,14 @@ class SupabaseService {
       clean.remove('id');
       await c.from('class_routines').insert(clean);
     }
+    invalidateReadCache('routines:');
   }
 
   Future<void> deleteClassRoutine(String id) async {
     final c = client;
     if (c == null || !isValidUuid(id)) return;
     await c.from('class_routines').delete().eq('id', id.trim());
+    invalidateReadCache('routines:');
   }
 
   Future<List<Map<String, dynamic>>> fetchStudentGrades({
@@ -1444,9 +1544,52 @@ class SupabaseService {
     await c.from('direct_messages').update(updates).eq('id', messageId);
   }
 
-  Future<void> deleteDirectMessage(String messageId) async {
+  static String? extractStoragePathFromUrl(String? url, String bucket) {
+    final trimmed = url?.trim() ?? '';
+    if (trimmed.isEmpty || bucket.isEmpty) return null;
+    final escapedBucket = RegExp.escape(bucket);
+    final match = RegExp(
+      '/storage/v1/object/(?:public|sign|authenticated)/$escapedBucket/([^?#]+)',
+    ).firstMatch(trimmed);
+    final rawPath = match?.group(1);
+    if (rawPath == null || rawPath.isEmpty) return null;
+    try {
+      return Uri.decodeComponent(rawPath);
+    } catch (_) {
+      return rawPath;
+    }
+  }
+
+  Future<void> deleteDirectMessage(
+    String messageId, {
+    String? attachmentUrl,
+  }) async {
     final c = _requireClient();
-    await c.from('direct_messages').delete().eq('id', messageId);
+    final rows = await c
+        .from('direct_messages')
+        .delete()
+        .eq('id', messageId)
+        .select('id, attachment_url');
+    if (rows.isEmpty) {
+      throw StateError(
+        'Message could not be deleted on server (not found or permission denied).',
+      );
+    }
+    final dbAttachmentUrl = rows.first['attachment_url']?.toString();
+    final targetUrl = (dbAttachmentUrl != null && dbAttachmentUrl.isNotEmpty)
+        ? dbAttachmentUrl
+        : attachmentUrl;
+    final storagePath = extractStoragePathFromUrl(
+      targetUrl,
+      bucketChatAttachments,
+    );
+    if (storagePath != null) {
+      try {
+        await c.storage.from(bucketChatAttachments).remove([storagePath]);
+      } catch (_) {
+        // DB row is already deleted; ignore transient storage cleanup errors.
+      }
+    }
   }
 
   Future<List<Map<String, dynamic>>> fetchStudentInvoices({
@@ -1768,11 +1911,17 @@ class SupabaseService {
   Future<Map<String, dynamic>?> fetchSystemSettings() async {
     final c = client;
     if (c == null) return null;
-    final row = await c.from('system_settings').select().maybeSingle();
-    if (row != null) {
-      applyLocalSystemSettings(Map<String, dynamic>.from(row));
-    }
-    return row;
+    return cachedRead<Map<String, dynamic>?>(
+      'system_settings:global',
+      const Duration(minutes: 2),
+      () async {
+        final row = await c.from('system_settings').select().maybeSingle();
+        if (row != null) {
+          applyLocalSystemSettings(Map<String, dynamic>.from(row));
+        }
+        return row;
+      },
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1931,15 +2080,22 @@ class SupabaseService {
   }) async {
     final c = client;
     if (c == null) return const [];
-    var query = c.from('subjects').select();
-    if (isValidUuid(departmentId)) {
-      query = query.eq('department_id', departmentId!.trim());
-    }
-    if (isValidUuid(semesterId)) {
-      query = query.eq('semester_id', semesterId!.trim());
-    }
-    final rows = await query.order('code');
-    return List<Map<String, dynamic>>.from(rows);
+    final key = 'subjects:${departmentId ?? "all"}:${semesterId ?? "all"}';
+    return cachedRead<List<Map<String, dynamic>>>(
+      key,
+      const Duration(minutes: 2),
+      () async {
+        var query = c.from('subjects').select();
+        if (isValidUuid(departmentId)) {
+          query = query.eq('department_id', departmentId!.trim());
+        }
+        if (isValidUuid(semesterId)) {
+          query = query.eq('semester_id', semesterId!.trim());
+        }
+        final rows = await query.order('code');
+        return List<Map<String, dynamic>>.from(rows);
+      },
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -2035,6 +2191,7 @@ class SupabaseService {
           fileOptions: FileOptions(
             upsert: upsert,
             contentType: contentType,
+            cacheControl: bucket == bucketChatAttachments ? '31536000' : '86400',
           ),
         );
 
@@ -3346,6 +3503,7 @@ class SupabaseService {
         .upsert(clean, onConflict: 'slug')
         .select()
         .single();
+    invalidateReadCache('programs:');
     return Map<String, dynamic>.from(res);
   }
 
@@ -3363,6 +3521,7 @@ class SupabaseService {
     } else {
       await c.from('academic_programs').update(clean).eq('slug', key);
     }
+    invalidateReadCache('programs:');
   }
 
   Future<void> updateSystemInstitutionPreset(String presetKey) async {
@@ -3376,6 +3535,7 @@ class SupabaseService {
           'updated_at': DateTime.now().toUtc().toIso8601String(),
         })
         .eq('id', 'global');
+    invalidateReadCache('system_settings:');
     applyLocalSystemSettings(<String, dynamic>{'institution_preset': cleanKey});
   }
 
@@ -3460,6 +3620,7 @@ class SupabaseService {
       clean.remove('assigned_teacher_id');
     }
     final res = await c.from('subjects').insert(clean).select().single();
+    invalidateReadCache('subjects:');
     return Map<String, dynamic>.from(res);
   }
 
@@ -3971,6 +4132,7 @@ class SupabaseService {
         .select()
         .single();
     final map = Map<String, dynamic>.from(res);
+    invalidateReadCache('system_settings:');
     applyLocalSystemSettings(map);
     return map;
   }

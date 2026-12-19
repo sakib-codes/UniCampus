@@ -204,7 +204,8 @@ export async function POST(req: NextRequest) {
         files.undergradCertFile ||
         files.teacherNidFile ||
         files.bedMedFile ||
-        files.experienceLetterFile
+        files.experienceLetterFile ||
+        files.bloodGroupProofFile
     );
     if (
       (!hasPayloadField("verification_documents") ||

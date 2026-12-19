@@ -1,6 +1,10 @@
 "use client";
 
 import type { RealtimeChannel } from "@supabase/supabase-js";
+import {
+  isDoNotDisturbStatus,
+  readCachedPresenceStatus,
+} from "@/lib/presenceStatus";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import { generateClientUuid } from "@/lib/supabase/syncBridge";
 import { callTonePlayer } from "@/lib/services/callTones";
@@ -206,7 +210,7 @@ class CallSignalingService {
           // Ignore transient poll errors
         }
       })();
-    }, 1500);
+    }, 3000);
   }
 
   private startRingTimeout(callId: string): void {
@@ -332,6 +336,16 @@ class CallSignalingService {
 
     switch (row.signal_type) {
       case "invite": {
+        if (isDoNotDisturbStatus(readCachedPresenceStatus())) {
+          void this.sendSignal({
+            callId: row.call_id,
+            threadId: row.thread_id,
+            recipientId: row.sender_id,
+            signalType: "reject",
+            payload: { reason: "dnd" },
+          });
+          return;
+        }
         if (this.state.phase !== "idle") {
           void this.sendSignal({
             callId: row.call_id,
@@ -387,7 +401,11 @@ class CallSignalingService {
         if (row.call_id !== this.state.callId) return;
         const reason = String(row.payload?.reason || "");
         this.cleanupCall(
-          reason === "busy" ? "User is currently on another call." : "Call declined."
+          reason === "dnd"
+            ? "User is on Do Not Disturb."
+            : reason === "busy"
+            ? "User is currently on another call."
+            : "Call declined."
         );
         return;
       }

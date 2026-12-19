@@ -69,30 +69,22 @@ export async function POST(req: NextRequest) {
         if (isMobileClient) {
           url.searchParams.set("src", "mobile");
         }
+        const appendIfFits = (key: string, value: unknown) => {
+          if (typeof value !== "string") return;
+          const clean = value.trim();
+          if (!clean) return;
+          const candidate = new URL(url.toString());
+          candidate.searchParams.set(key, clean);
+          if (candidate.toString().length <= 250) {
+            url.searchParams.set(key, clean);
+          }
+        };
         if (outcome === "success") {
-          if (typeof invoiceUuid === "string" && invoiceUuid.trim()) {
-            url.searchParams.set("inv", invoiceUuid.trim());
-          }
-          if (typeof existingPaymentId === "string" && existingPaymentId.trim()) {
-            url.searchParams.set("pid", existingPaymentId.trim());
-          }
-          if (typeof studentProfileId === "string" && studentProfileId.trim()) {
-            url.searchParams.set("uid", studentProfileId.trim());
-          }
-          if (
-            url.toString().length < 210 &&
-            typeof invoiceId === "string" &&
-            invoiceId.trim()
-          ) {
-            url.searchParams.set("no", invoiceId.trim());
-          }
-          if (
-            url.toString().length < 225 &&
-            typeof studentId === "string" &&
-            studentId.trim()
-          ) {
-            url.searchParams.set("sid", studentId.trim());
-          }
+          appendIfFits("inv", invoiceUuid);
+          appendIfFits("uid", studentProfileId);
+          appendIfFits("pid", existingPaymentId);
+          appendIfFits("no", invoiceId);
+          appendIfFits("sid", studentId);
         }
         return url.toString();
       };

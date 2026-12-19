@@ -117,6 +117,11 @@ export interface UploadedDocumentRef {
 export interface VerificationDocumentsRecord {
   // Student identity & legal guardian documents
   student_id_doc?: UploadedDocumentRef;
+  blood_group_proof_doc?: UploadedDocumentRef;
+  blood_group_proof_requested?: boolean;
+  blood_group_proof_requested_at?: string;
+  blood_group_proof_requested_by?: string;
+  blood_group_proof_status?: "missing" | "requested" | "submitted" | "verified";
   father_nid_no?: string;
   father_nid_doc?: UploadedDocumentRef;
   mother_nid_no?: string;

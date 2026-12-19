@@ -3,7 +3,6 @@
 import { useMemo, useState, useCallback, useEffect } from "react";
 import { CheckCircle2, FileDown, Send } from "lucide-react";
 import { Badge, Button, PageHeader, Select, Toast } from "@/components/ui";
-import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import { bdEducationService } from "@/lib/services/bdEducationService";
 import {
@@ -14,6 +13,7 @@ import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
   getActiveWorkingDays,
+  useActiveAcademicTerm,
 } from "@/lib/adminSettings";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { Department, OrdinalSemesterName, Profile, Semester, Subject } from "@/types/admin";
@@ -62,6 +62,50 @@ function splitTimeRange(timeRange: string): [string, string] {
   return [(parts[0] || "08:30").trim(), (parts[1] || "10:00").trim()];
 }
 
+const PLACEHOLDER_INSTRUCTOR_NAMES = new Set([
+  "",
+  "faculty member",
+  "department faculty",
+  "tba",
+  "tbd",
+  "unassigned",
+]);
+
+function resolveSlotIndexForStartTime(startTime: string): number {
+  const targetStart = parseRoutineTimeToMinutes(startTime);
+  if (targetStart === null) return 0;
+
+  let containingIdx = -1;
+  let nearestIdx = 0;
+  let nearestDiff = Number.POSITIVE_INFINITY;
+
+  for (let idx = 0; idx < TIME_SLOTS.length; idx += 1) {
+    const [slotStartRaw, slotEndRaw] = splitTimeRange(TIME_SLOTS[idx].label);
+    const slotStart = parseRoutineTimeToMinutes(slotStartRaw);
+    const slotEnd = parseRoutineTimeToMinutes(slotEndRaw);
+    if (slotStart === null) continue;
+
+    if (slotStart === targetStart) {
+      return idx;
+    }
+    if (
+      containingIdx === -1 &&
+      slotEnd !== null &&
+      targetStart > slotStart &&
+      targetStart < slotEnd
+    ) {
+      containingIdx = idx;
+    }
+    const diff = Math.abs(targetStart - slotStart);
+    if (diff < nearestDiff) {
+      nearestDiff = diff;
+      nearestIdx = idx;
+    }
+  }
+
+  return containingIdx >= 0 ? containingIdx : nearestIdx;
+}
+
 function computeCourseEnrolledCount(
   courseCode: string,
   deptName: string | undefined,
@@ -102,6 +146,7 @@ type ExtendedSlotData = SlotData & {
 
 export default function AdminRoutinePage() {
   const { isDeptAdmin, currentUser, isDemoMode: authIsDemoMode } = useAdminAuth();
+  const activeAcademicTerm = useActiveAcademicTerm();
   const isDemoMode = authIsDemoMode || !supabaseSyncBridge.isLive();
   const [building, setBuilding] = useState<BuildingType>("all");
   const [workingDays, setWorkingDays] = useState<string[]>(["Sun", "Mon", "Tue", "Wed", "Thu"]);
@@ -198,14 +243,7 @@ export default function AdminRoutinePage() {
           const subjectCode = r.subject_code ?? "";
           const subjectTitle = r.subject_title ?? "";
           const timeRange = `${startTime} - ${endTime}`;
-          const slotIndex = Math.max(
-            0,
-            TIME_SLOTS.findIndex(
-              (ts) =>
-                ts.label.includes(startTime) ||
-                ts.label.startsWith(startTime.slice(0, 5))
-            )
-          );
+          const slotIndex = resolveSlotIndexForStartTime(startTime);
           const roomMatch = ROOMS.find(
             (rm) => rm.name.toLowerCase() === roomName.toLowerCase()
           );
@@ -414,11 +452,13 @@ export default function AdminRoutinePage() {
           );
         }
 
+        const instructorA = a.instructor.trim().toLowerCase();
+        const instructorB = b.instructor.trim().toLowerCase();
         const sameTeacher =
           (Boolean(a.teacherId) && Boolean(b.teacherId) && a.teacherId === b.teacherId) ||
-          (Boolean(a.instructor.trim()) &&
-            Boolean(b.instructor.trim()) &&
-            a.instructor.trim().toLowerCase() === b.instructor.trim().toLowerCase());
+          (!PLACEHOLDER_INSTRUCTOR_NAMES.has(instructorA) &&
+            !PLACEHOLDER_INSTRUCTOR_NAMES.has(instructorB) &&
+            instructorA === instructorB);
         if (sameTeacher) {
           const msgForA = `Faculty conflict: ${a.instructor} is also scheduled for ${b.courseCode} in ${b.room} on ${b.day} ${b.timeRange}.`;
           const msgForB = `Faculty conflict: ${b.instructor} is also scheduled for ${a.courseCode} in ${a.room} on ${a.day} ${a.timeRange}.`;
@@ -799,11 +839,12 @@ export default function AdminRoutinePage() {
       };
       setSlots((prev) => [...prev, created]);
       setActiveSlotId(newId);
+      persistSingleSlot(created);
       triggerToast(
         `Assigned ${picked.code} (${created.semesterName}) to ${room.name} (${selectedDay} ${TIME_SLOTS[slotIdx].label}).`
       );
     },
-    [activeScopeDept?.code, advisingSubmissions, deptFilter, dynamicCourseOptions, isDemoMode, liveProfiles, resolvedTargetSemester, selectedDay, triggerToast]
+    [activeScopeDept?.code, advisingSubmissions, deptFilter, dynamicCourseOptions, isDemoMode, liveProfiles, persistSingleSlot, resolvedTargetSemester, selectedDay, triggerToast]
   );
 
   const handleBreakClick = useCallback(() => {
@@ -951,8 +992,8 @@ export default function AdminRoutinePage() {
               variant="surface"
               className="min-w-[205px]"
               options={[
-                { value: "all", label: `${ACTIVE_TERM} • All Terms` },
-                { value: "target", label: `${ACTIVE_TERM} • ${resolvedTargetSemester} Only` },
+                { value: "all", label: `${activeAcademicTerm} • All Terms` },
+                { value: "target", label: `${activeAcademicTerm} • ${resolvedTargetSemester} Only` },
               ]}
             />
 
@@ -1057,7 +1098,7 @@ export default function AdminRoutinePage() {
           isDemoMode={isDemoMode}
           lastModifiedLabel={`Managed by ${
             currentUser?.full_name || "Academic Registry"
-          } • ${ACTIVE_TERM}`}
+          } • ${activeAcademicTerm}`}
           onCourseChange={handleCourseChange}
           onInstructorChange={handleInstructorChange}
           onSectionChange={handleSectionChange}

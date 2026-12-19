@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
@@ -78,6 +78,7 @@ import {
 import {
   StudentRegistrationSteps,
   filterDepartmentsForProgram,
+  type RegistrationTabController,
 } from "@/components/register/StudentRegistrationSteps";
 import { TeacherRegistrationSteps } from "@/components/register/TeacherRegistrationSteps";
 import { ContactVerificationStep } from "@/components/register/ContactVerificationStep";
@@ -300,7 +301,17 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [setOAuthPassword, setSetOAuthPassword] = useState(false);
   const [agreedPolicy, setAgreedPolicy] = useState(false);
+  const tabControllerRef = useRef<RegistrationTabController | null>(null);
+  const [hasNextSubTab, setHasNextSubTab] = useState(false);
+  const handleTabControllerChange = useCallback(
+    (ctrl: RegistrationTabController | null) => {
+      tabControllerRef.current = ctrl;
+      setHasNextSubTab(Boolean(ctrl?.hasNextTab));
+    },
+    []
+  );
   const [emailVerified, setEmailVerified] = useState(false);
   const [phoneVerified, setPhoneVerified] = useState(false);
   const [phoneSmsSkipped, setPhoneSmsSkipped] = useState(false);
@@ -932,6 +943,11 @@ export default function RegisterPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (step < totalFormSteps) {
+      if (step !== 2 && tabControllerRef.current?.hasNextTab) {
+        setErrorMsg("");
+        tabControllerRef.current.goToNextTab();
+        return;
+      }
       validateAndAdvance();
       return;
     }
@@ -939,13 +955,21 @@ export default function RegisterPage() {
 
     setErrorMsg("");
 
-    if (!isGoogleOAuth && !resubmittingProfile) {
-      if (!password.trim() || password.length < 6) {
-        setErrorMsg("Password must be at least 6 characters.");
+    const wantsPassword =
+      (!isGoogleOAuth && !resubmittingProfile) ||
+      (isGoogleOAuth && !resubmittingProfile && setOAuthPassword);
+    if (wantsPassword) {
+      const hasMinLen = password.length >= 8;
+      const hasNum = /\d/.test(password);
+      const hasUpper = /[A-Z]/.test(password);
+      if (!hasMinLen || !hasNum || !hasUpper) {
+        setErrorMsg(
+          "Password must be at least 8 characters and include a number and a capital letter."
+        );
         return;
       }
       if (password !== confirmPassword) {
-        setErrorMsg("Passwords do not match.");
+        setErrorMsg("Passwords do not match. Re-enter the same password in both fields.");
         return;
       }
     }
@@ -1005,6 +1029,7 @@ export default function RegisterPage() {
         "teacherNidFile",
         "bedMedFile",
         "experienceLetterFile",
+        "bloodGroupProofFile",
       ];
       for (const key of fileKeys) {
         const f = registrationFiles[key];
@@ -1185,6 +1210,12 @@ export default function RegisterPage() {
             student_id_doc: studentForm.studentIdDocName
               ? { filename: studentForm.studentIdDocName }
               : undefined,
+            blood_group_proof_doc: studentForm.bloodGroupProofName
+              ? { filename: studentForm.bloodGroupProofName }
+              : undefined,
+            blood_group_proof_status: studentForm.bloodGroupProofName
+              ? "submitted"
+              : "missing",
             father_nid_no: studentForm.fatherNidNo.trim() || undefined,
             father_nid_doc: studentForm.fatherNidDocName
               ? { filename: studentForm.fatherNidDocName }
@@ -1265,6 +1296,9 @@ export default function RegisterPage() {
               return;
             }
             profile = authRes.profile;
+            if (isGoogleOAuth && setOAuthPassword && password) {
+              await supabaseSyncBridge.updateUserPassword(password);
+            }
           }
         } else {
           profile = resubmittingProfile
@@ -1338,6 +1372,12 @@ export default function RegisterPage() {
             teacher_nid_doc: teacherForm.teacherNidDocName
               ? { filename: teacherForm.teacherNidDocName }
               : undefined,
+            blood_group_proof_doc: teacherForm.bloodGroupProofName
+              ? { filename: teacherForm.bloodGroupProofName }
+              : undefined,
+            blood_group_proof_status: teacherForm.bloodGroupProofName
+              ? "submitted"
+              : "missing",
             ntrca_or_index_no: teacherForm.ntrcaOrIndexNo.trim() || undefined,
             bed_med_doc: teacherForm.bedMedDocName
               ? { filename: teacherForm.bedMedDocName }
@@ -1383,6 +1423,9 @@ export default function RegisterPage() {
               return;
             }
             profile = authRes.profile;
+            if (isGoogleOAuth && setOAuthPassword && password) {
+              await supabaseSyncBridge.updateUserPassword(password);
+            }
           }
         } else {
           profile = resubmittingProfile
@@ -1489,7 +1532,11 @@ export default function RegisterPage() {
       </header>
 
       {/* Main Centered Onboarding Card */}
-      <main className="w-full max-w-[540px] mx-auto flex-1 flex flex-col justify-center py-6">
+      <main
+        className={`w-full ${
+          createdProfile ? "max-w-[780px]" : "max-w-[540px]"
+        } mx-auto flex-1 flex flex-col justify-center py-6`}
+      >
         {viewMode === "status" && !createdProfile ? (
           <div className="p-6 sm:p-8 rounded-[20px] bg-surface border border-line shadow-sm">
             <ApplicationStatusPanel
@@ -1755,6 +1802,7 @@ export default function RegisterPage() {
                           selectedProgram={selectedStudentProgram}
                           onSelectProgram={handleSelectStudentProgram}
                           hideEmailField={isGoogleOAuth}
+                          onTabControllerChange={handleTabControllerChange}
                         />
                       ) : (
                         <TeacherRegistrationSteps
@@ -1767,6 +1815,7 @@ export default function RegisterPage() {
                           selectedProgram={selectedTeacherProgram}
                           onSelectProgram={handleSelectTeacherProgram}
                           hideEmailField={isGoogleOAuth}
+                          onTabControllerChange={handleTabControllerChange}
                         />
                       )
                     ) : (
@@ -1909,13 +1958,108 @@ export default function RegisterPage() {
                             </div>
                           </>
                         ) : (
-                          <div className="p-3.5 rounded-xl bg-success-light/60 border border-success/30 text-xs text-fg">
-                            <span className="font-semibold text-success">
-                              Google Authentication Linked
-                            </span>
-                            <p className="text-fg-muted mt-0.5">
-                              No separate password required. You will sign in using your verified Google account.
-                            </p>
+                          <div className="space-y-3">
+                            <div className="p-3.5 rounded-xl bg-success-light/60 border border-success/30 text-xs text-fg">
+                              <span className="font-semibold text-success">
+                                Google Authentication Linked
+                              </span>
+                              <p className="text-fg-muted mt-0.5">
+                                You can submit now and sign in with Google, or optionally set a password for email sign-in.
+                              </p>
+                            </div>
+
+                            <label className="inline-flex items-center gap-2 text-xs font-medium text-fg cursor-pointer select-none min-h-[36px]">
+                              <input
+                                type="checkbox"
+                                checked={setOAuthPassword}
+                                onChange={(e) => {
+                                  setSetOAuthPassword(e.target.checked);
+                                  if (!e.target.checked) {
+                                    setPassword("");
+                                    setConfirmPassword("");
+                                  }
+                                }}
+                                className="w-4 h-4 rounded accent-[var(--brand)] border-line cursor-pointer"
+                              />
+                              <span>Set a password for email sign-in (Optional)</span>
+                            </label>
+
+                            <Collapse
+                              open={setOAuthPassword}
+                              suppressStackMargin
+                              spacingClassName="space-y-3"
+                            >
+                              <div>
+                                <label
+                                  htmlFor="reg-oauth-password"
+                                  className="text-xs font-semibold text-fg block mb-1.5"
+                                >
+                                  Create Password
+                                </label>
+                                <div className="relative">
+                                  <input
+                                    id="reg-oauth-password"
+                                    type={showPassword ? "text" : "password"}
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    placeholder="Minimum 8 characters"
+                                    className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-surface border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowPassword((prev) => !prev)}
+                                    className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-fg cursor-pointer"
+                                    aria-label={showPassword ? "Hide password" : "Show password"}
+                                  >
+                                    {showPassword ? (
+                                      <EyeOff className="w-4 h-4" />
+                                    ) : (
+                                      <Eye className="w-4 h-4" />
+                                    )}
+                                  </button>
+                                </div>
+                                <ul className="mt-2 space-y-1 text-xs">
+                                  {[
+                                    { label: "At least 8 characters", ok: password.length >= 8 },
+                                    { label: "Contains a number", ok: /\d/.test(password) },
+                                    { label: "Contains a capital letter", ok: /[A-Z]/.test(password) },
+                                  ].map((rule) => (
+                                    <li
+                                      key={rule.label}
+                                      className={`flex items-center gap-1.5 ${
+                                        rule.ok ? "text-success" : "text-fg-muted"
+                                      }`}
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                      <span>{rule.label}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+
+                              <div>
+                                <label
+                                  htmlFor="reg-oauth-confirm-password"
+                                  className="text-xs font-semibold text-fg block mb-1.5"
+                                >
+                                  Confirm Password
+                                </label>
+                                <input
+                                  id="reg-oauth-confirm-password"
+                                  type={showPassword ? "text" : "password"}
+                                  value={confirmPassword}
+                                  onChange={(e) => setConfirmPassword(e.target.value)}
+                                  placeholder="Re-enter your password"
+                                  className="w-full h-11 px-3.5 rounded-xl bg-surface border border-line text-sm text-fg placeholder:text-fg-subtle focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15 transition-colors"
+                                />
+                                {confirmPassword.length > 0 &&
+                                  password !== confirmPassword && (
+                                    <p className="text-xs text-danger mt-1">
+                                      Passwords do not match yet.
+                                    </p>
+                                  )}
+                              </div>
+                            </Collapse>
                           </div>
                         )}
 
@@ -1962,7 +2106,9 @@ export default function RegisterPage() {
                     rightIcon={<ArrowRight className="w-4 h-4" />}
                   >
                     {step < totalFormSteps
-                      ? "Continue"
+                      ? step !== 2 && hasNextSubTab
+                        ? "Next"
+                        : "Continue"
                       : isSubmitting
                         ? "Submitting..."
                         : resubmittingProfile

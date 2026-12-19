@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useState, useMemo, useCallback, useEffect } from "react";
+import React, { useState, useMemo, useCallback, useEffect, useDeferredValue } from "react";
 import { useSearchParams } from "next/navigation";
 import { Search, X } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { useLanguage } from "@/context/LanguageContext";
+import { useActiveAcademicTerm } from "@/lib/adminSettings";
+import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import type { Notice } from "@/types/admin";
@@ -101,7 +103,7 @@ function mapAdminNoticeToNoticeItem(notice: Notice): NoticeItem {
     department: notice.department_name || "Campus Wide",
     dateStr,
     timeStr,
-    academicSession: "Academic Year 2026",
+    academicSession: ACTIVE_TERM,
     targetAudience:
       notice.target_role === "all"
         ? "All Campus"
@@ -139,6 +141,7 @@ export function NoticeboardContent({
 }: NoticeboardContentProps) {
   const { currentUser } = useAdminAuth();
   const { t } = useLanguage();
+  const activeAcademicTerm = useActiveAcademicTerm();
   const searchParams = useSearchParams();
   const rawId = initialNoticeId || searchParams.get("id") || undefined;
   const isLive = supabaseSyncBridge.isLive();
@@ -220,6 +223,7 @@ export function NoticeboardContent({
   );
   const [selectedCategory, setSelectedCategory] = useState<CategoryTab>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
 
   useEffect(() => {
@@ -297,8 +301,8 @@ export function NoticeboardContent({
       }
 
       // Search query filter
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
+      if (deferredSearchQuery.trim()) {
+        const q = deferredSearchQuery.toLowerCase().trim();
         const matchesTitle = notice.title.toLowerCase().includes(q);
         const matchesRef = notice.refNo.toLowerCase().includes(q);
         const matchesDept = notice.department.toLowerCase().includes(q);
@@ -315,7 +319,7 @@ export function NoticeboardContent({
       if (!a.pinnedUrgent && b.pinnedUrgent) return 1;
       return 0;
     });
-  }, [allNotices, selectedCategory, searchQuery, bookmarkedIds]);
+  }, [allNotices, selectedCategory, deferredSearchQuery, bookmarkedIds]);
 
   const handleSelectNotice = useCallback((id: string) => {
     setSelectedId(id);
@@ -467,7 +471,7 @@ export function NoticeboardContent({
               {filteredNotices.length} circular
               {filteredNotices.length === 1 ? "" : "s"}
             </span>
-            <span className="text-fg-subtle">Academic Year 2026</span>
+            <span className="text-fg-subtle">{activeAcademicTerm}</span>
           </div>
 
           {/* Scrollable List */}

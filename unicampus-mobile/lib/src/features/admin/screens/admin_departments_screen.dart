@@ -218,7 +218,12 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
         title: Text(isDeptAdmin ? 'My Department' : 'Academic Departments'),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,

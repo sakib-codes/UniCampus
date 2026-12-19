@@ -118,6 +118,8 @@ function setStoredItem<T>(key: string, data: T): void {
 
 class AdminService {
   private hydratePromise: Promise<boolean> | null = null;
+  private lastHydratedAt = 0;
+  private readonly hydrateCooldownMs = 60_000;
   private realtimeSubscribed = false;
   private realtimeThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -127,6 +129,14 @@ class AdminService {
    */
   async hydrateFromSupabase(force: boolean = false): Promise<boolean> {
     if (typeof window === 'undefined' || !supabaseSyncBridge.isLive()) return false;
+    if (force) {
+      this.lastHydratedAt = 0;
+    } else if (
+      this.lastHydratedAt > 0 &&
+      Date.now() - this.lastHydratedAt < this.hydrateCooldownMs
+    ) {
+      return true;
+    }
     if (this.hydratePromise && !force) return this.hydratePromise;
 
     this.hydratePromise = (async () => {
@@ -220,6 +230,7 @@ class AdminService {
         window.dispatchEvent(new Event('unicampus:finance-updated'));
         window.dispatchEvent(new Event('unicampus:gradebook-policy-updated'));
         window.dispatchEvent(new Event('unicampus:audit-updated'));
+        this.lastHydratedAt = Date.now();
         return true;
       } catch {
         return false;

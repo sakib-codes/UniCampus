@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -12,16 +14,85 @@ class MoneybagCheckoutResult {
   final String? transactionId;
   final String? amount;
   final String? invoiceNo;
+  final String? reason;
 
   const MoneybagCheckoutResult({
     required this.status,
     this.transactionId,
     this.amount,
     this.invoiceNo,
+    this.reason,
   });
 
   bool get isSuccess => status == 'VALID';
   bool get isCancelled => status == 'CANCELLED';
+
+  static String normalizeStatus(String? raw) {
+    final upper = (raw ?? 'FAILED').trim().toUpperCase();
+    if (upper == 'VALID' || upper == 'CANCELLED' || upper == 'FAILED') {
+      return upper;
+    }
+    return 'FAILED';
+  }
+
+  /// Parses a return URL (`unicampus://payments?...`, `intent://payments?...`,
+  /// or web `/payments?status=...`) into a structured result, or `null` if not
+  /// a checkout return URL.
+  static MoneybagCheckoutResult? parseReturnUrl(
+    String rawUrl, {
+    String? fallbackInvoiceNo,
+  }) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+
+    Uri? parsed;
+    if (trimmed.startsWith('unicampus://payments')) {
+      parsed = Uri.tryParse(trimmed);
+    } else if (trimmed.startsWith('intent://payments')) {
+      final beforeHash = trimmed.split('#').first;
+      parsed = Uri.tryParse(
+        beforeHash.replaceFirst('intent://', 'unicampus://'),
+      );
+    } else {
+      final candidate = Uri.tryParse(trimmed);
+      if (candidate != null &&
+          candidate.path == '/payments' &&
+          candidate.queryParameters.containsKey('status')) {
+        parsed = candidate;
+      }
+    }
+    if (parsed == null) return null;
+
+    return MoneybagCheckoutResult(
+      status: normalizeStatus(parsed.queryParameters['status']),
+      transactionId: parsed.queryParameters['tran_id'] ??
+          parsed.queryParameters['transaction_id'],
+      amount: parsed.queryParameters['amount'],
+      invoiceNo: parsed.queryParameters['invoice_no'] ?? fallbackInvoiceNo,
+      reason: parsed.queryParameters['reason'],
+    );
+  }
+
+  /// Parses a JSON payload posted via the `UniCampusCheckout` JS channel.
+  static MoneybagCheckoutResult? parseJsPayload(
+    String rawJson, {
+    String? fallbackInvoiceNo,
+  }) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return null;
+      return MoneybagCheckoutResult(
+        status: normalizeStatus(decoded['status']?.toString()),
+        transactionId: decoded['tran_id']?.toString() ??
+            decoded['transaction_id']?.toString(),
+        amount: decoded['amount']?.toString(),
+        invoiceNo: decoded['invoice_no']?.toString() ?? fallbackInvoiceNo,
+        reason: decoded['reason']?.toString(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// Dedicated in-app WebView checkout screen for Moneybag hosted payments.
@@ -63,6 +134,10 @@ class _MoneybagCheckoutScreenState extends State<MoneybagCheckoutScreen> {
 
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..addJavaScriptChannel(
+        'UniCampusCheckout',
+        onMessageReceived: _handleJsChannelMessage,
+      )
       ..setNavigationDelegate(
         NavigationDelegate(
           onProgress: (progress) {
@@ -122,51 +197,35 @@ class _MoneybagCheckoutScreenState extends State<MoneybagCheckoutScreen> {
       ..loadRequest(Uri.parse(widget.checkoutUrl));
   }
 
+  void _completeWithResult(MoneybagCheckoutResult result) {
+    if (_completed) return;
+    _completed = true;
+    if (mounted) {
+      Navigator.of(context).pop(result);
+    }
+  }
+
+  void _handleJsChannelMessage(JavaScriptMessage message) {
+    if (_completed) return;
+    final result = MoneybagCheckoutResult.parseJsPayload(
+      message.message,
+      fallbackInvoiceNo: widget.invoiceNo,
+    );
+    if (result != null) {
+      _completeWithResult(result);
+    }
+  }
+
   /// Parses `unicampus://payments?...`, `intent://payments?...#Intent;...`,
   /// or web `/payments?status=...` callback URLs and pops with the result.
   bool _tryHandleReturnUrl(String rawUrl) {
     if (_completed || rawUrl.isEmpty) return false;
-    final trimmed = rawUrl.trim();
-
-    Uri? parsed;
-    if (trimmed.startsWith('unicampus://payments')) {
-      parsed = Uri.tryParse(trimmed);
-    } else if (trimmed.startsWith('intent://payments')) {
-      final beforeHash = trimmed.split('#').first;
-      parsed = Uri.tryParse(
-        beforeHash.replaceFirst('intent://', 'unicampus://'),
-      );
-    } else {
-      final candidate = Uri.tryParse(trimmed);
-      if (candidate != null &&
-          candidate.path == '/payments' &&
-          candidate.queryParameters.containsKey('status')) {
-        parsed = candidate;
-      }
-    }
-
-    if (parsed == null) return false;
-
-    final rawStatus =
-        (parsed.queryParameters['status'] ?? 'FAILED').trim().toUpperCase();
-    final status = (rawStatus == 'VALID' ||
-            rawStatus == 'CANCELLED' ||
-            rawStatus == 'FAILED')
-        ? rawStatus
-        : 'FAILED';
-
-    _completed = true;
-    final result = MoneybagCheckoutResult(
-      status: status,
-      transactionId: parsed.queryParameters['tran_id'] ??
-          parsed.queryParameters['transaction_id'],
-      amount: parsed.queryParameters['amount'],
-      invoiceNo: parsed.queryParameters['invoice_no'] ?? widget.invoiceNo,
+    final result = MoneybagCheckoutResult.parseReturnUrl(
+      rawUrl,
+      fallbackInvoiceNo: widget.invoiceNo,
     );
-
-    if (mounted) {
-      Navigator.of(context).pop(result);
-    }
+    if (result == null) return false;
+    _completeWithResult(result);
     return true;
   }
 

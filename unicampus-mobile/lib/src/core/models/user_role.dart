@@ -69,6 +69,7 @@ class UserProfile {
   final bool isApproved;
   final String accountStatus;
   final String? rejectionReason;
+  final Map<String, dynamic>? verificationDocuments;
   final bool academicHold;
   final bool financialHold;
   final String? holdReason;
@@ -126,6 +127,7 @@ class UserProfile {
     this.isApproved = true,
     this.accountStatus = 'active',
     this.rejectionReason,
+    this.verificationDocuments,
     this.academicHold = false,
     this.financialHold = false,
     this.holdReason,
@@ -184,6 +186,7 @@ class UserProfile {
     bool? isApproved,
     String? accountStatus,
     String? rejectionReason,
+    Map<String, dynamic>? verificationDocuments,
     bool? academicHold,
     bool? financialHold,
     String? holdReason,
@@ -241,6 +244,8 @@ class UserProfile {
       isApproved: isApproved ?? this.isApproved,
       accountStatus: accountStatus ?? this.accountStatus,
       rejectionReason: rejectionReason ?? this.rejectionReason,
+      verificationDocuments:
+          verificationDocuments ?? this.verificationDocuments,
       academicHold: academicHold ?? this.academicHold,
       financialHold: financialHold ?? this.financialHold,
       holdReason: holdReason ?? this.holdReason,
@@ -346,6 +351,9 @@ class UserProfile {
       isApproved: row['is_approved'] is bool ? row['is_approved'] as bool : false,
       accountStatus: _nullableText(row['account_status']) ?? 'pending',
       rejectionReason: _nullableText(row['rejection_reason']),
+      verificationDocuments: row['verification_documents'] is Map
+          ? Map<String, dynamic>.from(row['verification_documents'] as Map)
+          : null,
       academicHold: row['academic_hold'] == true,
       financialHold: row['financial_hold'] == true,
       holdReason: _nullableText(row['hold_reason']),

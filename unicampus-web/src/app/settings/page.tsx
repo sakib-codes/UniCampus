@@ -253,7 +253,19 @@ export default function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [hasPassword, setHasPassword] = useState(true);
   const [otherSessionsActive, setOtherSessionsActive] = useState(true);
+
+  useEffect(() => {
+    if (isDemoMode || !supabaseSyncBridge.isLive()) return;
+    let active = true;
+    void supabaseSyncBridge.getPasswordStatus().then((res) => {
+      if (active) setHasPassword(res.hasPassword);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isDemoMode]);
   const [toast, setToast] = useState<{
     open: boolean;
     message: string;
@@ -364,42 +376,57 @@ export default function SettingsPage() {
         });
         return;
       }
-      if (!currentPassword || !newPassword || newPassword !== confirmPassword) {
+      if (hasPassword && !currentPassword) {
         setToast({
           open: true,
           tone: "danger",
-          message: "Please verify your current and matching new password.",
+          message: "Enter your current password to confirm this change.",
         });
         return;
       }
-      if (newPassword.length < 8) {
+      if (
+        newPassword.length < 8 ||
+        !/\d/.test(newPassword) ||
+        !/[A-Z]/.test(newPassword)
+      ) {
         setToast({
           open: true,
           tone: "danger",
-          message: "New password must be at least 8 characters.",
+          message:
+            "Password must be at least 8 characters. Include a number and a capital letter.",
+        });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message: "New password entries do not match. Re-enter the same password twice.",
         });
         return;
       }
       if (!isDemoMode && supabaseSyncBridge.isLive()) {
-        if (!resolvedEmail) {
-          setToast({
-            open: true,
-            tone: "danger",
-            message: "Unable to resolve your account email for password verification.",
-          });
-          return;
-        }
-        const verifyRes = await supabaseSyncBridge.verifyCurrentPassword(
-          resolvedEmail,
-          currentPassword
-        );
-        if (!verifyRes.ok) {
-          setToast({
-            open: true,
-            tone: "danger",
-            message: verifyRes.error || "Current password is incorrect.",
-          });
-          return;
+        if (hasPassword) {
+          if (!resolvedEmail) {
+            setToast({
+              open: true,
+              tone: "danger",
+              message: "Unable to resolve your account email for password verification.",
+            });
+            return;
+          }
+          const verifyRes = await supabaseSyncBridge.verifyCurrentPassword(
+            resolvedEmail,
+            currentPassword
+          );
+          if (!verifyRes.ok) {
+            setToast({
+              open: true,
+              tone: "danger",
+              message: verifyRes.error || "Current password is incorrect.",
+            });
+            return;
+          }
         }
         const res = await supabaseSyncBridge.updateUserPassword(newPassword);
         if (!res.ok) {
@@ -411,18 +438,23 @@ export default function SettingsPage() {
           return;
         }
       }
+      const wasSettingFirstPassword = !hasPassword;
+      setHasPassword(true);
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       setToast({
         open: true,
         tone: "success",
-        message: "Account password updated successfully.",
+        message: wasSettingFirstPassword
+          ? "Account password set successfully. You can now sign in with your email and password."
+          : "Account password updated successfully.",
       });
     },
     [
       confirmPassword,
       currentPassword,
+      hasPassword,
       isDemoMode,
       isMaintenanceLocked,
       maintenanceReason,
@@ -625,6 +657,7 @@ export default function SettingsPage() {
             currentPassword={currentPassword}
             newPassword={newPassword}
             confirmPassword={confirmPassword}
+            hasPassword={hasPassword}
             otherSessionsActive={otherSessionsActive}
             isDemoMode={isDemoMode}
             isLiveMfa={isLiveMfa}

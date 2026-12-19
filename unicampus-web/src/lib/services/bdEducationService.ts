@@ -62,41 +62,53 @@ export const WAIVER_PRESETS: Record<
 
 class BdEducationService {
   private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
 
   async hydrateFromSupabase(force = false): Promise<void> {
     if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) return;
     if (this.hydrated && !force) return;
+    if (this.hydratePromise && !force) return this.hydratePromise;
     const client = getSupabaseClient();
     if (!client) return;
 
-    try {
-      const [secRes, termRes, promRes, certRes, alertRes] = await Promise.all([
-        client.from("academic_sections").select("*").order("term_name"),
-        client.from("exam_terms").select("*").order("created_at"),
-        client.from("promotion_history").select("*").order("created_at", { ascending: false }).limit(200),
-        client.from("issued_certificates").select("*").order("created_at", { ascending: false }).limit(200),
-        client.from("absent_alerts").select("*").order("created_at", { ascending: false }).limit(200),
-      ]);
+    let task: Promise<void> | null = null;
+    task = (async () => {
+      try {
+        const [secRes, termRes, promRes, certRes, alertRes] = await Promise.all([
+          client.from("academic_sections").select("*").order("term_name"),
+          client.from("exam_terms").select("*").order("created_at"),
+          client.from("promotion_history").select("*").order("created_at", { ascending: false }).limit(200),
+          client.from("issued_certificates").select("*").order("created_at", { ascending: false }).limit(200),
+          client.from("absent_alerts").select("*").order("created_at", { ascending: false }).limit(200),
+        ]);
 
-      if (!secRes.error && Array.isArray(secRes.data)) {
-        writeJson(KEYS.SECTIONS, secRes.data as AcademicSection[]);
+        if (!secRes.error && Array.isArray(secRes.data)) {
+          writeJson(KEYS.SECTIONS, secRes.data as AcademicSection[]);
+        }
+        if (!termRes.error && Array.isArray(termRes.data)) {
+          writeJson(KEYS.EXAM_TERMS, termRes.data as ExamTerm[]);
+        }
+        if (!promRes.error && Array.isArray(promRes.data)) {
+          writeJson(KEYS.PROMOTIONS, promRes.data as PromotionRecord[]);
+        }
+        if (!certRes.error && Array.isArray(certRes.data)) {
+          writeJson(KEYS.CERTIFICATES, certRes.data as IssuedCertificate[]);
+        }
+        if (!alertRes.error && Array.isArray(alertRes.data)) {
+          writeJson(KEYS.ABSENT_ALERTS, alertRes.data as AbsentAlertRecord[]);
+        }
+        this.hydrated = true;
+      } catch {
+        // keep local cache if tables not migrated yet
+      } finally {
+        if (this.hydratePromise === task) {
+          this.hydratePromise = null;
+        }
       }
-      if (!termRes.error && Array.isArray(termRes.data)) {
-        writeJson(KEYS.EXAM_TERMS, termRes.data as ExamTerm[]);
-      }
-      if (!promRes.error && Array.isArray(promRes.data)) {
-        writeJson(KEYS.PROMOTIONS, promRes.data as PromotionRecord[]);
-      }
-      if (!certRes.error && Array.isArray(certRes.data)) {
-        writeJson(KEYS.CERTIFICATES, certRes.data as IssuedCertificate[]);
-      }
-      if (!alertRes.error && Array.isArray(alertRes.data)) {
-        writeJson(KEYS.ABSENT_ALERTS, alertRes.data as AbsentAlertRecord[]);
-      }
-      this.hydrated = true;
-    } catch {
-      // keep local cache if tables not migrated yet
-    }
+    })();
+
+    this.hydratePromise = task;
+    return task;
   }
 
   private resolveDepartmentUuidSync(deptIdOrCode: string): string | null {

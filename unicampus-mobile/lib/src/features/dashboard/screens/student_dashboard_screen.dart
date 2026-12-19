@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/presence_status.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
@@ -674,8 +675,14 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
           unreadCount: msgs
               .where((m) => m['recipient_id'] == uid && m['is_read'] != true)
               .length,
-          isOnline: (profile?.availabilityStatus ?? '').toLowerCase() ==
-              'online',
+          isOnline: PresenceStatus.fromRaw(
+            profile?.availabilityStatus,
+            role: profile?.role,
+          ).isOnline,
+          peerPresenceStatus: PresenceStatus.fromRaw(
+            profile?.availabilityStatus,
+            role: profile?.role,
+          ).toDbValue(),
         ),
       ));
     });
@@ -1689,6 +1696,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             // KPI 2: Attendance
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.md),
+              onTap: () {
+                AppHaptics.light();
+                widget.onNavigate?.call('/student/admit-card');
+              },
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1755,6 +1766,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             // KPI 3: Credits Completed
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.md),
+              onTap: () {
+                AppHaptics.light();
+                widget.onNavigate?.call('/student/progress');
+              },
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1796,6 +1811,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             // KPI 4: Active Courses
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.md),
+              onTap: () {
+                AppHaptics.light();
+                widget.onNavigate?.call('/student/routine');
+              },
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2302,8 +2321,10 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                         name: conv.peerName,
                         imageUrl: conv.avatar,
                         size: 44,
-                        showOnlineDot: conv.isOnline,
-                        isOnline: conv.isOnline,
+                        presenceStatus: PresenceStatus.fromRaw(
+                          conv.peerPresenceStatus ??
+                              (conv.isOnline ? 'Active' : 'Offline'),
+                        ),
                       ),
                       title: Text(
                         conv.peerName,

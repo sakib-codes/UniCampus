@@ -835,7 +835,12 @@ class _AdminFinanceScreenState extends State<AdminFinanceScreen> {
         title: const Text('Campus Treasury & Finance'),
       ),
       body: ListView(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           UcCard(
             padding: const EdgeInsets.all(AppSpacing.lg),

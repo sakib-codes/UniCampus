@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
+import { renderEmojiText } from "@/components/messages/emojiText";
 import { useChatAutoScroll } from "@/hooks/useChatAutoScroll";
 import {
   X,
@@ -526,7 +527,7 @@ export function MessagingDrawer({
                             : "bg-surface-2 border border-line text-fg rounded-bl-xs"
                         }`}
                       >
-                        {msg.text}
+                        {renderEmojiText(msg.text)}
                       </div>
                     </div>
                     <span className="text-xs text-fg-muted mt-1 px-1">

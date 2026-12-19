@@ -362,7 +362,8 @@ void main() {
 
       // Send text message
       await tester.enterText(find.byType(TextField).first, 'Ready for lab!');
-      await tester.tap(find.byIcon(Icons.send));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
       expect(find.text('Ready for lab!'), findsOneWidget);
 

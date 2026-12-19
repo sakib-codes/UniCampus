@@ -294,7 +294,12 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           }
         },
         child: ListView(
-          padding: const EdgeInsets.all(AppSpacing.lg),
+          padding: EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.lg,
+            AppSpacing.lg,
+            AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+          ),
           children: [
             if (_isLoading) ...[
               const LinearProgressIndicator(minHeight: 2),

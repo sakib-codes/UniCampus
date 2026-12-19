@@ -2,7 +2,7 @@
 
 import { Send } from "lucide-react";
 import { Button, Modal } from "@/components/ui";
-import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { useActiveAcademicTerm } from "@/lib/adminSettings";
 
 interface PublishTimetableModalProps {
   open: boolean;
@@ -23,6 +23,7 @@ export function PublishTimetableModal({
   facultyCount = 0,
   targetSemester,
 }: PublishTimetableModalProps) {
+  const activeAcademicTerm = useActiveAcademicTerm();
   return (
     <Modal
       open={open}
@@ -47,7 +48,9 @@ export function PublishTimetableModal({
           <div className="flex items-center justify-between font-sans">
             <span>Target Semester:</span>
             <span className="text-fg font-semibold">
-              {targetSemester ? `${targetSemester} · ${ACTIVE_TERM}` : ACTIVE_TERM}
+              {targetSemester
+                ? `${targetSemester} · ${activeAcademicTerm}`
+                : activeAcademicTerm}
             </span>
           </div>
           <div className="flex items-center justify-between font-sans tabular-nums">

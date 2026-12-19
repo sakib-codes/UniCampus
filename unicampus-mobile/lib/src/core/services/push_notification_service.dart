@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -28,7 +28,8 @@ enum PushTargetType {
 /// - Also persists FCM device tokens into `public.push_subscriptions` via
 ///   [registerDeviceToken] so background/terminated FCM delivery works
 ///   automatically once Firebase (`google-services.json`) is configured.
-class PushNotificationService extends ChangeNotifier {
+class PushNotificationService extends ChangeNotifier
+    with WidgetsBindingObserver {
   static final PushNotificationService instance =
       PushNotificationService._internal();
   PushNotificationService._internal();
@@ -37,12 +38,97 @@ class PushNotificationService extends ChangeNotifier {
       FlutterLocalNotificationsPlugin();
 
   bool _initialized = false;
+  bool _observerAttached = false;
+  AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
+  String? _activeChatThreadId;
+  String? _activeChatPeerId;
+  bool _isViewingInbox = false;
+  bool _isDoNotDisturb = false;
   String? _listeningUserId;
   RealtimeChannel? _channel;
   final Set<String> _seenIds = <String>{};
   void Function(Map<String, dynamic> notification)? _onNotificationReceived;
   void Function(Map<String, dynamic> payload)? _onNotificationTapped;
   Map<String, dynamic>? _pendingLaunchPayload;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycleState = state;
+  }
+
+  /// Marks the currently open direct chat thread so incoming messages in that
+  /// thread do not trigger foreground banners or increment unread badges.
+  void setActiveChat({String? threadId, String? peerId}) {
+    _activeChatThreadId = threadId;
+    _activeChatPeerId = peerId;
+  }
+
+  /// Clears the currently open direct chat thread tracker.
+  void clearActiveChat() {
+    _activeChatThreadId = null;
+    _activeChatPeerId = null;
+  }
+
+  /// Marks whether the user is currently viewing the Messages inbox screen.
+  void setViewingInbox(bool viewing) {
+    _isViewingInbox = viewing;
+  }
+
+  /// Whether the user is currently viewing the inbox or an active chat thread.
+  bool get isViewingMessaging =>
+      _isViewingInbox ||
+      (_activeChatThreadId != null && _activeChatThreadId!.isNotEmpty) ||
+      (_activeChatPeerId != null && _activeChatPeerId!.isNotEmpty);
+
+  @visibleForTesting
+  void setLifecycleStateForTest(AppLifecycleState state) {
+    _lifecycleState = state;
+  }
+
+  /// Marks whether the user has enabled Do Not Disturb presence status.
+  void setDoNotDisturb(bool enabled) {
+    _isDoNotDisturb = enabled;
+  }
+
+  /// Whether Do Not Disturb is currently active (silences banners & incoming calls).
+  bool get isDoNotDisturb => _isDoNotDisturb;
+
+  @visibleForTesting
+  bool shouldShowNativeBanner({
+    required String category,
+    String? senderId,
+    String? threadId,
+  }) {
+    if (_isDoNotDisturb) {
+      return false;
+    }
+    if (category.toLowerCase() == 'message' &&
+        _lifecycleState == AppLifecycleState.resumed) {
+      return false;
+    }
+    return true;
+  }
+
+  @visibleForTesting
+  bool shouldIncrementBadge({
+    required String category,
+    String? senderId,
+    String? threadId,
+  }) {
+    if (category.toLowerCase() == 'message' &&
+        _lifecycleState == AppLifecycleState.resumed) {
+      final matchesPeer = senderId != null &&
+          senderId.isNotEmpty &&
+          _activeChatPeerId == senderId;
+      final matchesThread = threadId != null &&
+          threadId.isNotEmpty &&
+          _activeChatThreadId == threadId;
+      if (matchesPeer || matchesThread) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   Map<String, dynamic> _parsePayload(String? raw) {
     if (raw == null || raw.trim().isEmpty) return const {};
@@ -124,6 +210,10 @@ class PushNotificationService extends ChangeNotifier {
   }) async {
     _onNotificationReceived = onNotificationReceived;
     _onNotificationTapped = onNotificationTapped;
+    if (!_observerAttached) {
+      WidgetsBinding.instance.addObserver(this);
+      _observerAttached = true;
+    }
     await _ensureLocalNotificationsReady();
 
     final pending = _pendingLaunchPayload;
@@ -163,6 +253,8 @@ class PushNotificationService extends ChangeNotifier {
             final title = (row['title'] ?? 'UniCampus Alert').toString();
             final body = (row['body'] ?? '').toString();
             final category = (row['category'] ?? 'general').toString();
+            final senderId = row['sender_id']?.toString();
+            final threadId = row['conversation_id']?.toString();
             final payloadJson = jsonEncode({
               'category': category,
               if (row['action_url'] != null)
@@ -179,13 +271,25 @@ class PushNotificationService extends ChangeNotifier {
               'title': title,
             });
 
-            _showNativeNotification(
-              id: id.hashCode & 0x7fffffff,
-              title: title,
-              body: body,
-              payload: payloadJson,
-            );
-            _onNotificationReceived?.call(row);
+            if (shouldShowNativeBanner(
+              category: category,
+              senderId: senderId,
+              threadId: threadId,
+            )) {
+              _showNativeNotification(
+                id: id.hashCode & 0x7fffffff,
+                title: title,
+                body: body,
+                payload: payloadJson,
+              );
+            }
+            if (shouldIncrementBadge(
+              category: category,
+              senderId: senderId,
+              threadId: threadId,
+            )) {
+              _onNotificationReceived?.call(row);
+            }
             notifyListeners();
           },
         )
@@ -194,6 +298,10 @@ class PushNotificationService extends ChangeNotifier {
 
   /// Stops the active Realtime push listener (e.g., on sign-out).
   Future<void> stop() async {
+    if (_observerAttached) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observerAttached = false;
+    }
     final client = SupabaseService.instance.client;
     if (_channel != null && client != null) {
       try {

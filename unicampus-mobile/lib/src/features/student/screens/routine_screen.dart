@@ -167,14 +167,15 @@ class _RoutineScreenState extends State<RoutineScreen> {
     super.initState();
     _studyCircles = [];
 
+    final todayIdx = DateTime.now().weekday % 7;
+    final active = BdCalendar.getActiveWorkingDayIndices(
+      SupabaseService.instance.weeklyHolidays,
+    );
+    _selectedDayOfWeek = active.contains(todayIdx)
+        ? todayIdx
+        : (active.isNotEmpty ? active.first : 0);
+
     if (SupabaseService.instance.isLiveMode) {
-      final todayIdx = DateTime.now().weekday % 7;
-      final active = BdCalendar.getActiveWorkingDayIndices(
-        SupabaseService.instance.weeklyHolidays,
-      );
-      _selectedDayOfWeek = active.contains(todayIdx)
-          ? todayIdx
-          : (active.isNotEmpty ? active.first : 0);
       _loadLiveRoutine();
     }
   }

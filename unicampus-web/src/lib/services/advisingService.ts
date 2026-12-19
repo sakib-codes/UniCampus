@@ -89,9 +89,19 @@ export function calculateSubmissionCredits(
 
 class AdvisingService {
   private hydratePromise: Promise<AdvisingSubmissionRecord[]> | null = null;
+  private lastHydratedAt = 0;
+  private readonly hydrateCooldownMs = 45_000;
 
   async hydrateFromSupabase(force: boolean = false): Promise<AdvisingSubmissionRecord[]> {
     if (typeof window === "undefined" || !supabaseSyncBridge.isLive()) {
+      return readSubmissions();
+    }
+    if (force) {
+      this.lastHydratedAt = 0;
+    } else if (
+      this.lastHydratedAt > 0 &&
+      Date.now() - this.lastHydratedAt < this.hydrateCooldownMs
+    ) {
       return readSubmissions();
     }
     if (this.hydratePromise && !force) return this.hydratePromise;
@@ -101,6 +111,7 @@ class AdvisingService {
         if (force) supabaseSyncBridge.invalidate("advising:");
         const live = await supabaseSyncBridge.fetchAdvisingSubmissions(() => []);
         writeSubmissions(live);
+        this.lastHydratedAt = Date.now();
         return live;
       } catch {
         return readSubmissions();

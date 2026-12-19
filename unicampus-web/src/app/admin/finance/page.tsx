@@ -361,7 +361,7 @@ export default function AdminFinancePage() {
       const isUrgent = channel === "portal_urgent";
       adminService.createNotice({
         title: `${isUrgent ? "[Urgent] " : ""}Tuition & Semester Dues Notice (${reminderModalSemester})`,
-        body: `Dear ${currentDeptObj?.code || ""} Students (${reminderModalSemester}), please clear your pending semester tuition and fee balances via bKash, SSLCommerz, or university bank counters to avoid registration holds.`,
+        body: `Dear ${currentDeptObj?.code || ""} Students (${reminderModalSemester}), please clear your pending semester tuition and fee balances via Moneybag (Cards, bKash, Nagad) or university bank counters to avoid registration holds.`,
         category: "Finance",
         target_role: "student",
         department_id: currentDeptObj?.id || null,

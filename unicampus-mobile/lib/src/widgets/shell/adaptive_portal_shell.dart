@@ -324,7 +324,7 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode) return;
 
-    unawaited(supabase.fetchSystemSettings().catchError((_) => null));
+    unawaited(supabase.warmupPortalCache());
     _settingsSub = supabase.streamSystemSettings().listen((_) {}, onError: (_) {});
 
     final uid = supabase.currentUser?.id ?? AuthController.instance.user.id;

@@ -15,6 +15,15 @@ export async function POST(req: NextRequest) {
   return handleCallback(req);
 }
 
+const SUCCESS_STATUSES = new Set([
+  "SUCCESS",
+  "SUCCEEDED",
+  "COMPLETED",
+  "VALID",
+  "PAID",
+  "SETTLED",
+]);
+
 const FAILED_STATUSES = new Set([
   "FAILED",
   "CANCELLED",
@@ -24,63 +33,73 @@ const FAILED_STATUSES = new Set([
   "REVERSED",
 ]);
 
-async function handleCallback(req: NextRequest) {
-  try {
-    const rl = await checkRateLimit(
-      getClientRateLimitKey(req, "pay:moneybag:callback"),
-      {
-        capacity: 25,
-        refillPerSecond: 1,
+function normalizeCallbackUrl(rawUrl: string): URL {
+  const firstQ = rawUrl.indexOf("?");
+  if (firstQ === -1) return new URL(rawUrl);
+  const head = rawUrl.slice(0, firstQ + 1);
+  const tail = rawUrl.slice(firstQ + 1).replace(/\?/g, "&");
+  return new URL(head + tail);
+}
+
+const TX_ID_KEYS = [
+  "transaction_id",
+  "tran_id",
+  "trx_id",
+  "txid",
+  "trxId",
+  "transactionId",
+  "payment_id",
+  "val_id",
+];
+
+function pickTxIdFromParams(params: URLSearchParams): string {
+  for (const key of TX_ID_KEYS) {
+    const val = params.get(key)?.trim();
+    if (val) return val;
+  }
+  return "";
+}
+
+function pickTxIdFromRecord(record: Record<string, unknown>): string {
+  for (const key of TX_ID_KEYS) {
+    const val = record[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return "";
+}
+
+function buildMobileCallbackResponse(
+  status: string,
+  extra?: Record<string, string | undefined>
+) {
+  const qs = new URLSearchParams({ status });
+  const jsPayload: Record<string, string> = { status };
+  if (extra) {
+    for (const [key, val] of Object.entries(extra)) {
+      if (val) {
+        qs.set(key, val);
+        jsPayload[key] = val;
       }
-    );
-    if (!rl.allowed) {
-      return NextResponse.json(
-        { error: "Too many gateway callbacks." },
-        { status: 429, headers: rl.headers }
-      );
     }
+  }
+  const query = qs.toString();
+  const deepLink = `unicampus://payments?${query}`;
+  const androidIntent = `intent://payments?${query}#Intent;scheme=unicampus;package=com.unicampus.apps;end`;
+  const isOk = status === "VALID";
+  const isCancelled = status === "CANCELLED";
+  const heading = isOk
+    ? "Payment Successful"
+    : isCancelled
+    ? "Payment Cancelled"
+    : "Payment Failed";
+  const subtitle = isOk
+    ? "Your payment has been verified. Returning you to UniCampus..."
+    : isCancelled
+    ? "Your payment was cancelled. You can return to UniCampus now."
+    : "We could not verify this payment. Please return to UniCampus and try again.";
+  const accent = isOk ? "#12A150" : isCancelled ? "#B45309" : "#E5484D";
 
-    const { searchParams } = new URL(req.url);
-    const isMobile = (searchParams.get("src") || "").trim().toLowerCase() === "mobile";
-    const buildRedirect = (
-      status: string,
-      extra?: Record<string, string | undefined>
-    ) => {
-      if (!isMobile) {
-        const target = new URL("/payments", req.url);
-        target.searchParams.set("status", status);
-        if (extra) {
-          for (const [key, val] of Object.entries(extra)) {
-            if (val) target.searchParams.set(key, val);
-          }
-        }
-        return NextResponse.redirect(target.toString(), 303);
-      }
-
-      const qs = new URLSearchParams({ status });
-      if (extra) {
-        for (const [key, val] of Object.entries(extra)) {
-          if (val) qs.set(key, val);
-        }
-      }
-      const query = qs.toString();
-      const deepLink = `unicampus://payments?${query}`;
-      const androidIntent = `intent://payments?${query}#Intent;scheme=unicampus;package=com.unicampus.apps;end`;
-      const isOk = status === "VALID";
-      const isCancelled = status === "CANCELLED";
-      const heading = isOk
-        ? "Payment Successful"
-        : isCancelled
-        ? "Payment Cancelled"
-        : "Payment Failed";
-      const subtitle = isOk
-        ? "Your payment has been verified. Returning you to UniCampus..."
-        : isCancelled
-        ? "Your payment was cancelled. You can return to UniCampus now."
-        : "We could not verify this payment. Please return to UniCampus and try again.";
-      const accent = isOk ? "#12A150" : isCancelled ? "#B45309" : "#E5484D";
-
-      const html = `<!doctype html>
+  const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -104,6 +123,13 @@ async function handleCallback(req: NextRequest) {
   </div>
   <script>
     (function(){
+      var payload = ${JSON.stringify(jsPayload)};
+      try {
+        if (window.UniCampusCheckout && typeof window.UniCampusCheckout.postMessage === "function") {
+          window.UniCampusCheckout.postMessage(JSON.stringify(payload));
+          return;
+        }
+      } catch (e) {}
       var isAndroid = /Android/i.test(navigator.userAgent || "");
       var target = isAndroid ? ${JSON.stringify(androidIntent)} : ${JSON.stringify(deepLink)};
       var btn = document.getElementById("open-app");
@@ -114,18 +140,50 @@ async function handleCallback(req: NextRequest) {
 </body>
 </html>`;
 
-      return new NextResponse(html, {
-        status: 200,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
-    };
+  return new NextResponse(html, {
+    status: 200,
+    headers: { "content-type": "text/html; charset=utf-8" },
+  });
+}
+
+async function handleCallback(req: NextRequest) {
+  const normalizedUrl = normalizeCallbackUrl(req.url);
+  const { searchParams } = normalizedUrl;
+  const isMobile = (searchParams.get("src") || "").trim().toLowerCase() === "mobile";
+  const buildRedirect = (
+    status: string,
+    extra?: Record<string, string | undefined>
+  ) => {
+    if (!isMobile) {
+      const target = new URL("/payments", req.url);
+      target.searchParams.set("status", status);
+      if (extra) {
+        for (const [key, val] of Object.entries(extra)) {
+          if (val) target.searchParams.set(key, val);
+        }
+      }
+      return NextResponse.redirect(target.toString(), 303);
+    }
+    return buildMobileCallbackResponse(status, extra);
+  };
+
+  try {
+    const rl = await checkRateLimit(
+      getClientRateLimitKey(req, "pay:moneybag:callback"),
+      {
+        capacity: 25,
+        refillPerSecond: 1,
+      }
+    );
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: "Too many gateway callbacks." },
+        { status: 429, headers: rl.headers }
+      );
+    }
+
     let outcome = (searchParams.get("outcome") || "").trim().toLowerCase();
-    let transactionId =
-      searchParams.get("transaction_id")?.trim() ||
-      searchParams.get("tran_id")?.trim() ||
-      searchParams.get("trx_id")?.trim() ||
-      searchParams.get("txid")?.trim() ||
-      "";
+    let transactionId = pickTxIdFromParams(searchParams);
     const expectedOrderId = searchParams.get("order_id")?.trim() || "";
     const invoiceUuid = searchParams.get("inv")?.trim() || "";
     const existingPaymentId = searchParams.get("pid")?.trim() || "";
@@ -141,18 +199,21 @@ async function handleCallback(req: NextRequest) {
       ) {
         const formData = await req.formData();
         if (!transactionId) {
-          transactionId =
-            formData.get("transaction_id")?.toString().trim() ||
-            formData.get("tran_id")?.toString().trim() ||
-            "";
+          for (const key of TX_ID_KEYS) {
+            const val = formData.get(key)?.toString().trim();
+            if (val) {
+              transactionId = val;
+              break;
+            }
+          }
         }
         if (!outcome) {
           outcome = formData.get("status")?.toString().trim().toLowerCase() || "";
         }
       } else {
         const json = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-        if (!transactionId && typeof json.transaction_id === "string") {
-          transactionId = json.transaction_id.trim();
+        if (!transactionId) {
+          transactionId = pickTxIdFromRecord(json);
         }
         if (!outcome && typeof json.status === "string") {
           outcome = json.status.trim().toLowerCase();
@@ -164,42 +225,66 @@ async function handleCallback(req: NextRequest) {
       return buildRedirect("CANCELLED", { order_id: expectedOrderId || undefined });
     }
 
-    if (outcome === "fail" || outcome === "failed" || !transactionId) {
-      return buildRedirect("FAILED", { order_id: expectedOrderId || undefined });
+    if (outcome === "fail" || outcome === "failed") {
+      return buildRedirect("FAILED", {
+        order_id: expectedOrderId || undefined,
+        reason: "gateway_failed",
+      });
+    }
+
+    if (!transactionId) {
+      return buildRedirect("FAILED", {
+        order_id: expectedOrderId || undefined,
+        reason: "missing_transaction_id",
+      });
     }
 
     const config = getMoneybagConfig();
     if (!config) {
-      return buildRedirect("FAILED");
+      return buildRedirect("FAILED", { reason: "gateway_unconfigured" });
     }
 
     // Never trust redirect query params as payment proof — verify server-side with Moneybag.
     const verified = await verifyMoneybagTransaction(config, transactionId);
 
-    if (
-      !verified.verified ||
-      FAILED_STATUSES.has(verified.status) ||
-      !Number.isFinite(verified.amount) ||
-      verified.amount <= 0
-    ) {
-      return buildRedirect("FAILED");
+    const isVerifiedSuccess =
+      (verified.verified || SUCCESS_STATUSES.has(verified.status)) &&
+      !FAILED_STATUSES.has(verified.status) &&
+      Number.isFinite(verified.amount) &&
+      verified.amount > 0;
+
+    if (!isVerifiedSuccess) {
+      return buildRedirect("FAILED", {
+        tran_id: transactionId,
+        reason: "verification_failed",
+      });
     }
 
     if (expectedOrderId && verified.orderId && verified.orderId !== expectedOrderId) {
-      return buildRedirect("FAILED");
+      return buildRedirect("FAILED", {
+        tran_id: verified.transactionId,
+        reason: "order_mismatch",
+      });
     }
 
     if (isSupabaseConfigured() && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-      await settleVerifiedStudentPayment({
-        transactionId: verified.transactionId,
-        gateway: "Moneybag",
-        amount: verified.amount,
-        invoiceUuid: invoiceUuid || null,
-        invoiceNo: invoiceNo || null,
-        existingPaymentId: existingPaymentId || null,
-        studentProfileId: studentProfileId || null,
-        studentId: studentId || null,
-      });
+      try {
+        await settleVerifiedStudentPayment({
+          transactionId: verified.transactionId,
+          gateway: "Moneybag",
+          amount: verified.amount,
+          invoiceUuid: invoiceUuid || null,
+          invoiceNo: invoiceNo || null,
+          existingPaymentId: existingPaymentId || null,
+          studentProfileId: studentProfileId || null,
+          studentId: studentId || null,
+        });
+      } catch (settleErr) {
+        console.error(
+          "[moneybag callback] settlement deferred to webhook:",
+          settleErr instanceof Error ? settleErr.message : settleErr
+        );
+      }
     }
 
     return buildRedirect("VALID", {
@@ -208,7 +293,14 @@ async function handleCallback(req: NextRequest) {
       amount: String(verified.amount),
       invoice_no: invoiceNo || undefined,
     });
-  } catch {
+  } catch (err) {
+    console.error(
+      "[moneybag callback] error:",
+      err instanceof Error ? err.message : err
+    );
+    if (isMobile) {
+      return buildMobileCallbackResponse("FAILED", { reason: "callback_error" });
+    }
     return NextResponse.redirect(
       new URL("/payments?status=FAILED", req.url).toString(),
       303

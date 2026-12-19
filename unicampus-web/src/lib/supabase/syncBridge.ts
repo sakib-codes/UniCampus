@@ -45,6 +45,27 @@ export function isUuid(value: string | null | undefined): boolean {
   return Boolean(value && UUID_REGEX.test(value));
 }
 
+export function extractStorageObjectPath(
+  url: string | null | undefined,
+  bucket: string
+): string | null {
+  const trimmed = (url ?? "").trim();
+  if (!trimmed || !bucket) return null;
+  const escapedBucket = bucket.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = trimmed.match(
+    new RegExp(
+      `/storage/v1/object/(?:public|sign|authenticated)/${escapedBucket}/([^?#]+)`
+    )
+  );
+  const rawPath = match?.[1];
+  if (!rawPath) return null;
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    return rawPath;
+  }
+}
+
 export function generateClientUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -205,7 +226,8 @@ export type RegistrationFileKey =
   | "undergradCertFile"
   | "teacherNidFile"
   | "bedMedFile"
-  | "experienceLetterFile";
+  | "experienceLetterFile"
+  | "bloodGroupProofFile";
 
 export type RegistrationFilesMap = Partial<Record<RegistrationFileKey, File | null>>;
 
@@ -230,6 +252,7 @@ export interface SyncSystemSettings {
   academicIdFormats?: unknown[];
   activeStudentIdFormatId?: string;
   activeTeacherIdFormatId?: string;
+  activeAcademicYear?: string;
 }
 
 export interface SyncCourseMaterial {
@@ -579,6 +602,7 @@ function appendRegistrationFilesToFormData(
     "teacherNidFile",
     "bedMedFile",
     "experienceLetterFile",
+    "bloodGroupProofFile",
   ];
   for (const key of keys) {
     const file = files[key];
@@ -1379,7 +1403,7 @@ export const supabaseSyncBridge = {
             }),
           fallback
         ),
-      { ttlMs: 30_000, staleMs: 300_000 }
+      { ttlMs: 120_000, staleMs: 600_000 }
     );
   },
 
@@ -1562,7 +1586,7 @@ export const supabaseSyncBridge = {
             }),
           fallback
         ),
-      { ttlMs: 30_000, staleMs: 300_000 }
+      { ttlMs: 120_000, staleMs: 600_000 }
     );
   },
 
@@ -1586,7 +1610,7 @@ export const supabaseSyncBridge = {
             }),
           fallback
         ),
-      { ttlMs: 60_000, staleMs: 300_000 }
+      { ttlMs: 120_000, staleMs: 600_000 }
     );
   },
 
@@ -1621,7 +1645,7 @@ export const supabaseSyncBridge = {
             }),
           fallback
         ),
-      { ttlMs: 30_000, staleMs: 300_000 }
+      { ttlMs: 120_000, staleMs: 600_000 }
     );
   },
 
@@ -1765,7 +1789,7 @@ export const supabaseSyncBridge = {
             }),
           () => []
         ),
-      { ttlMs: 30_000, staleMs: 180_000 }
+      { ttlMs: 60_000, staleMs: 300_000 }
     );
   },
 
@@ -2587,13 +2611,40 @@ export const supabaseSyncBridge = {
     };
   },
 
+  async getPasswordStatus(): Promise<{ hasPassword: boolean }> {
+    const client = getSupabaseClient();
+    if (!client) return { hasPassword: true };
+    try {
+      const { data, error } = await client.auth.getUser();
+      if (error || !data?.user) return { hasPassword: true };
+      const user = data.user;
+      if (user.user_metadata?.has_password === true) {
+        return { hasPassword: true };
+      }
+      if (user.user_metadata?.has_password === false) {
+        return { hasPassword: false };
+      }
+      const identities = Array.isArray(user.identities) ? user.identities : [];
+      const hasEmailIdentity = identities.some((id) => id.provider === "email");
+      if (identities.length > 0 && !hasEmailIdentity) {
+        return { hasPassword: false };
+      }
+      return { hasPassword: true };
+    } catch {
+      return { hasPassword: true };
+    }
+  },
+
   async updateUserPassword(
     newPassword: string
   ): Promise<{ ok: boolean; error?: string }> {
     const client = getSupabaseClient();
     if (!client) return { ok: true };
     try {
-      const { error } = await client.auth.updateUser({ password: newPassword });
+      const { error } = await client.auth.updateUser({
+        password: newPassword,
+        data: { has_password: true },
+      });
       if (error) return { ok: false, error: error.message };
       return { ok: true };
     } catch (err) {
@@ -2771,7 +2822,7 @@ export const supabaseSyncBridge = {
             }),
           fallback
         ),
-      { ttlMs: 30_000, staleMs: 180_000 }
+      { ttlMs: 60_000, staleMs: 300_000 }
     );
   },
 
@@ -2915,7 +2966,7 @@ export const supabaseSyncBridge = {
             }),
           fallback
         ),
-      { ttlMs: 30_000, staleMs: 180_000 }
+      { ttlMs: 60_000, staleMs: 300_000 }
     );
   },
 
@@ -3714,7 +3765,7 @@ export const supabaseSyncBridge = {
             }),
           fallback
         ),
-      { ttlMs: 30_000, staleMs: 180_000 }
+      { ttlMs: 120_000, staleMs: 600_000 }
     );
   },
 
@@ -3859,11 +3910,15 @@ export const supabaseSyncBridge = {
               activeTeacherIdFormatId: row.active_teacher_id_format_id
                 ? String(row.active_teacher_id_format_id)
                 : undefined,
+              activeAcademicYear:
+                typeof row.active_academic_year === "string"
+                  ? row.active_academic_year
+                  : undefined,
             };
           },
           fallback
         ),
-      { ttlMs: 30_000, staleMs: 180_000 }
+      { ttlMs: 120_000, staleMs: 600_000 }
     );
   },
 
@@ -3913,6 +3968,9 @@ export const supabaseSyncBridge = {
             : {}),
           ...(settings.activeTeacherIdFormatId !== undefined
             ? { active_teacher_id_format_id: settings.activeTeacherIdFormatId }
+            : {}),
+          ...(settings.activeAcademicYear !== undefined
+            ? { active_academic_year: settings.activeAcademicYear }
             : {}),
         };
 
@@ -4893,16 +4951,38 @@ export const supabaseSyncBridge = {
     );
   },
 
-  async deleteDirectMessage(messageId: string): Promise<boolean> {
+  async deleteDirectMessage(
+    messageId: string,
+    fallbackAttachmentUrl?: string | null
+  ): Promise<boolean> {
     const client = getSupabaseClient();
     if (!client || !isUuid(messageId)) return false;
     return supabaseCircuitBreaker.execute(
       async () => {
-        const { error } = await client
+        const { data, error } = await client
           .from("direct_messages")
           .delete()
-          .eq("id", messageId);
-        return !error;
+          .eq("id", messageId)
+          .select("id, attachment_url")
+          .maybeSingle();
+        if (error) return false;
+
+        const row = data as { id?: string; attachment_url?: string | null } | null;
+        if (!row?.id) return false;
+
+        const attachmentUrl = row.attachment_url || fallbackAttachmentUrl || null;
+        const objectPath = extractStorageObjectPath(
+          attachmentUrl,
+          "chat-attachments"
+        );
+        if (objectPath) {
+          try {
+            await client.storage.from("chat-attachments").remove([objectPath]);
+          } catch {
+            // DB row is already deleted; ignore transient storage cleanup errors.
+          }
+        }
+        return true;
       },
       () => false
     );

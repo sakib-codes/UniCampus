@@ -203,6 +203,7 @@ export interface ServerRegistrationFiles {
   teacherNidFile?: File | null;
   bedMedFile?: File | null;
   experienceLetterFile?: File | null;
+  bloodGroupProofFile?: File | null;
 }
 
 export function extractRegistrationFilesFromFormData(
@@ -231,6 +232,7 @@ export function extractRegistrationFilesFromFormData(
     teacherNidFile: pickFile("teacherNidFile"),
     bedMedFile: pickFile("bedMedFile"),
     experienceLetterFile: pickFile("experienceLetterFile"),
+    bloodGroupProofFile: pickFile("bloodGroupProofFile"),
   };
 }
 
@@ -450,6 +452,14 @@ export async function applyServerRegistrationUploads(
       files.experienceLetterFile,
       "teacher-docs"
     );
+  }
+  if (files.bloodGroupProofFile) {
+    verificationDocuments.blood_group_proof_doc = await uploadDocRef(
+      files.bloodGroupProofFile,
+      "blood-group-proofs"
+    );
+    verificationDocuments.blood_group_proof_requested = false;
+    verificationDocuments.blood_group_proof_status = "submitted";
   }
 
   let teacherQualifications = (payload.teacher_qualifications ?? null) as TeacherQualificationRecord | null;

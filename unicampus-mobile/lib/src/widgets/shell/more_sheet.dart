@@ -55,7 +55,6 @@ class _MoreSheetState extends State<MoreSheet> {
     final colors = context.appColors;
     final role = AuthController.instance.currentRole;
     final user = AuthController.instance.user;
-    final currentThemeMode = AppTheme.currentThemeMode;
     final isLive = SupabaseService.instance.isLiveMode;
 
     return ValueListenableBuilder<String>(
@@ -258,53 +257,7 @@ class _MoreSheetState extends State<MoreSheet> {
               const SizedBox(height: AppSpacing.lg),
             ],
 
-            // Appearance Segmented Control
-            const _SectionLabel(label: 'Appearance'),
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: colors.surface,
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                border: Border.all(color: colors.line, width: 1.0),
-              ),
-              child: Row(
-                children: [
-                  _ThemeToggleOption(
-                    label: 'System',
-                    icon: Icons.brightness_auto_rounded,
-                    isSelected: currentThemeMode == ThemeMode.system,
-                    onTap: () {
-                      AppHaptics.selection();
-                      AppTheme.currentThemeMode = ThemeMode.system;
-                      setState(() {});
-                    },
-                  ),
-                  _ThemeToggleOption(
-                    label: 'Light',
-                    icon: Icons.light_mode_rounded,
-                    isSelected: currentThemeMode == ThemeMode.light,
-                    onTap: () {
-                      AppHaptics.selection();
-                      AppTheme.currentThemeMode = ThemeMode.light;
-                      setState(() {});
-                    },
-                  ),
-                  _ThemeToggleOption(
-                    label: 'Dark',
-                    icon: Icons.dark_mode_rounded,
-                    isSelected: currentThemeMode == ThemeMode.dark,
-                    onTap: () {
-                      AppHaptics.selection();
-                      AppTheme.currentThemeMode = ThemeMode.dark;
-                      setState(() {});
-                    },
-                  ),
-                ],
-              ),
-            ),
-
             if (isLive) ...[
-              const SizedBox(height: AppSpacing.lg),
               SizedBox(
                 width: double.infinity,
                 height: 48,
@@ -753,62 +706,6 @@ class _MenuListRow extends StatelessWidget {
               color: colors.fgSubtle,
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ThemeToggleOption extends StatelessWidget {
-  final String label;
-  final IconData icon;
-  final bool isSelected;
-  final VoidCallback onTap;
-
-  const _ThemeToggleOption({
-    required this.label,
-    required this.icon,
-    required this.isSelected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.appColors;
-
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: BoxDecoration(
-            color: isSelected ? colors.brandSoft : Colors.transparent,
-            borderRadius: BorderRadius.circular(AppRadius.sm + 2),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
-                icon,
-                size: 16,
-                color: isSelected ? colors.brand : colors.fgMuted,
-              ),
-              const SizedBox(width: 5),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                    color: isSelected ? colors.brand : colors.fgMuted,
-                  ),
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );

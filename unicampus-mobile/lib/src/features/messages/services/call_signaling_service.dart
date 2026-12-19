@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/models/presence_status.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
+import '../../auth/controllers/auth_controller.dart';
 import 'call_push_service.dart';
 import 'call_tones.dart';
 
@@ -98,6 +104,31 @@ class CallSignalingService extends ChangeNotifier {
       FlutterLocalNotificationsPlugin();
   bool _notificationsInitialized = false;
   static const int _incomingCallNotificationId = 9042;
+  static const MethodChannel _screenShareChannel =
+      MethodChannel('com.unicampus.apps/screen_share');
+
+  void _dismissKeyboard() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      SystemChannels.textInput
+          .invokeMethod<void>('TextInput.hide')
+          .catchError((_) {}),
+    );
+  }
+
+  Future<void> _startScreenShareService() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _screenShareChannel.invokeMethod<bool>('start');
+    } catch (_) {}
+  }
+
+  Future<void> _stopScreenShareService() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _screenShareChannel.invokeMethod<bool>('stop');
+    } catch (_) {}
+  }
 
   CallPhase get phase => _phase;
   String? get callId => _callId;
@@ -411,6 +442,19 @@ class CallSignalingService extends ChangeNotifier {
 
     switch (signalType) {
       case 'invite':
+        final isDnd = PushNotificationService.instance.isDoNotDisturb ||
+            PresenceStatus.fromRaw(AuthController.instance.user.availabilityStatus)
+                .isDnd;
+        if (isDnd) {
+          await _sendSignal(
+            callId: callId,
+            threadId: threadId,
+            recipientId: senderId,
+            signalType: 'reject',
+            payload: const {'reason': 'dnd'},
+          ).catchError((_) {});
+          return;
+        }
         if (_phase != CallPhase.idle) {
           await _sendSignal(
             callId: callId,
@@ -436,8 +480,13 @@ class CallSignalingService extends ChangeNotifier {
         _isIncoming = true;
         _incomingInvite = invite;
         _error = null;
+        _dismissKeyboard();
         notifyListeners();
-        unawaited(_showIncomingCallNotification(invite));
+        final isForeground =
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+        if (!isForeground) {
+          unawaited(_showIncomingCallNotification(invite));
+        }
         _startRingTimeout(invite.callId);
         return;
 
@@ -464,9 +513,11 @@ class CallSignalingService extends ChangeNotifier {
         if (callId != _callId) return;
         final reason = (payload['reason'] ?? '').toString();
         _cleanupCall(
-          reason == 'busy'
-              ? 'User is currently on another call.'
-              : 'Call declined.',
+          reason == 'dnd'
+              ? 'User is on Do Not Disturb.'
+              : reason == 'busy'
+                  ? 'User is currently on another call.'
+                  : 'Call declined.',
         );
         return;
 
@@ -573,6 +624,7 @@ class CallSignalingService extends ChangeNotifier {
     _isRemoteScreenSharing = false;
     _error = null;
     _incomingInvite = null;
+    _dismissKeyboard();
     notifyListeners();
     _startOutgoingPoll(newCallId);
 
@@ -611,6 +663,7 @@ class CallSignalingService extends ChangeNotifier {
       _isIncoming = true;
       _incomingInvite = invite;
       _error = null;
+      _dismissKeyboard();
       notifyListeners();
     }
     await acceptIncomingCall();
@@ -618,7 +671,7 @@ class CallSignalingService extends ChangeNotifier {
 
   void _startOutgoingPoll(String callId) {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 3000), (_) async {
       if (_callId != callId || _phase != CallPhase.ringingOut) {
         _pollTimer?.cancel();
         _pollTimer = null;
@@ -753,12 +806,23 @@ class CallSignalingService extends ChangeNotifier {
       return;
     }
     try {
+      if (!kIsWeb && Platform.isAndroid) {
+        final granted = await Helper.requestCapturePermission();
+        if (!granted) {
+          return;
+        }
+        await _startScreenShareService();
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      }
       final stream = await navigator.mediaDevices.getDisplayMedia({
         'video': true,
         'audio': false,
       });
       final tracks = stream.getVideoTracks();
-      if (tracks.isEmpty) return;
+      if (tracks.isEmpty) {
+        await _stopScreenShareService();
+        return;
+      }
 
       final videoTrack = tracks.first;
       videoTrack.onEnded = () {
@@ -780,12 +844,14 @@ class CallSignalingService extends ChangeNotifier {
       );
       await _createAndSendOffer();
     } catch (_) {
+      await _stopScreenShareService();
       _error = 'Screen share cancelled or unavailable.';
       notifyListeners();
     }
   }
 
   Future<void> _stopScreenShare() async {
+    unawaited(_stopScreenShareService());
     if (_localScreenStream != null) {
       for (final t in _localScreenStream!.getTracks()) {
         await t.stop();
@@ -952,6 +1018,7 @@ class CallSignalingService extends ChangeNotifier {
     final lastPeerName = _peerName;
     unawaited(_cancelIncomingCallNotification());
     unawaited(CallPushService.instance.endCallkitUi(_callId));
+    unawaited(_stopScreenShareService());
     _ringTimer?.cancel();
     _ringTimer = null;
     _connectTimer?.cancel();

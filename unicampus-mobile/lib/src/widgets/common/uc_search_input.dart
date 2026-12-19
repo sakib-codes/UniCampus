@@ -40,7 +40,13 @@ class UcSearchInput extends StatelessWidget {
               : null,
           hintText: hintText,
           hintStyle: TextStyle(fontSize: 13, color: colors.fgSubtle),
+          filled: false,
           border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          disabledBorder: InputBorder.none,
+          errorBorder: InputBorder.none,
+          focusedErrorBorder: InputBorder.none,
           contentPadding: const EdgeInsets.symmetric(
             vertical: AppSpacing.sm,
             horizontal: AppSpacing.md,

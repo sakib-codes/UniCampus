@@ -153,6 +153,7 @@ export const DEFAULT_ADMIN_SETTINGS_SEED: AdminSettingsData = {
   institutionTagline: "Unified Campus ERP",
   institutionLogoUrl: null,
   institutionPreset: "university",
+  activeAcademicYear: "",
 };
 
 const SCHOOL_TERMINOLOGY_SEED = {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { Upload, FileCheck2, CheckCircle2, GraduationCap } from "lucide-react";
 import { Select } from "@/components/ui/Select";
@@ -21,7 +21,10 @@ import {
   type TeacherRegistrationForm,
 } from "./registerConstants";
 import { CompactFileUploadRow } from "./CompactFileUploadRow";
-import { filterDepartmentsForProgram } from "./StudentRegistrationSteps";
+import {
+  filterDepartmentsForProgram,
+  type RegistrationTabController,
+} from "./StudentRegistrationSteps";
 import type { RegistrationFileKey } from "@/lib/supabase/syncBridge";
 
 interface TeacherStepsProps {
@@ -37,6 +40,7 @@ interface TeacherStepsProps {
   selectedProgram?: AcademicProgram;
   onSelectProgram: (programId: string) => void;
   hideEmailField?: boolean;
+  onTabControllerChange?: (ctrl: RegistrationTabController | null) => void;
 }
 
 const INPUT_CLASS =
@@ -55,12 +59,75 @@ export function TeacherRegistrationSteps({
   selectedProgram,
   onSelectProgram,
   hideEmailField = false,
+  onTabControllerChange,
 }: TeacherStepsProps) {
   const prefersReducedMotion = useReducedMotion();
   const [sameAddress, setSameAddress] = useState(
     !form.permanentAddress || form.permanentAddress === form.presentAddress
   );
   const [activeCredTab, setActiveCredTab] = useState<CredTab>("Undergrad");
+  const [activeIdTab, setActiveIdTab] = useState<"Personal" | "IdBlood">("Personal");
+  const [visitedIdTabs, setVisitedIdTabs] = useState<string[]>(["Personal"]);
+  const [visitedCredTabs, setVisitedCredTabs] = useState<string[]>(["Undergrad"]);
+
+  const markTabVisited = (
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    tabId: string
+  ) => {
+    setter((prev) => (prev.includes(tabId) ? prev : [...prev, tabId]));
+  };
+
+  const tabCbRef = useRef(onTabControllerChange);
+  useEffect(() => {
+    tabCbRef.current = onTabControllerChange;
+  }, [onTabControllerChange]);
+
+  useEffect(() => {
+    const cb = tabCbRef.current;
+    if (!cb) return;
+
+    if (step === 2) {
+      const ids: Array<"Personal" | "IdBlood"> = ["Personal", "IdBlood"];
+      const activeIdx = Math.max(0, ids.indexOf(activeIdTab));
+      const allVisited = ids.every((id) => visitedIdTabs.includes(id));
+      const hasNextTab = !allVisited || activeIdx < ids.length - 1;
+      cb({
+        hasNextTab,
+        goToNextTab: () => {
+          const nextUnvisited = ids.find(
+            (id) => id !== activeIdTab && !visitedIdTabs.includes(id)
+          );
+          const target =
+            nextUnvisited ?? ids[Math.min(ids.length - 1, activeIdx + 1)];
+          setActiveIdTab(target);
+          markTabVisited(setVisitedIdTabs, target);
+        },
+      });
+      return;
+    }
+
+    if (step === 5) {
+      const ids: CredTab[] = ["Undergrad", "Postgrad", "Docs"];
+      const activeIdx = Math.max(0, ids.indexOf(activeCredTab));
+      const allVisited = ids.every((id) => visitedCredTabs.includes(id));
+      const hasNextTab = !allVisited || activeIdx < ids.length - 1;
+      cb({
+        hasNextTab,
+        goToNextTab: () => {
+          const nextUnvisited = ids.find(
+            (id) => id !== activeCredTab && !visitedCredTabs.includes(id)
+          );
+          const target =
+            nextUnvisited ?? ids[Math.min(ids.length - 1, activeIdx + 1)];
+          setActiveCredTab(target);
+          markTabVisited(setVisitedCredTabs, target);
+        },
+      });
+      return;
+    }
+
+    cb(null);
+  }, [step, activeIdTab, visitedIdTabs, activeCredTab, visitedCredTabs]);
 
   // Step 1: Account Basics (First Name, Last Name, Email, Mobile)
   if (step === 1) {
@@ -156,98 +223,159 @@ export function TeacherRegistrationSteps({
     );
   }
 
-  // Step 2: Identity & Birthday (4 compact fields)
+  // Step 2: Identity & Birthday (Tabbed: Personal | ID & Blood)
   if (step === 2) {
+    const personalDone = Boolean(form.dateOfBirth && form.gender);
+    const idBloodDone = Boolean(form.nidNumber.trim());
+
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div>
-            <label htmlFor="teach-dob" className={LABEL_CLASS}>
-              Date of Birth *
-            </label>
-            <input
-              id="teach-dob"
-              type="date"
-              required
-              value={form.dateOfBirth}
-              onChange={(e) => onChange("dateOfBirth", e.target.value)}
-              className={INPUT_CLASS}
-            />
-          </div>
-
-          <div>
-            <label htmlFor="teach-gender" className={LABEL_CLASS}>
-              Gender *
-            </label>
-            <Select
-              id="teach-gender"
-              size="lg"
-              variant="surface"
-              value={form.gender}
-              onChange={(v) => onChange("gender", v)}
-              options={GENDERS.map((g) => ({ value: g, label: g }))}
-            />
-          </div>
-        </div>
-
-        <div>
-          <span className={LABEL_CLASS}>Blood Group</span>
-          <div className="grid grid-cols-4 gap-2">
-            {BLOOD_GROUPS.map((bg) => (
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-surface-2 border border-line">
+          {(
+            [
+              { id: "Personal" as const, label: "Personal *", done: personalDone },
+              { id: "IdBlood" as const, label: "ID & Blood *", done: idBloodDone },
+            ] as const
+          ).map((tab) => {
+            const active = activeIdTab === tab.id;
+            return (
               <button
-                key={bg}
+                key={tab.id}
                 type="button"
-                onClick={() => onChange("bloodGroup", bg)}
-                className={`min-h-[44px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                  form.bloodGroup === bg
-                    ? "bg-brand-soft border-brand text-brand"
-                    : "bg-surface border-line text-fg-muted hover:text-fg"
+                onClick={() => {
+                  setActiveIdTab(tab.id);
+                  markTabVisited(setVisitedIdTabs, tab.id);
+                }}
+                className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
+                  active ? "text-fg" : "text-fg-muted hover:text-fg"
                 }`}
               >
-                {bg}
+                {active && (
+                  <motion.div
+                    layoutId="reg-teacher-id-tab"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0 }
+                        : { duration: 0.16, ease: [0.22, 1, 0.36, 1] }
+                    }
+                    className="absolute inset-0 bg-surface border border-line rounded-lg shadow-2xs -z-10"
+                  />
+                )}
+                <span>{tab.label}</span>
+                {tab.done && (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
+                )}
               </button>
-            ))}
+            );
+          })}
+        </div>
+
+        {activeIdTab === "Personal" ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label htmlFor="teach-dob" className={LABEL_CLASS}>
+                  Date of Birth *
+                </label>
+                <input
+                  id="teach-dob"
+                  type="date"
+                  required
+                  value={form.dateOfBirth}
+                  onChange={(e) => onChange("dateOfBirth", e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
+
+              <div>
+                <label htmlFor="teach-gender" className={LABEL_CLASS}>
+                  Gender *
+                </label>
+                <Select
+                  id="teach-gender"
+                  size="lg"
+                  variant="surface"
+                  value={form.gender}
+                  onChange={(v) => onChange("gender", v)}
+                  options={GENDERS.map((g) => ({ value: g, label: g }))}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="teach-religion" className={LABEL_CLASS}>
+                Religion
+              </label>
+              <Select
+                id="teach-religion"
+                size="lg"
+                variant="surface"
+                value={form.religion}
+                onChange={(v) => onChange("religion", v)}
+                options={RELIGIONS.map((r) => ({ value: r, label: r }))}
+              />
+            </div>
+
+
           </div>
-        </div>
+        ) : (
+          <div className="space-y-4">
+            <div>
+              <span className={LABEL_CLASS}>Blood Group</span>
+              <div className="grid grid-cols-4 gap-2">
+                {BLOOD_GROUPS.map((bg) => (
+                  <button
+                    key={bg}
+                    type="button"
+                    onClick={() => onChange("bloodGroup", bg)}
+                    className={`min-h-[40px] rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      form.bloodGroup === bg
+                        ? "bg-brand-soft border-brand text-brand"
+                        : "bg-surface border-line text-fg-muted hover:text-fg"
+                    }`}
+                  >
+                    {bg}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-        <div>
-          <label htmlFor="teach-nid" className={LABEL_CLASS}>
-            National ID (NID) Number *
-          </label>
-          <input
-            id="teach-nid"
-            type="text"
-            required
-            value={form.nidNumber}
-            onChange={(e) => onChange("nidNumber", e.target.value)}
-            placeholder="10, 13, or 17 digit NID number"
-            className={`${INPUT_CLASS} font-mono`}
-          />
-        </div>
+            <CompactFileUploadRow
+              label="Blood Group Medical Proof (Optional)"
+              fileName={form.bloodGroupProofName}
+              placeholder="Upload lab report or medical proof (PDF/JPG/PNG)"
+              onSelect={(file) => {
+                onChange("bloodGroupProofName", file.name);
+                onFileSelect?.("bloodGroupProofFile", file);
+              }}
+            />
 
-        <CompactFileUploadRow
-          label="National ID (NID) Scan"
-          fileName={form.teacherNidDocName}
-          placeholder="Upload NID Card (PDF/JPG/PNG)"
-          onSelect={(file) => {
-            onChange("teacherNidDocName", file.name);
-            onFileSelect?.("teacherNidFile", file);
-          }}
-        />
+            <div>
+              <label htmlFor="teach-nid" className={LABEL_CLASS}>
+                National ID (NID) Number *
+              </label>
+              <input
+                id="teach-nid"
+                type="text"
+                required
+                value={form.nidNumber}
+                onChange={(e) => onChange("nidNumber", e.target.value)}
+                placeholder="10, 13, or 17 digit NID number"
+                className={`${INPUT_CLASS} font-mono`}
+              />
+            </div>
 
-        <div>
-          <label htmlFor="teach-religion" className={LABEL_CLASS}>
-            Religion
-          </label>
-          <Select
-            id="teach-religion"
-            size="lg"
-            variant="surface"
-            value={form.religion}
-            onChange={(v) => onChange("religion", v)}
-            options={RELIGIONS.map((r) => ({ value: r, label: r }))}
-          />
-        </div>
+            <CompactFileUploadRow
+              label="National ID (NID) Scan"
+              fileName={form.teacherNidDocName}
+              placeholder="Upload NID Card (PDF/JPG/PNG)"
+              onSelect={(file) => {
+                onChange("teacherNidDocName", file.name);
+                onFileSelect?.("teacherNidFile", file);
+              }}
+            />
+          </div>
+        )}
       </div>
     );
   }
@@ -545,7 +673,10 @@ export function TeacherRegistrationSteps({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveCredTab(tab.id)}
+                onClick={() => {
+                  setActiveCredTab(tab.id);
+                  markTabVisited(setVisitedCredTabs, tab.id);
+                }}
               className={`relative min-h-[38px] px-2 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer focus:outline-none z-10 ${
                 active ? "text-fg" : "text-fg-muted hover:text-fg"
               }`}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, useDeferredValue } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -49,6 +49,7 @@ export default function AdminUsersPage() {
   const [liveDepartments, setLiveDepartments] = useState<Department[]>([]);
   const [isHydrating, setIsHydrating] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [activeTab, setActiveTab] = useState<RoleTab>("all");
   const [adminView, setAdminView] = useState<"directory" | "id_cards">("directory");
   const [idCardQueueCount, setIdCardQueueCount] = useState(0);
@@ -235,8 +236,8 @@ export default function AdminUsersPage() {
       if (activeTab !== "all" && u.role !== activeTab) return false;
       if (selectedDept !== "all" && u.deptKey !== selectedDept) return false;
       if (selectedStatus !== "all" && u.status !== selectedStatus) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
+      if (deferredSearchQuery.trim()) {
+        const q = deferredSearchQuery.toLowerCase().trim();
         const matchesName = u.name.toLowerCase().includes(q);
         const matchesEmail = u.email.toLowerCase().includes(q);
         const matchesId = u.id.toLowerCase().includes(q);
@@ -247,7 +248,7 @@ export default function AdminUsersPage() {
       }
       return true;
     });
-  }, [deptScopedUsers, activeTab, selectedDept, selectedStatus, searchQuery]);
+  }, [deptScopedUsers, activeTab, selectedDept, selectedStatus, deferredSearchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -603,6 +604,25 @@ export default function AdminUsersPage() {
       adminService.approveProfile(user.profileId, currentUser?.full_name || "Academic Administration");
       triggerToast(`Approved and activated account for ${user.name}.`);
       setOpenPopoverId(null);
+    },
+    [currentUser, ensureCanManage, triggerToast]
+  );
+
+  const handleRequestBloodGroupProof = useCallback(
+    (user: UserRecord) => {
+      if (!ensureCanManage(user, "request blood group proof from this user")) return;
+      const existingDocs = user.profile.verification_documents || {};
+      adminService.updateProfile(user.profileId, {
+        verification_documents: {
+          ...existingDocs,
+          blood_group_proof_requested: true,
+          blood_group_proof_requested_at: new Date().toISOString(),
+          blood_group_proof_requested_by:
+            currentUser?.full_name || "Academic Administration",
+          blood_group_proof_status: "requested",
+        },
+      });
+      triggerToast(`Blood Group proof request notification sent to ${user.name}.`);
     },
     [currentUser, ensureCanManage, triggerToast]
   );
@@ -1061,6 +1081,7 @@ export default function AdminUsersPage() {
         onClose={() => setReviewingUser(null)}
         onApprove={handleApproveUser}
         onReject={handleConfirmRejectWithReason}
+        onRequestBloodGroupProof={handleRequestBloodGroupProof}
       />
 
       {/* Hold Reason Confirmation Modal */}

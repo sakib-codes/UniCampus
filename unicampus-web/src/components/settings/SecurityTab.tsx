@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
-import { Check, Copy, KeyRound, Monitor, ShieldCheck, Smartphone } from "lucide-react";
+import { Check, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Monitor, ShieldCheck, Smartphone } from "lucide-react";
 import { Switch } from "@/components/common/Switch";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -43,6 +43,7 @@ interface SecurityTabProps {
   currentPassword: string;
   newPassword: string;
   confirmPassword: string;
+  hasPassword?: boolean;
   otherSessionsActive: boolean;
   isDemoMode?: boolean;
   isLiveMfa?: boolean;
@@ -64,6 +65,7 @@ export const SecurityTab = memo(function SecurityTab({
   currentPassword,
   newPassword,
   confirmPassword,
+  hasPassword = true,
   otherSessionsActive,
   isDemoMode = false,
   isLiveMfa = false,
@@ -80,6 +82,9 @@ export const SecurityTab = memo(function SecurityTab({
   onSignOutOtherSessions,
 }: SecurityTabProps) {
   const [browserSummary, setBrowserSummary] = useState("Current Web Browser • Active now");
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
 
   // Live TOTP enrollment modal state
   const [enrollModalOpen, setEnrollModalOpen] = useState(false);
@@ -238,34 +243,60 @@ export const SecurityTab = memo(function SecurityTab({
         </div>
       </div>
 
-      {/* Change Password Form */}
+      {/* Set / Change Password Form */}
       <form
         onSubmit={onPasswordSubmit}
         className="rounded-2xl bg-surface border border-line p-6 space-y-4"
       >
-        <div className="flex items-center gap-2">
-          <KeyRound className="w-4 h-4 text-brand" />
-          <h2 className="text-base font-semibold text-fg">Change Password</h2>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-brand" />
+              <h2 className="text-base font-semibold text-fg">
+                {hasPassword ? "Change Password" : "Set Account Password"}
+              </h2>
+            </div>
+            {!hasPassword && (
+              <Badge variant="neutral">Not set yet</Badge>
+            )}
+          </div>
+          <p className="text-xs text-fg-muted">
+            {hasPassword
+              ? "Confirm your current password, then enter your new password twice."
+              : "You signed in with a linked account. Add a password so you can also sign in with your email."}
+          </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5 sm:col-span-2">
-            <label
-              htmlFor="settings-current-password"
-              className="block text-xs font-medium text-fg"
-            >
-              Current Password
-            </label>
-            <input
-              id="settings-current-password"
-              type="password"
-              disabled={isMaintenanceLocked}
-              value={currentPassword}
-              onChange={(e) => onCurrentPasswordChange(e.target.value)}
-              placeholder="Enter current password"
-              className={SETTINGS_INPUT_CLASS}
-            />
-          </div>
+          {hasPassword && (
+            <div className="space-y-1.5 sm:col-span-2">
+              <label
+                htmlFor="settings-current-password"
+                className="block text-xs font-medium text-fg"
+              >
+                Current Password
+              </label>
+              <div className="relative">
+                <input
+                  id="settings-current-password"
+                  type={showCurrentPw ? "text" : "password"}
+                  disabled={isMaintenanceLocked}
+                  value={currentPassword}
+                  onChange={(e) => onCurrentPasswordChange(e.target.value)}
+                  placeholder="Enter current password"
+                  className={`${SETTINGS_INPUT_CLASS} pr-11`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPw((prev) => !prev)}
+                  className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-fg cursor-pointer"
+                  aria-label={showCurrentPw ? "Hide current password" : "Show current password"}
+                >
+                  {showCurrentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <label
@@ -274,15 +305,25 @@ export const SecurityTab = memo(function SecurityTab({
             >
               New Password
             </label>
-            <input
-              id="settings-new-password"
-              type="password"
-              disabled={isMaintenanceLocked}
-              value={newPassword}
-              onChange={(e) => onNewPasswordChange(e.target.value)}
-              placeholder="Minimum 8 characters"
-              className={SETTINGS_INPUT_CLASS}
-            />
+            <div className="relative">
+              <input
+                id="settings-new-password"
+                type={showNewPw ? "text" : "password"}
+                disabled={isMaintenanceLocked}
+                value={newPassword}
+                onChange={(e) => onNewPasswordChange(e.target.value)}
+                placeholder="Minimum 8 characters"
+                className={`${SETTINGS_INPUT_CLASS} pr-11`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowNewPw((prev) => !prev)}
+                className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-fg cursor-pointer"
+                aria-label={showNewPw ? "Hide new password" : "Show new password"}
+              >
+                {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -292,21 +333,55 @@ export const SecurityTab = memo(function SecurityTab({
             >
               Confirm New Password
             </label>
-            <input
-              id="settings-confirm-password"
-              type="password"
-              disabled={isMaintenanceLocked}
-              value={confirmPassword}
-              onChange={(e) => onConfirmPasswordChange(e.target.value)}
-              placeholder="Re-enter new password"
-              className={SETTINGS_INPUT_CLASS}
-            />
+            <div className="relative">
+              <input
+                id="settings-confirm-password"
+                type={showConfirmPw ? "text" : "password"}
+                disabled={isMaintenanceLocked}
+                value={confirmPassword}
+                onChange={(e) => onConfirmPasswordChange(e.target.value)}
+                placeholder="Re-enter new password"
+                className={`${SETTINGS_INPUT_CLASS} pr-11`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPw((prev) => !prev)}
+                className="absolute right-0 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-fg-muted hover:text-fg cursor-pointer"
+                aria-label={showConfirmPw ? "Hide confirm password" : "Show confirm password"}
+              >
+                {showConfirmPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            {confirmPassword.length > 0 && newPassword !== confirmPassword && (
+              <p className="text-xs text-danger">
+                New password entries do not match yet.
+              </p>
+            )}
           </div>
         </div>
 
+        {/* Rule checklist shown upfront */}
+        <ul className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs pt-0.5">
+          {[
+            { label: "8+ characters", ok: newPassword.length >= 8 },
+            { label: "At least one number", ok: /\d/.test(newPassword) },
+            { label: "One capital letter", ok: /[A-Z]/.test(newPassword) },
+          ].map((rule) => (
+            <li
+              key={rule.label}
+              className={`inline-flex items-center gap-1.5 ${
+                rule.ok ? "text-success" : "text-fg-muted"
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{rule.label}</span>
+            </li>
+          ))}
+        </ul>
+
         <div className="flex justify-end pt-2">
-          <Button type="submit" variant="secondary" size="sm" disabled={isMaintenanceLocked}>
-            Update Password
+          <Button type="submit" variant="primary" size="sm" disabled={isMaintenanceLocked}>
+            {hasPassword ? "Update Password" : "Set Password"}
           </Button>
         </div>
       </form>

@@ -3,6 +3,7 @@
 import React, { memo } from "react";
 import { Bell, BellOff } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { PresenceDot } from "@/components/ui/PresenceDot";
 import { Conversation } from "./types";
 
 interface ConversationRowProps {
@@ -37,11 +38,16 @@ export const ConversationRow = memo(function ConversationRow({
         aria-current={isSelected ? "true" : undefined}
         className="w-full p-0.5 flex items-center gap-3 cursor-pointer text-left focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none rounded-xl"
       >
-        {/* Clean Avatar */}
+        {/* Avatar with Presence Status */}
         <div className="relative shrink-0">
           <Avatar
             name={conv.nickname || conv.name}
             size="md"
+          />
+          <PresenceDot
+            status={conv.presenceStatus}
+            size="sm"
+            className="absolute -bottom-0.5 -right-0.5"
           />
         </div>
 

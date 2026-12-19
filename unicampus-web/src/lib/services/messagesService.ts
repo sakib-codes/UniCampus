@@ -11,6 +11,7 @@ import {
   getMaintenanceLockdownReason,
   isMaintenanceLockdownActive,
 } from "@/lib/adminSettings";
+import { normalizePresenceStatus } from "@/lib/presenceStatus";
 import { adminService } from "@/lib/services/adminService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import {
@@ -68,11 +69,24 @@ export function buildCanonicalThreadId(userA: string, userB: string): string {
 }
 
 const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif"]);
+const AUDIO_EXTENSIONS = new Set(["m4a", "mp3", "webm", "ogg", "wav", "aac"]);
+
+function extractVoiceDuration(body?: string): string | undefined {
+  if (!body) return undefined;
+  const match = body.match(/\((\d+:\d{2})\)/);
+  return match?.[1];
+}
 
 export function classifyAttachmentUrl(
   url?: string | null,
   body?: string
-): { imageAttachment?: string; fileAttachment?: FileAttachment } {
+): {
+  imageAttachment?: string;
+  fileAttachment?: FileAttachment;
+  audioAttachment?: string;
+  isVoiceNote?: boolean;
+  voiceDuration?: string;
+} {
   if (!url) return {};
   const cleanUrl = url.split("?")[0];
   const rawSegment = cleanUrl.split("/").pop() || "attachment";
@@ -91,6 +105,13 @@ export function classifyAttachmentUrl(
 
   if (ext && IMAGE_EXTENSIONS.has(ext)) {
     return { imageAttachment: url };
+  }
+  if ((ext && AUDIO_EXTENSIONS.has(ext)) || (body?.startsWith("🎤") && url)) {
+    return {
+      isVoiceNote: true,
+      audioAttachment: url,
+      voiceDuration: extractVoiceDuration(body) || "0:00",
+    };
   }
   return {
     fileAttachment: {
@@ -198,6 +219,10 @@ class MessagesService {
           role: profileToRoleLabel(p),
           category: profileToCategory(p),
           isOnline: this.onlineUserIds.has(p.id),
+          presenceStatus: normalizePresenceStatus(
+            p.availability_status,
+            p.role
+          ),
           email: p.email || existing.email,
         };
       }
@@ -208,6 +233,7 @@ class MessagesService {
         category: profileToCategory(p),
         avatar: "",
         isOnline: this.onlineUserIds.has(p.id),
+        presenceStatus: normalizePresenceStatus(p.availability_status, p.role),
         lastActive: p.role === "teacher" ? "Faculty Portal" : "Campus Member",
         unreadCount: 0,
         lastMessage: "Start a direct conversation...",
@@ -352,6 +378,15 @@ class MessagesService {
           fileAttachment:
             parsedAttachment.fileAttachment ||
             conv.messages[existingIdx].fileAttachment,
+          audioAttachment:
+            parsedAttachment.audioAttachment ||
+            conv.messages[existingIdx].audioAttachment,
+          isVoiceNote:
+            parsedAttachment.isVoiceNote ||
+            conv.messages[existingIdx].isVoiceNote,
+          voiceDuration:
+            parsedAttachment.voiceDuration ||
+            conv.messages[existingIdx].voiceDuration,
         };
       } else {
         conv.messages.push({
@@ -363,6 +398,9 @@ class MessagesService {
           reactions: uiReactions,
           imageAttachment: parsedAttachment.imageAttachment,
           fileAttachment: parsedAttachment.fileAttachment,
+          audioAttachment: parsedAttachment.audioAttachment,
+          isVoiceNote: parsedAttachment.isVoiceNote,
+          voiceDuration: parsedAttachment.voiceDuration,
         });
       }
 
@@ -371,6 +409,8 @@ class MessagesService {
       }
       conv.lastMessage = parsedAttachment.imageAttachment
         ? "📷 Sent a photo"
+        : parsedAttachment.isVoiceNote
+        ? "🎤 Voice message"
         : parsedAttachment.fileAttachment
         ? `📎 ${parsedAttachment.fileAttachment.name}`
         : row.body;
@@ -495,6 +535,7 @@ class MessagesService {
       .from("chat-attachments")
       .upload(objectPath, file, {
         contentType: file.type || "application/octet-stream",
+        cacheControl: "31536000",
         upsert: false,
       });
 
@@ -522,6 +563,7 @@ class MessagesService {
     isThumbsUp?: boolean;
     imageAttachment?: string;
     fileAttachment?: FileAttachment;
+    audioAttachment?: string;
     isVoiceNote?: boolean;
     voiceDuration?: string;
     replyTo?: MessageItem["replyTo"];
@@ -534,6 +576,7 @@ class MessagesService {
       isThumbsUp,
       imageAttachment,
       fileAttachment,
+      audioAttachment,
       isVoiceNote,
       voiceDuration,
       replyTo,
@@ -568,6 +611,7 @@ class MessagesService {
       replyTo,
       imageAttachment,
       fileAttachment,
+      audioAttachment,
       isVoiceNote,
       voiceDuration,
     };
@@ -604,7 +648,7 @@ class MessagesService {
           recipientId: peerId,
           recipientName: target.name,
           body: text,
-          attachmentUrl: imageAttachment || fileAttachment?.url || null,
+          attachmentUrl: audioAttachment || imageAttachment || fileAttachment?.url || null,
         })
         .finally(() => {
           setTimeout(() => this.pendingSentIds.delete(msgId), 1000);
@@ -801,12 +845,18 @@ class MessagesService {
 
     const convs = this.getConversations(currentUser, isDemoMode);
     let deleted = false;
+    let deletedAttachmentUrl: string | null = null;
 
     const updated = convs.map((c) => {
       if (c.id !== peerId) return c;
       const targetMsg = c.messages.find((m) => m.id === messageId);
       if (!targetMsg || targetMsg.sender !== "me") return c;
       deleted = true;
+      deletedAttachmentUrl =
+        targetMsg.audioAttachment ||
+        targetMsg.imageAttachment ||
+        targetMsg.fileAttachment?.url ||
+        null;
       const remaining = c.messages.filter((m) => m.id !== messageId);
       const last = remaining[remaining.length - 1];
       return {
@@ -833,9 +883,11 @@ class MessagesService {
       isUuid(peerId) &&
       isUuid(messageId)
     ) {
-      void supabaseSyncBridge.deleteDirectMessage(messageId).finally(() => {
-        setTimeout(() => this.pendingDeletedIds.delete(messageId), 1000);
-      });
+      void supabaseSyncBridge
+        .deleteDirectMessage(messageId, deletedAttachmentUrl)
+        .finally(() => {
+          setTimeout(() => this.pendingDeletedIds.delete(messageId), 1000);
+        });
     }
 
     return { conversations: updated, deleted: true };

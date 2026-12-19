@@ -248,7 +248,12 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
           ),
         ),
       body: ListView(
-        padding: const EdgeInsets.all(AppSpacing.lg),
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.lg,
+          AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+        ),
         children: [
           UcCard(
             padding: const EdgeInsets.all(AppSpacing.lg),

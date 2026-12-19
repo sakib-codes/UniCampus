@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -18,10 +19,24 @@ class ActiveCallOverlay extends StatefulWidget {
 class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
   Timer? _timer;
   int _elapsedSeconds = 0;
+  bool _wasActiveOverlay = false;
+
+  void _dismissKeyboard() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(
+      SystemChannels.textInput
+          .invokeMethod<void>('TextInput.hide')
+          .catchError((_) {}),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _wasActiveOverlay = CallSignalingService.instance.hasActiveOverlay;
+    if (_wasActiveOverlay) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _dismissKeyboard());
+    }
     CallSignalingService.instance.addListener(_onCallStateChanged);
     _syncTimer();
   }
@@ -35,6 +50,11 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
 
   void _onCallStateChanged() {
     if (!mounted) return;
+    final isActive = CallSignalingService.instance.hasActiveOverlay;
+    if (isActive && !_wasActiveOverlay) {
+      _dismissKeyboard();
+    }
+    _wasActiveOverlay = isActive;
     _syncTimer();
     setState(() {});
   }
@@ -247,7 +267,13 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
             ),
 
             // Bottom Control Bar (Audio + Screen Share Only — Zero Video Call)
-            Container(
+            AnimatedPadding(
+              duration: const Duration(milliseconds: 150),
+              curve: Curves.easeOut,
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: Container(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.lg,
                 AppSpacing.lg,
@@ -340,6 +366,7 @@ class _ActiveCallOverlayState extends State<ActiveCallOverlay> {
                         ),
                       ],
                     ),
+              ),
             ),
           ],
         ),

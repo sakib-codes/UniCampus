@@ -52,6 +52,8 @@ dependencies:
   firebase_messaging: ^17.2.0
   flutter_callkit_incoming: ^3.1.6
   webview_flutter: ^4.14.1
+  record: ^6.0.0
+  path_provider: ^2.1.5
 dev_dependencies:
   flutter_test:
     sdk: flutter

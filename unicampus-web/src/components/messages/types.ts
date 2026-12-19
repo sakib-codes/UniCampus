@@ -1,3 +1,5 @@
+import type { PresenceStatus } from "@/lib/presenceStatus";
+
 export type MessengerTheme = "classic" | "violet" | "sunset" | "emerald";
 
 export interface MessageReaction {
@@ -32,6 +34,7 @@ export interface MessageItem {
   replyTo?: { id: string; text: string; sender: string };
   isVoiceNote?: boolean;
   voiceDuration?: string;
+  audioAttachment?: string;
   imageAttachment?: string;
   fileAttachment?: FileAttachment;
 }
@@ -43,6 +46,7 @@ export interface Conversation {
   category: "faculty" | "peers" | "office";
   avatar: string;
   isOnline: boolean;
+  presenceStatus?: PresenceStatus;
   lastActive: string;
   userNote?: string;
   unreadCount: number;

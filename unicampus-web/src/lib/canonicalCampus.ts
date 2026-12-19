@@ -7,7 +7,16 @@
 
 import { calculateGradeByScale } from "./gradingEngine";
 
-export const ACTIVE_TERM = "Academic Year 2026" as const;
+export const DEFAULT_ACADEMIC_YEAR = String(new Date().getFullYear());
+
+export function formatAcademicTerm(yearOverride?: string | null): string {
+  const trimmed = (yearOverride ?? "").trim();
+  if (!trimmed) return `Academic Year ${new Date().getFullYear()}`;
+  if (/^academic\s+year\b/i.test(trimmed)) return trimmed;
+  return `Academic Year ${trimmed}`;
+}
+
+export const ACTIVE_TERM = formatAcademicTerm();
 
 export const MIN_PROGRAM_SEMESTERS = 2 as const;
 export const MAX_PROGRAM_SEMESTERS = 12 as const;

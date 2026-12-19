@@ -39,6 +39,7 @@ interface RegistrationReviewModalProps {
   onClose: () => void;
   onApprove: (user: UserRecord, placementOverrides?: ApprovalPlacementOverrides) => void;
   onReject: (user: UserRecord, reason: string) => void;
+  onRequestBloodGroupProof?: (user: UserRecord) => void;
 }
 
 const STUDENT_REJECTION_PRESETS = [
@@ -171,6 +172,7 @@ export function RegistrationReviewModal({
   onClose,
   onApprove,
   onReject,
+  onRequestBloodGroupProof,
 }: RegistrationReviewModalProps) {
   const [showRejectBox, setShowRejectBox] = useState(initialRejectMode);
   const [rejectionReason, setRejectionReason] = useState("");
@@ -855,7 +857,47 @@ export function RegistrationReviewModal({
                 url={p.verification_documents.experience_letter_doc?.url}
                 onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
               />
+              <DocumentChip
+                label="Blood Group Proof"
+                filename={p.verification_documents.blood_group_proof_doc?.filename}
+                url={p.verification_documents.blood_group_proof_doc?.url}
+                onPreviewImage={(url, title) => setPreviewDoc({ url, title })}
+              />
             </div>
+
+            {!p.verification_documents.blood_group_proof_doc && p.blood_group && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-surface-2 border border-line text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-medium text-fg">
+                    Blood Group ({p.blood_group}) Medical Proof
+                  </span>
+                  <Badge
+                    variant={
+                      p.verification_documents.blood_group_proof_requested
+                        ? "warning"
+                        : "neutral"
+                    }
+                  >
+                    {p.verification_documents.blood_group_proof_requested
+                      ? "Requested"
+                      : "Not uploaded"}
+                  </Badge>
+                </div>
+                {canManage && onRequestBloodGroupProof && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="h-9 rounded-lg shrink-0"
+                    onClick={() => onRequestBloodGroupProof(user)}
+                  >
+                    {p.verification_documents.blood_group_proof_requested
+                      ? "Resend Request"
+                      : "Request Proof via Notification"}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

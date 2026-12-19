@@ -21,6 +21,8 @@ class RegisterIdentityStep extends StatelessWidget {
   final TextEditingController nidController;
   final String? idDocFileName;
   final ValueChanged<PlatformFile> onIdDocPicked;
+  final String? bloodGroupProofFileName;
+  final ValueChanged<PlatformFile>? onBloodGroupProofPicked;
   final VoidCallback onContinue;
   final Widget footer;
 
@@ -40,6 +42,8 @@ class RegisterIdentityStep extends StatelessWidget {
     required this.nidController,
     required this.idDocFileName,
     required this.onIdDocPicked,
+    this.bloodGroupProofFileName,
+    this.onBloodGroupProofPicked,
     required this.onContinue,
     required this.footer,
   });
@@ -183,6 +187,15 @@ class RegisterIdentityStep extends StatelessWidget {
             );
           }).toList(),
         ),
+        if (onBloodGroupProofPicked != null) ...[
+          const SizedBox(height: 12),
+          RegisterFileRow(
+            label: 'Blood Group Medical Proof (Optional)',
+            placeholder: 'Upload lab report / medical proof (PDF/JPG)',
+            fileName: bloodGroupProofFileName,
+            onPicked: onBloodGroupProofPicked!,
+          ),
+        ],
         const SizedBox(height: 16),
         AuthTextField(
           label: 'Religion',

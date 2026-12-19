@@ -7,10 +7,10 @@ import { TIME_SLOTS, type RoomItem, type SlotData } from "./adminRoutineData";
 interface TimetableSlotCellProps {
   room: RoomItem;
   slotIndex: number;
-  slotItem: SlotData | undefined;
+  slotItems: SlotData[];
   span: number;
-  isActive: boolean;
-  hasConflict: boolean;
+  activeSlotId: string | null;
+  conflictingSlotIds?: Set<string>;
   isBreak: boolean;
   onSelectSlot: (id: string) => void;
   onBreakClick: () => void;
@@ -20,87 +20,96 @@ interface TimetableSlotCellProps {
 const TimetableSlotCell = React.memo(function TimetableSlotCell({
   room,
   slotIndex,
-  slotItem,
+  slotItems,
   span,
-  isActive,
-  hasConflict,
+  activeSlotId,
+  conflictingSlotIds,
   isBreak,
   onSelectSlot,
   onBreakClick,
   onAssignFreeSlot,
 }: TimetableSlotCellProps) {
-  if (slotItem) {
-    const isEee = slotItem.deptType === "eee";
-    const isBba = slotItem.deptType === "bba";
-
-    const cardTone = hasConflict
-      ? isActive
-        ? "bg-danger-light border-2 border-danger ring-2 ring-danger/25"
-        : "bg-danger-light/70 border-2 border-danger/80 hover:border-danger"
-      : isActive
-      ? "bg-brand-soft/60 border-2 border-brand"
-      : isEee
-      ? "bg-success-light/60 border border-success/30 hover:border-success"
-      : isBba
-      ? "bg-warning-light/60 border border-warning/30 hover:border-warning"
-      : "bg-brand-soft/40 border border-brand/30 hover:border-brand";
-
-    const titleColor = hasConflict
-      ? "text-danger"
-      : isEee
-      ? "text-success"
-      : isBba
-      ? "text-warning"
-      : "text-brand";
-
+  if (slotItems.length > 0) {
     return (
       <div
         className={`${
           span === 2 ? "col-span-2" : ""
-        } p-1.5 border-r border-line/50 last:border-r-0`}
+        } p-1.5 border-r border-line/50 last:border-r-0 flex flex-col gap-1.5`}
       >
-        <button
-          type="button"
-          onClick={() => onSelectSlot(slotItem.id)}
-          className={`h-full w-full min-h-[44px] text-left rounded-xl p-2 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${cardTone}`}
-        >
-          <div className="flex items-start justify-between gap-1">
-            <span className={`text-xs font-semibold truncate ${titleColor}`}>
-              <span className="font-mono">{slotItem.courseCode}</span> •{" "}
-              {(slotItem.section ?? "").replace("Section ", "")}
-            </span>
-            {hasConflict ? (
-              <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
-            ) : isActive ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-brand shrink-0" />
-            ) : (
-              <GripVertical className="w-3.5 h-3.5 text-fg-muted/60 shrink-0" />
-            )}
-          </div>
+        {slotItems.map((slotItem) => {
+          const isActive = activeSlotId === slotItem.id;
+          const hasConflict = Boolean(conflictingSlotIds?.has(slotItem.id));
+          const isEee = slotItem.deptType === "eee";
+          const isBba = slotItem.deptType === "bba";
 
-          <p className="text-[11px] text-fg truncate font-medium my-1">
-            {slotItem.instructor} • {slotItem.courseName}
-          </p>
+          const cardTone = hasConflict
+            ? isActive
+              ? "bg-danger-light border-2 border-danger ring-2 ring-danger/25"
+              : "bg-danger-light/70 border-2 border-danger/80 hover:border-danger"
+            : isActive
+            ? "bg-brand-soft/60 border-2 border-brand"
+            : isEee
+            ? "bg-success-light/60 border border-success/30 hover:border-success"
+            : isBba
+            ? "bg-warning-light/60 border border-warning/30 hover:border-warning"
+            : "bg-brand-soft/40 border border-brand/30 hover:border-brand";
 
-          <div className="flex items-center justify-between gap-1">
-            <span className="font-sans text-[11px] px-1.5 py-0.5 rounded bg-surface border border-line text-fg font-semibold tabular-nums">
-              {slotItem.enrolled}/{slotItem.roomCapacity}
-            </span>
-            {hasConflict ? (
-              <span className="font-sans text-[11px] text-danger font-semibold">
-                Conflict
-              </span>
-            ) : span === 2 ? (
-              <span className="font-sans text-[11px] text-brand font-semibold">
-                Lab Block
-              </span>
-            ) : isActive ? (
-              <span className="text-[11px] text-brand font-semibold">
-                Selected
-              </span>
-            ) : null}
-          </div>
-        </button>
+          const titleColor = hasConflict
+            ? "text-danger"
+            : isEee
+            ? "text-success"
+            : isBba
+            ? "text-warning"
+            : "text-brand";
+
+          return (
+            <button
+              key={slotItem.id}
+              type="button"
+              onClick={() => onSelectSlot(slotItem.id)}
+              className={`${
+                slotItems.length === 1 ? "h-full" : ""
+              } w-full min-h-[44px] text-left rounded-xl p-2 flex flex-col justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${cardTone}`}
+            >
+              <div className="flex items-start justify-between gap-1">
+                <span className={`text-xs font-semibold truncate ${titleColor}`}>
+                  <span className="font-mono">{slotItem.courseCode}</span> •{" "}
+                  {(slotItem.section ?? "").replace("Section ", "")}
+                </span>
+                {hasConflict ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
+                ) : isActive ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-brand shrink-0" />
+                ) : (
+                  <GripVertical className="w-3.5 h-3.5 text-fg-muted/60 shrink-0" />
+                )}
+              </div>
+
+              <p className="text-[11px] text-fg truncate font-medium my-1">
+                {slotItem.instructor} • {slotItem.courseName}
+              </p>
+
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-sans text-[11px] px-1.5 py-0.5 rounded bg-surface border border-line text-fg font-semibold tabular-nums">
+                  {slotItem.enrolled}/{slotItem.roomCapacity}
+                </span>
+                {hasConflict ? (
+                  <span className="font-sans text-[11px] text-danger font-semibold">
+                    Conflict
+                  </span>
+                ) : span === 2 ? (
+                  <span className="font-sans text-[11px] text-brand font-semibold">
+                    Lab Block
+                  </span>
+                ) : isActive ? (
+                  <span className="text-[11px] text-brand font-semibold">
+                    Selected
+                  </span>
+                ) : null}
+              </div>
+            </button>
+          );
+        })}
       </div>
     );
   }
@@ -145,7 +154,6 @@ export function TimetableMatrixGrid({
   rooms,
   slots,
   selectedDay,
-  deptFilter,
   activeSlotId,
   showUtilization,
   conflictingSlotIds,
@@ -217,14 +225,7 @@ export function TimetableMatrixGrid({
           ) : (
             rooms.map((room) => {
               const roomSlots = slots.filter(
-                (s) =>
-                  s.room === room.name &&
-                  s.day === selectedDay &&
-                  (deptFilter === "all" ||
-                    (s.departmentCode
-                      ? s.departmentCode.toLowerCase() === deptFilter.toLowerCase()
-                      : s.deptType === deptFilter ||
-                        (deptFilter === "cse" && s.deptType === "lab")))
+                (s) => s.room === room.name && s.day === selectedDay
               );
               const roomWeeklyUnits = slots
                 .filter((s) => s.room === room.name)
@@ -238,8 +239,11 @@ export function TimetableMatrixGrid({
               let sIdx = 0;
               while (sIdx < TIME_SLOTS.length) {
                 const currentIdx = sIdx;
-                const slotItem = roomSlots.find((s) => s.slotIndex === currentIdx);
-                const span = slotItem ? (slotItem.slotSpan ?? 1) : 1;
+                const cellSlots = roomSlots.filter((s) => s.slotIndex === currentIdx);
+                const span =
+                  cellSlots.length > 0
+                    ? Math.max(...cellSlots.map((s) => s.slotSpan ?? 1))
+                    : 1;
                 sIdx += span;
 
                 cells.push(
@@ -247,10 +251,10 @@ export function TimetableMatrixGrid({
                     key={`${room.id}-${currentIdx}`}
                     room={room}
                     slotIndex={currentIdx}
-                    slotItem={slotItem}
+                    slotItems={cellSlots}
                     span={span}
-                    isActive={Boolean(slotItem && activeSlotId === slotItem.id)}
-                    hasConflict={Boolean(slotItem && conflictingSlotIds?.has(slotItem.id))}
+                    activeSlotId={activeSlotId}
+                    conflictingSlotIds={conflictingSlotIds}
                     isBreak={Boolean(TIME_SLOTS[currentIdx].isBreak)}
                     onSelectSlot={onSelectSlot}
                     onBreakClick={onBreakClick}

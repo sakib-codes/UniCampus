@@ -249,6 +249,43 @@ export default function MessagesPage() {
     ]
   );
 
+  const handleUploadVoice = useCallback(
+    async (file: File, durationLabel: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
+      if (!activeConv) return;
+      try {
+        const uploaded = await messagesService.uploadChatAttachment(
+          file,
+          currentUser?.id || "demo-user",
+          activeConv.id
+        );
+        const updated = messagesService.sendMessage({
+          currentUser,
+          isDemoMode,
+          peerId: activeConv.id,
+          text: `🎤 Voice message (${durationLabel})`,
+          audioAttachment: uploaded.url,
+          isVoiceNote: true,
+          voiceDuration: durationLabel,
+        });
+        setConversations(updated);
+      } catch (err) {
+        setToast({
+          open: true,
+          tone: "danger",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to upload voice message.",
+        });
+      }
+    },
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
+  );
+
   const handleUploadFile = useCallback(
     async (file: File) => {
       if (isMaintenanceLocked) {
@@ -679,6 +716,7 @@ export default function MessagesPage() {
           disabledReason={maintenanceReason}
           onClearReply={() => setReplyingToMessage(null)}
           onUploadFile={handleUploadFile}
+          onUploadVoice={handleUploadVoice}
           onSendMessage={handleSendMessage}
         />
       </main>

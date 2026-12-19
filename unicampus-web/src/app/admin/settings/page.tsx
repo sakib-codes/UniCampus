@@ -20,6 +20,7 @@ import {
   type WeekdayShort,
 } from "@/lib/adminSettings";
 import { INSTITUTION_PRESETS } from "@/lib/academicPrograms";
+import { DEFAULT_ACADEMIC_YEAR, formatAcademicTerm } from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import {
   DIAGNOSTIC_SCHEMA_TABLES,
@@ -458,6 +459,52 @@ export default function AdminSettingsPage() {
                           placeholder="e.g. Unified Campus ERP"
                           className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
                         />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor="branding-academic-year"
+                            className="block text-xs font-semibold text-fg-muted"
+                          >
+                            Active Academic Year
+                          </label>
+                          {settings.activeAcademicYear.trim() && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  activeAcademicYear: "",
+                                }))
+                              }
+                              className="text-xs font-semibold text-brand hover:underline cursor-pointer"
+                            >
+                              Use Auto ({DEFAULT_ACADEMIC_YEAR})
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          id="branding-academic-year"
+                          type="text"
+                          maxLength={32}
+                          value={settings.activeAcademicYear}
+                          onChange={(e) =>
+                            setSettings((prev) => ({
+                              ...prev,
+                              activeAcademicYear: e.target.value,
+                            }))
+                          }
+                          placeholder={`Auto (${DEFAULT_ACADEMIC_YEAR}) — or enter e.g. ${DEFAULT_ACADEMIC_YEAR}-${Number(DEFAULT_ACADEMIC_YEAR) + 1}`}
+                          className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-2 border border-line text-sm text-fg placeholder:text-fg-muted focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
+                        />
+                        <p className="text-xs text-fg-muted">
+                          Currently displaying:{" "}
+                          <span className="font-semibold text-fg">
+                            {formatAcademicTerm(settings.activeAcademicYear)}
+                          </span>
+                          . Leave blank to update automatically with the calendar year.
+                        </p>
                       </div>
                     </div>
 

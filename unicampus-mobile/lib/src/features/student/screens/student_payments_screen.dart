@@ -468,11 +468,25 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
                                           _bannerInvoice = invoice;
                                         });
                                       } else {
+                                        final failureCopy = switch (
+                                            outcome.reason) {
+                                          'missing_transaction_id' =>
+                                            'Moneybag returned without a transaction reference. Check your payment history before retrying.',
+                                          'gateway_unconfigured' =>
+                                            'Moneybag verification is temporarily unavailable on the server. Please try again shortly or contact accounts.',
+                                          'verification_failed' =>
+                                            'Moneybag could not confirm this transaction yet. If money was deducted, wait a minute and refresh your invoices.',
+                                          'order_mismatch' =>
+                                            'The payment reference did not match this invoice. Contact accounts with your transaction ID.',
+                                          'callback_error' =>
+                                            'We could not reach the payment verifier. Refresh your invoices to check if the payment went through.',
+                                          _ =>
+                                            'Moneybag could not complete this payment. No duplicate charge will occur — please refresh or try again.',
+                                        };
                                         setState(() {
                                           _bannerStatus = 'failed';
                                           _bannerTitle = 'Payment Failed';
-                                          _bannerMessage =
-                                              'Moneybag could not complete this payment. Please try again.';
+                                          _bannerMessage = failureCopy;
                                           _bannerRef = outcome.transactionId ??
                                               invoice.invoiceNo;
                                           _bannerInvoice = invoice;
@@ -480,6 +494,32 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
                                       }
                                     }
                                     await _loadData();
+                                    if (mounted &&
+                                        _bannerStatus != 'success') {
+                                      final updated = _reconciledInvoices
+                                          .where(
+                                            (i) =>
+                                                i.invoiceNo ==
+                                                invoice.invoiceNo,
+                                          )
+                                          .firstOrNull;
+                                      if (updated != null &&
+                                          (updated.isPaid ||
+                                              updated.paidAmount >
+                                                  invoice.paidAmount)) {
+                                        AppHaptics.success();
+                                        setState(() {
+                                          _bannerStatus = 'success';
+                                          _bannerTitle = 'Payment Verified';
+                                          _bannerMessage =
+                                              'Your Moneybag payment for ${updated.invoiceNo} has been verified and settled.';
+                                          _bannerRef = updated.transactionId ??
+                                              _bannerRef ??
+                                              updated.invoiceNo;
+                                          _bannerInvoice = updated;
+                                        });
+                                      }
+                                    }
                                     return;
                                   }
 

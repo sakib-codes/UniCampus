@@ -13,8 +13,6 @@ import {
   Ban,
   AlertCircle,
   CreditCard,
-  Check,
-  X,
   FileSearch,
   Trash2,
 } from "lucide-react";
@@ -167,39 +165,15 @@ const UserTableRow = React.memo(function UserTableRow({
       <td className="py-[var(--row-py)] px-4 text-right whitespace-nowrap relative">
         <div className="inline-flex items-center justify-end gap-1.5">
           {(user.status === "pending" || user.status === "rejected") && (
-            <div className="inline-flex items-center gap-1 mr-1">
-              <button
-                type="button"
-                onClick={() => onReview?.(user)}
-                title="Review Registration Dossier"
-                className="px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/20 text-brand border border-brand/25 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-              >
-                <FileSearch className="w-3 h-3" />
-                <span>Review</span>
-              </button>
-              {canManage && (
-                <button
-                  type="button"
-                  onClick={() => onApprove?.(user)}
-                  title="Approve User"
-                  className="px-2.5 py-1 rounded-lg bg-success-light hover:bg-success/15 text-success border border-success/25 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <Check className="w-3 h-3" />
-                  <span>Approve</span>
-                </button>
-              )}
-              {canManage && user.status === "pending" && (
-                <button
-                  type="button"
-                  onClick={() => onReject?.(user)}
-                  title="Reject with Reason"
-                  className="px-2.5 py-1 rounded-lg bg-danger-light hover:bg-danger/15 text-danger border border-danger/25 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                >
-                  <X className="w-3 h-3" />
-                  <span>Reject</span>
-                </button>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => onReview?.(user)}
+              title="Review Registration Dossier"
+              className="min-h-[36px] px-3 rounded-lg bg-brand-soft hover:bg-brand/20 text-brand border border-brand/25 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <FileSearch className="w-3.5 h-3.5" />
+              <span>Review</span>
+            </button>
           )}
 
           {canManage && (
@@ -390,8 +364,6 @@ const UserMobileCard = React.memo(function UserMobileCard({
   onImpersonate,
   onSuspendToggle,
   onToggleHold,
-  onApprove,
-  onReject,
   onReview,
   onDelete,
   currentUserEmail,
@@ -452,36 +424,14 @@ const UserMobileCard = React.memo(function UserMobileCard({
       </div>
 
       {(user.status === "pending" || user.status === "rejected") && (
-        <div className="flex items-center gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => onReview?.(user)}
-            className="flex-1 min-h-[36px] rounded-lg bg-brand-soft hover:bg-brand/20 text-brand border border-brand/25 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-          >
-            <FileSearch className="w-3.5 h-3.5" />
-            <span>Review</span>
-          </button>
-          {canManage && (
-            <button
-              type="button"
-              onClick={() => onApprove?.(user)}
-              className="flex-1 min-h-[36px] rounded-lg bg-success-light hover:bg-success/15 text-success border border-success/25 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>Approve</span>
-            </button>
-          )}
-          {canManage && user.status === "pending" && (
-            <button
-              type="button"
-              onClick={() => onReject?.(user)}
-              className="flex-1 min-h-[36px] rounded-lg bg-danger-light hover:bg-danger/15 text-danger border border-danger/25 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Reject</span>
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={() => onReview?.(user)}
+          className="w-full min-h-[40px] rounded-lg bg-brand-soft hover:bg-brand/20 text-brand border border-brand/25 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+        >
+          <FileSearch className="w-3.5 h-3.5" />
+          <span>Review</span>
+        </button>
       )}
 
       <div className="text-xs text-fg-muted flex items-center justify-between gap-2">

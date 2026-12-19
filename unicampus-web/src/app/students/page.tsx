@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import { useState, useMemo, useRef, useEffect, useCallback, useDeferredValue } from "react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
   Search,
@@ -41,6 +41,7 @@ const AVATAR_TONES: StudentAvatarTone[] = [
 export default function StudentsPage() {
   const [activeFilter, setActiveFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [currentPage, setCurrentPage] = useState(1);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [selectedPeer, setSelectedPeer] = useState<Student | null>(null);
@@ -293,7 +294,7 @@ export default function StudentsPage() {
 
   const filteredStudents = useMemo(() => {
     return peerRoster.filter((student) => {
-      const q = searchQuery.toLowerCase().trim();
+      const q = deferredSearchQuery.toLowerCase().trim();
       const matchesSearch =
         q === "" ||
         student.name.toLowerCase().includes(q) ||
@@ -313,7 +314,7 @@ export default function StudentsPage() {
 
       return true;
     });
-  }, [peerRoster, searchQuery, activeFilter, targetDeptCode, targetSemShort]);
+  }, [peerRoster, deferredSearchQuery, activeFilter, targetDeptCode, targetSemShort]);
 
   const pageSize = 6;
   const totalPages = Math.ceil(filteredStudents.length / pageSize) || 1;

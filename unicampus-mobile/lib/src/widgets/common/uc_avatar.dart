@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import '../../core/models/presence_status.dart';
 import '../../core/theme.dart';
 
 class UcAvatar extends StatelessWidget {
@@ -9,6 +10,7 @@ class UcAvatar extends StatelessWidget {
   final double size;
   final bool showOnlineDot;
   final bool isOnline;
+  final PresenceStatus? presenceStatus;
 
   const UcAvatar({
     super.key,
@@ -17,6 +19,7 @@ class UcAvatar extends StatelessWidget {
     this.size = 40.0,
     this.showOnlineDot = false,
     this.isOnline = false,
+    this.presenceStatus,
   });
 
   String get _initials {
@@ -40,6 +43,8 @@ class UcAvatar extends StatelessWidget {
           imageUrl!,
           width: size,
           height: size,
+          cacheWidth: (size * 2.5).round(),
+          gaplessPlayback: true,
           fit: BoxFit.cover,
           errorBuilder: (context, error, stackTrace) => _buildFallback(colors),
         ),
@@ -48,27 +53,35 @@ class UcAvatar extends StatelessWidget {
       avatarCore = _buildFallback(colors);
     }
 
-    if (!showOnlineDot) return avatarCore;
+    if (presenceStatus == null && !showOnlineDot) return avatarCore;
 
+    final dotSize = (size * 0.28).clamp(8.0, 13.0);
     return Stack(
       clipBehavior: Clip.none,
       children: [
         avatarCore,
         Positioned(
-          right: 0,
-          bottom: 0,
-          child: Container(
-            width: size * 0.28,
-            height: size * 0.28,
-            decoration: BoxDecoration(
-              color: isOnline ? colors.success : colors.fgSubtle,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: colors.surface,
-                width: 2.0,
-              ),
-            ),
-          ),
+          right: -1,
+          bottom: -1,
+          child: presenceStatus != null
+              ? PresenceDot(
+                  status: presenceStatus!,
+                  size: dotSize,
+                  borderColor: colors.surface,
+                  borderWidth: 2,
+                )
+              : Container(
+                  width: size * 0.28,
+                  height: size * 0.28,
+                  decoration: BoxDecoration(
+                    color: isOnline ? colors.success : colors.fgSubtle,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: colors.surface,
+                      width: 2.0,
+                    ),
+                  ),
+                ),
         ),
       ],
     );

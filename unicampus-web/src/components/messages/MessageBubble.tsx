@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useCallback, useEffect, useRef } from "react";
+import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   CheckCheck,
@@ -15,12 +15,136 @@ import {
   Trash2,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import { renderEmojiText } from "./emojiText";
 import {
   EMOJI_REACTIONS_LIST,
   MessageItem,
   THEME_GRADIENTS,
   MessengerTheme,
+  formatTimer,
 } from "./types";
+
+const WAVEFORM_BARS = [40, 75, 100, 60, 85, 30, 90, 50, 70, 45, 95, 65, 35, 80, 50];
+
+function VoiceNotePlayer({
+  msg,
+  isMe,
+  isPlaying,
+  activeBubbleClass,
+  onTogglePlay,
+}: {
+  msg: MessageItem;
+  isMe: boolean;
+  isPlaying: boolean;
+  activeBubbleClass: string;
+  onTogglePlay: () => void;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const onTogglePlayRef = useRef(onTogglePlay);
+  useEffect(() => {
+    onTogglePlayRef.current = onTogglePlay;
+  }, [onTogglePlay]);
+  const [progress, setProgress] = useState(0);
+  const [currentSec, setCurrentSec] = useState(0);
+  const [durationSec, setDurationSec] = useState(0);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !msg.audioAttachment) return;
+    if (isPlaying) {
+      void audio.play().catch(() => {
+        onTogglePlayRef.current();
+      });
+    } else {
+      audio.pause();
+    }
+  }, [isPlaying, msg.audioAttachment]);
+
+  const timeLabel =
+    isPlaying || currentSec > 0
+      ? formatTimer(Math.floor(currentSec))
+      : durationSec > 0
+      ? formatTimer(Math.floor(durationSec))
+      : msg.voiceDuration || "0:00";
+
+  return (
+    <div
+      className={`px-3.5 py-2.5 rounded-2xl shadow-2xs flex items-center gap-3 min-w-[200px] ${
+        isMe
+          ? `${activeBubbleClass} rounded-br-[4px]`
+          : "bg-surface-2 text-fg rounded-bl-[4px] border border-line"
+      }`}
+    >
+      {msg.audioAttachment && (
+        <audio
+          ref={audioRef}
+          src={msg.audioAttachment}
+          preload="metadata"
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) setDurationSec(d);
+          }}
+          onTimeUpdate={(e) => {
+            const el = e.currentTarget;
+            setCurrentSec(el.currentTime);
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              setProgress(Math.min(1, el.currentTime / el.duration));
+            }
+          }}
+          onEnded={() => {
+            setProgress(0);
+            setCurrentSec(0);
+            if (isPlaying) onTogglePlay();
+          }}
+        />
+      )}
+
+      <button
+        type="button"
+        onClick={onTogglePlay}
+        className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center cursor-pointer transition-transform hover:scale-105 shrink-0 ${
+          isMe ? "bg-surface text-brand" : "bg-brand text-on-brand"
+        }`}
+        title={isPlaying ? "Pause voice note" : "Play voice note"}
+        aria-label={isPlaying ? "Pause voice note" : "Play voice note"}
+      >
+        {isPlaying ? (
+          <Pause className="w-4 h-4" />
+        ) : (
+          <Play className="w-4 h-4 ml-0.5" />
+        )}
+      </button>
+
+      <div className="flex items-center gap-0.5 h-6 flex-1 min-w-0">
+        {WAVEFORM_BARS.map((h, i) => {
+          const threshold = (i + 1) / WAVEFORM_BARS.length;
+          const active = progress >= threshold;
+          return (
+            <span
+              key={i}
+              className={`w-1 rounded-full transition-opacity duration-150 ${
+                !msg.audioAttachment && isPlaying ? "animate-pulse" : ""
+              } ${
+                isMe
+                  ? active
+                    ? "bg-on-brand"
+                    : "bg-on-brand/40"
+                  : active
+                  ? "bg-brand"
+                  : "bg-fg-muted/40"
+              }`}
+              style={{ height: `${h}%` }}
+            />
+          );
+        })}
+      </div>
+
+      <span className="text-xs font-sans font-semibold tabular-nums shrink-0 opacity-90">
+        {timeLabel}
+      </span>
+    </div>
+  );
+}
 
 interface MessageBubbleProps {
   msg: MessageItem;
@@ -174,7 +298,7 @@ export const MessageBubble = memo(function MessageBubble({
                     key={emoji}
                     type="button"
                     onClick={() => onToggleReaction(msg.id, emoji)}
-                    className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-surface-2 hover:scale-125 active:scale-95 transition-transform duration-150 text-base leading-none cursor-pointer"
+                    className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-surface-2 hover:scale-125 active:scale-95 transition-transform duration-150 text-base leading-none cursor-pointer emoji-glyph"
                     title={`React ${emoji}`}
                     aria-label={`React with ${emoji}`}
                   >
@@ -256,6 +380,8 @@ export const MessageBubble = memo(function MessageBubble({
             <img
               src={msg.imageAttachment}
               alt="Attached media"
+              loading="lazy"
+              decoding="async"
               className="w-full max-h-[260px] object-contain group-hover/img:scale-[1.02] transition-transform duration-200"
             />
             <div className="absolute inset-0 bg-black/0 group-hover/img:bg-black/15 transition-colors flex items-center justify-center">
@@ -294,56 +420,19 @@ export const MessageBubble = memo(function MessageBubble({
 
         {/* Bubble Content: Voice Note */}
         {msg.isVoiceNote ? (
-          <div
-            className={`px-4 py-3 rounded-2xl shadow-2xs flex items-center gap-3 ${
-              isMe
-                ? `${activeTheme.bubble} rounded-br-[4px]`
-                : "bg-surface-2 text-fg rounded-bl-[4px] border border-line"
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() =>
-                onPlayVoice(playingVoiceId === msg.id ? null : msg.id)
-              }
-              className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer transition-transform hover:scale-105 ${
-                isMe ? "bg-surface text-brand" : "bg-brand text-on-brand"
-              }`}
-              title={playingVoiceId === msg.id ? "Pause voice note" : "Play voice note"}
-              aria-label={
-                playingVoiceId === msg.id ? "Pause voice note" : "Play voice note"
-              }
-            >
-              {playingVoiceId === msg.id ? (
-                <Pause className="w-4 h-4" />
-              ) : (
-                <Play className="w-4 h-4 ml-0.5" />
-              )}
-            </button>
-
-            {/* Animated Sound Waveform Bars */}
-            <div className="flex items-center gap-0.5 h-6">
-              {[40, 75, 100, 60, 85, 30, 90, 50, 70, 45, 95, 65, 35, 80, 50].map(
-                (h, i) => (
-                  <span
-                    key={i}
-                    className={`w-1 rounded-full transition-opacity duration-150 ${
-                      playingVoiceId === msg.id ? "animate-pulse" : ""
-                    } ${isMe ? "bg-on-brand/80" : "bg-fg-muted"}`}
-                    style={{ height: `${h}%` }}
-                  />
-                )
-              )}
-            </div>
-
-            <span className="text-xs font-sans font-semibold tabular-nums shrink-0 opacity-90">
-              {msg.voiceDuration || "0:14"}
-            </span>
-          </div>
+          <VoiceNotePlayer
+            msg={msg}
+            isMe={isMe}
+            isPlaying={playingVoiceId === msg.id}
+            activeBubbleClass={activeTheme.bubble}
+            onTogglePlay={() =>
+              onPlayVoice(playingVoiceId === msg.id ? null : msg.id)
+            }
+          />
         ) : msg.isThumbsUp ? (
           /* Bubble Content: Big Messenger Thumbs Up / Sticker */
           <div className="p-2 cursor-pointer hover:scale-110 active:scale-95 transition-transform">
-            <span className="text-5xl leading-none">
+            <span className="text-5xl leading-none emoji-glyph">
               {msg.thumbsUpEmoji || quickEmoji || "👍"}
             </span>
           </div>
@@ -357,7 +446,7 @@ export const MessageBubble = memo(function MessageBubble({
                 : "bg-surface-2 text-fg rounded-2xl rounded-bl-[4px] border border-line"
             }`}
           >
-            {msg.text}
+            {renderEmojiText(msg.text)}
           </div>
         )}
 
@@ -371,7 +460,7 @@ export const MessageBubble = memo(function MessageBubble({
             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-line shadow-2xs text-xs">
               {msg.reactions.map((r, i) => (
                 <span key={i} className="inline-flex items-center gap-0.5 font-semibold">
-                  <span>{r.emoji}</span>
+                  <span className="emoji-glyph">{r.emoji}</span>
                   {r.count > 1 && (
                     <span className="text-xs text-fg-muted tabular-nums">{r.count}</span>
                   )}

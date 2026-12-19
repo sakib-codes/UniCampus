@@ -9,6 +9,7 @@ import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { adminService } from "@/lib/services/adminService";
 import { assignmentService } from "@/lib/services/assignmentService";
+import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { PortalRole } from "@/lib/navigation";
 
 interface NotificationsMenuProps {
@@ -48,6 +49,7 @@ export function NotificationsMenu({
   scopedDeptId = null,
   scopedDeptName = null,
 }: NotificationsMenuProps) {
+  const { currentUser } = useAdminAuth();
   const isLive = supabaseSyncBridge.isLive();
   const isMounted = useSyncExternalStore(
     emptySubscribe,
@@ -271,11 +273,32 @@ export function NotificationsMenu({
     return list;
   })();
 
-  const items: NotificationItem[] = isLive
+  const baseItems: NotificationItem[] = isLive
     ? liveItems
     : role === "admin"
     ? demoAdminItems
     : [];
+
+  const needsBloodGroupProof = Boolean(
+    currentUser?.verification_documents?.blood_group_proof_requested &&
+      !currentUser?.verification_documents?.blood_group_proof_doc
+  );
+
+  const items: NotificationItem[] = needsBloodGroupProof
+    ? [
+        {
+          id: "blood-group-proof-request",
+          category: "Verification",
+          tone: "warning",
+          time: formatRelativeTime(
+            currentUser?.verification_documents?.blood_group_proof_requested_at
+          ),
+          title: `Action Required: Upload Blood Group (${currentUser?.blood_group || "Medical"}) Proof`,
+          href: "/profile?upload=blood-group",
+        },
+        ...baseItems,
+      ]
+    : baseItems;
 
   const unreadLabel = `${items.length} New`;
 

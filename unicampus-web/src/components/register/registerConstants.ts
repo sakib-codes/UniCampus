@@ -273,6 +273,7 @@ export interface StudentRegistrationForm {
   dateOfBirth: string;
   gender: string;
   bloodGroup: string;
+  bloodGroupProofName: string;
   religion: string;
   nationality: string;
   idDocumentType: "Birth Certificate" | "NID";
@@ -358,6 +359,7 @@ export interface TeacherRegistrationForm {
   dateOfBirth: string;
   gender: string;
   bloodGroup: string;
+  bloodGroupProofName: string;
   religion: string;
   nationality: string;
   nidNumber: string;
@@ -397,6 +399,7 @@ export const INITIAL_STUDENT_FORM: StudentRegistrationForm = {
   dateOfBirth: "",
   gender: "Male",
   bloodGroup: "B+",
+  bloodGroupProofName: "",
   religion: "Islam",
   nationality: "Bangladeshi",
   idDocumentType: "Birth Certificate",
@@ -475,6 +478,7 @@ export const INITIAL_TEACHER_FORM: TeacherRegistrationForm = {
   dateOfBirth: "",
   gender: "Male",
   bloodGroup: "O+",
+  bloodGroupProofName: "",
   religion: "Islam",
   nationality: "Bangladeshi",
   nidNumber: "",

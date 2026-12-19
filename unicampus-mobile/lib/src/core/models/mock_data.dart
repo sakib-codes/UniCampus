@@ -460,6 +460,7 @@ class Conversation {
   final String timestamp;
   final int unreadCount;
   final bool isOnline;
+  final String? peerPresenceStatus;
   final bool isGroup;
   final String? peerId;
   final String? threadId;
@@ -474,6 +475,7 @@ class Conversation {
     required this.timestamp,
     this.unreadCount = 0,
     this.isOnline = false,
+    this.peerPresenceStatus,
     this.isGroup = false,
     this.peerId,
     this.threadId,
@@ -1808,7 +1810,8 @@ class ExamTermItem {
       id: (row['id'] ?? '').toString(),
       programId: row['program_id']?.toString(),
       programSlug: (row['program_slug'] ?? 'undergraduate').toString(),
-      academicYear: (row['academic_year'] ?? '2026').toString(),
+      academicYear:
+          (row['academic_year'] ?? DateTime.now().year.toString()).toString(),
       name: (row['name'] ?? 'Exam Term').toString(),
       examType: allowedExamTypes.contains(rawType) ? rawType : 'semester_final',
       weightPercent: parsedWeight.isFinite ? parsedWeight : 100.0,
