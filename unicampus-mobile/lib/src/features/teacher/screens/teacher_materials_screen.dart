@@ -39,6 +39,15 @@ class TeacherMaterialsScreen extends StatefulWidget {
     return false;
   }
 
+  static String mapFileFormat(String fileName) {
+    final parts = fileName.trim().split('.');
+    if (parts.length < 2) return 'PDF';
+    final ext = parts.last.trim().toUpperCase();
+    const known = {'PDF', 'PPTX', 'PPT', 'DOCX', 'DOC', 'ZIP', 'SQL', 'TXT'};
+    if (known.contains(ext)) return ext;
+    return ext.isNotEmpty ? ext : 'FILE';
+  }
+
   @visibleForTesting
   static Map<String, dynamic> buildMaterialInsertPayload({
     required String title,
@@ -52,7 +61,7 @@ class TeacherMaterialsScreen extends StatefulWidget {
     required UserProfile user,
     required String uid,
   }) {
-    final trimmedCode = courseCode.trim();
+    final trimmedCode = courseCode.trim().toUpperCase();
     final normCode = AdvisingEngine.normalizeCourseCode(trimmedCode);
     final resolvedTitle = courseTitleByCode[normCode] ??
         courseTitleByCode[trimmedCode] ??
@@ -82,6 +91,7 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
   List<CourseMaterial> _materials = List.from(MockData.materials);
   Map<String, Map<String, dynamic>> _materialMetaById = const {};
   Map<String, String> _courseTitleByCode = const {};
+  List<String> _availableCourseCodes = const [];
   bool _isLoading = false;
 
   @override
@@ -127,22 +137,30 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
       final routines = results[2];
 
       final titleMap = <String, String>{};
+      final displayCodesByNorm = <String, String>{};
       for (final s in subjects) {
-        final code = SchemaNormalizer.subjectCode(s, normalize: false);
+        final code = SchemaNormalizer.subjectCode(s, normalize: false).trim();
         final norm = AdvisingEngine.normalizeCourseCode(code);
         final title = SchemaNormalizer.subjectTitle(s, fallback: code);
         if (norm.isNotEmpty && title.isNotEmpty) {
           titleMap[norm] = title;
         }
+        if (norm.isNotEmpty && code.isNotEmpty) {
+          displayCodesByNorm.putIfAbsent(norm, () => code.toUpperCase());
+        }
       }
       for (final r in routines) {
-        final code = SchemaNormalizer.subjectCode(r, normalize: false);
+        final code = SchemaNormalizer.subjectCode(r, normalize: false).trim();
         final norm = AdvisingEngine.normalizeCourseCode(code);
         final title = SchemaNormalizer.subjectTitle(r, fallback: code);
         if (norm.isNotEmpty && title.isNotEmpty) {
           titleMap.putIfAbsent(norm, () => title);
         }
+        if (norm.isNotEmpty && code.isNotEmpty) {
+          displayCodesByNorm.putIfAbsent(norm, () => code.toUpperCase());
+        }
       }
+      final sortedCodes = displayCodesByNorm.values.toList()..sort();
 
       final metaById = <String, Map<String, dynamic>>{
         for (final row in rows)
@@ -153,6 +171,7 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
         _materials = rows.map(CourseMaterial.fromSupabase).toList();
         _materialMetaById = metaById;
         _courseTitleByCode = titleMap;
+        _availableCourseCodes = sortedCodes;
       });
     } catch (e) {
       if (mounted) {
@@ -173,6 +192,7 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
         return _UploadMaterialSheet(
           colors: colors,
           courseTitleByCode: _courseTitleByCode,
+          availableCourseCodes: _availableCourseCodes,
           onDemoInsert: (mat) {
             setState(() => _materials.insert(0, mat));
           },
@@ -359,12 +379,14 @@ class _TeacherMaterialsScreenState extends State<TeacherMaterialsScreen> {
 class _UploadMaterialSheet extends StatefulWidget {
   final AppColors colors;
   final Map<String, String> courseTitleByCode;
+  final List<String> availableCourseCodes;
   final ValueChanged<CourseMaterial> onDemoInsert;
   final Future<void> Function() onReloadLive;
 
   const _UploadMaterialSheet({
     required this.colors,
     this.courseTitleByCode = const {},
+    this.availableCourseCodes = const [],
     required this.onDemoInsert,
     required this.onReloadLive,
   });
@@ -391,11 +413,8 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
     super.dispose();
   }
 
-  String _mapFormat(String fileName) {
-    final ext = fileName.split('.').last.toUpperCase();
-    if (const {'PDF', 'ZIP', 'PPTX', 'SQL'}.contains(ext)) return ext;
-    return 'PDF';
-  }
+  String _mapFormat(String fileName) =>
+      TeacherMaterialsScreen.mapFileFormat(fileName);
 
   String _formatSize(int bytes) {
     if (bytes >= 1024 * 1024) {
@@ -429,10 +448,33 @@ class _UploadMaterialSheetState extends State<_UploadMaterialSheet> {
                 ),
               ),
               const SizedBox(height: AppSpacing.md),
+              if (widget.availableCourseCodes.isNotEmpty) ...[
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: widget.availableCourseCodes.map((code) {
+                    final isSelected = _courseCtrl.text.trim().toUpperCase() ==
+                        code.toUpperCase();
+                    return ChoiceChip(
+                      label: Text(code),
+                      selected: isSelected,
+                      selectedColor: colors.brandSoft,
+                      onSelected: (selected) {
+                        if (selected) {
+                          setState(() => _courseCtrl.text = code);
+                        }
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+              ],
               TextField(
                 controller: _courseCtrl,
+                textCapitalization: TextCapitalization.characters,
                 decoration: InputDecoration(
                   labelText: 'Course Code',
+                  hintText: 'e.g. CSE-1101',
                   filled: true,
                   fillColor: colors.surface2,
                   border: OutlineInputBorder(

@@ -1,9 +1,13 @@
 import type { Profile } from "@/types/admin";
 import {
   DEFAULT_ACADEMIC_ID_FORMATS,
-  readAdminSettings,
+  renderAcademicIdFromPattern,
+  resolveActiveAcademicIdFormat,
   type AcademicIdFormat,
-} from "@/lib/adminSettings";
+} from "@/lib/academicIdFormats";
+import { readAdminSettings } from "@/lib/adminSettings";
+
+export { renderAcademicIdFromPattern };
 
 export const ACADEMIC_ID_TOKENS = [
   { token: "{YY}", label: "2-Digit Year", example: "26" },
@@ -13,44 +17,6 @@ export const ACADEMIC_ID_TOKENS = [
   { token: "{SEQ4}", label: "4-Digit Seq", example: "1001" },
   { token: "{SEQ5}", label: "5-Digit Seq", example: "01001" },
 ] as const;
-
-/**
- * Renders an Academic ID pattern string into a concrete formatted ID.
- */
-export function renderAcademicIdFromPattern(
-  pattern: string,
-  departmentCode: string,
-  seqNumber: number,
-  admissionYear: number = new Date().getFullYear()
-): string {
-  const safeYear = Number.isFinite(admissionYear) ? admissionYear : 2026;
-  const yyyy = String(safeYear);
-  const yy = yyyy.slice(-2);
-  const dept = (departmentCode || "GEN")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, 6) || "GEN";
-  const safeSeq = Math.max(0, Math.floor(seqNumber));
-
-  const trimmed = (pattern || "{YY}-{DEPT}-{SEQ4}").trim();
-  const hasSeqToken = /\{SEQ[345]?\}/i.test(trimmed);
-
-  let rendered = trimmed
-    .replace(/\{YYYY\}/gi, yyyy)
-    .replace(/\{YY\}/gi, yy)
-    .replace(/\{DEPT\}/gi, dept)
-    .replace(/\{SEQ5\}/gi, String(safeSeq).padStart(5, "0"))
-    .replace(/\{SEQ4\}/gi, String(safeSeq).padStart(4, "0"))
-    .replace(/\{SEQ3\}/gi, String(safeSeq).padStart(3, "0"))
-    .replace(/\{SEQ\}/gi, String(safeSeq));
-
-  // If custom pattern omitted a sequence token, append -{SEQ4} so uniqueness is always possible
-  if (!hasSeqToken) {
-    rendered = `${rendered}-${String(safeSeq).padStart(4, "0")}`;
-  }
-
-  return rendered;
-}
 
 export function getActiveAcademicIdFormat(
   role: "student" | "teacher",
@@ -65,11 +31,7 @@ export function getActiveAcademicIdFormat(
       ? settings.activeStudentIdFormatId
       : settings.activeTeacherIdFormatId);
 
-  return (
-    formats.find((f) => f.id === activeId && f.role === role) ||
-    formats.find((f) => f.role === role) ||
-    (role === "student" ? DEFAULT_ACADEMIC_ID_FORMATS[0] : DEFAULT_ACADEMIC_ID_FORMATS[4])
-  );
+  return resolveActiveAcademicIdFormat(role, formats, activeId);
 }
 
 /**

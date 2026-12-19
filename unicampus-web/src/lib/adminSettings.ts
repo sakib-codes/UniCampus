@@ -2,8 +2,19 @@
 
 import { useEffect, useState } from "react";
 import { formatAcademicTerm } from "@/lib/canonicalCampus";
+import {
+  DEFAULT_ACADEMIC_ID_FORMATS,
+  normalizeAcademicIdFormats,
+  type AcademicIdFormat,
+} from "@/lib/academicIdFormats";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import type { InstitutionPresetKey } from "@/types/admin";
+
+export {
+  DEFAULT_ACADEMIC_ID_FORMATS,
+  normalizeAcademicIdFormats,
+  type AcademicIdFormat,
+};
 
 export const ADMIN_SETTINGS_STORAGE_KEY = "unicampus_admin_settings_v1";
 export const ADMIN_SETTINGS_UPDATED_EVENT = "unicampus:admin-settings-updated";
@@ -29,75 +40,6 @@ export const WEEKDAY_FULL_NAMES: Record<WeekdayShort, string> = {
   Fri: "Friday",
   Sat: "Saturday",
 };
-
-export interface AcademicIdFormat {
-  id: string;
-  name: string;
-  role: "student" | "teacher";
-  /** Supported tokens: {YY}, {YYYY}, {DEPT}, {SEQ3}, {SEQ4}, {SEQ5} */
-  pattern: string;
-  startSeq: number;
-  isBuiltIn?: boolean;
-}
-
-export const DEFAULT_ACADEMIC_ID_FORMATS: AcademicIdFormat[] = [
-  {
-    id: "std-yy-dept-seq4",
-    name: "Standard Institutional",
-    role: "student",
-    pattern: "{YY}-{DEPT}-{SEQ4}",
-    startSeq: 1001,
-    isBuiltIn: true,
-  },
-  {
-    id: "std-yyyy-dept-seq3",
-    name: "Full Year Compact",
-    role: "student",
-    pattern: "{YYYY}-{DEPT}-{SEQ3}",
-    startSeq: 1,
-    isBuiltIn: true,
-  },
-  {
-    id: "std-dept-yy-seq4",
-    name: "Department First",
-    role: "student",
-    pattern: "{DEPT}-{YY}-{SEQ4}",
-    startSeq: 1001,
-    isBuiltIn: true,
-  },
-  {
-    id: "std-numeric-bd",
-    name: "Numeric Batch-Dept-Roll",
-    role: "student",
-    pattern: "{YY}1-15-{SEQ4}",
-    startSeq: 4401,
-    isBuiltIn: true,
-  },
-  {
-    id: "tch-fac-dept-seq4",
-    name: "Standard Faculty Code",
-    role: "teacher",
-    pattern: "FAC-{DEPT}-{SEQ4}",
-    startSeq: 1040,
-    isBuiltIn: true,
-  },
-  {
-    id: "tch-t-dept-seq3",
-    name: "Compact Teacher Code",
-    role: "teacher",
-    pattern: "T-{DEPT}-{SEQ3}",
-    startSeq: 1,
-    isBuiltIn: true,
-  },
-  {
-    id: "tch-dept-fac-seq3",
-    name: "Department Faculty",
-    role: "teacher",
-    pattern: "{DEPT}-FAC-{SEQ3}",
-    startSeq: 101,
-    isBuiltIn: true,
-  },
-];
 
 export interface AdminSettingsData {
   highDensityTable: boolean;
@@ -153,29 +95,6 @@ function normalizeWeeklyHolidays(raw: unknown): WeekdayShort[] {
   return valid.length >= ALL_WEEKDAYS.length
     ? DEFAULT_ADMIN_SETTINGS.weeklyHolidays
     : Array.from(new Set(valid));
-}
-
-export function normalizeAcademicIdFormats(raw: unknown): AcademicIdFormat[] {
-  if (!Array.isArray(raw) || raw.length === 0) {
-    return DEFAULT_ACADEMIC_ID_FORMATS;
-  }
-  const valid = raw.filter(
-    (item): item is AcademicIdFormat =>
-      Boolean(item) &&
-      typeof item === "object" &&
-      typeof (item as AcademicIdFormat).id === "string" &&
-      typeof (item as AcademicIdFormat).name === "string" &&
-      ((item as AcademicIdFormat).role === "student" ||
-        (item as AcademicIdFormat).role === "teacher") &&
-      typeof (item as AcademicIdFormat).pattern === "string" &&
-      (item as AcademicIdFormat).pattern.trim().length > 0
-  );
-  const hasStudent = valid.some((f) => f.role === "student");
-  const hasTeacher = valid.some((f) => f.role === "teacher");
-  const result = [...valid];
-  if (!hasStudent) result.push(DEFAULT_ACADEMIC_ID_FORMATS[0]);
-  if (!hasTeacher) result.push(DEFAULT_ACADEMIC_ID_FORMATS[4]);
-  return result;
 }
 
 function normalizeActiveFormatId(

@@ -11,8 +11,10 @@ import 'package:unicampus_mobile/src/features/messages/screens/chat_thread_scree
 import 'package:unicampus_mobile/src/features/messages/services/call_push_service.dart';
 import 'package:unicampus_mobile/src/features/messages/services/call_signaling_service.dart';
 import 'package:unicampus_mobile/src/features/messages/utils/call_log_format.dart';
+import 'package:unicampus_mobile/src/features/student/screens/materials_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/moneybag_checkout_screen.dart';
 import 'package:unicampus_mobile/src/features/student/utils/notice_action_resolver.dart';
+import 'package:unicampus_mobile/src/features/teacher/screens/teacher_materials_screen.dart';
 import 'package:unicampus_mobile/src/widgets/common/uc_profile_registration_sections.dart';
 
 void main() {
@@ -933,6 +935,70 @@ void main() {
       expect(find.text('Prior Academic Credentials'), findsNothing);
       expect(find.text('Admission Payment'), findsNothing);
       expect(find.text('Emergency & Address'), findsNothing);
+    });
+  });
+
+  group('Course materials UX & format mapping fixes', () {
+    test('TeacherMaterialsScreen.mapFileFormat recognizes office and text files accurately', () {
+      expect(TeacherMaterialsScreen.mapFileFormat('lecture.pdf'), 'PDF');
+      expect(TeacherMaterialsScreen.mapFileFormat('slides.pptx'), 'PPTX');
+      expect(TeacherMaterialsScreen.mapFileFormat('notes.docx'), 'DOCX');
+      expect(TeacherMaterialsScreen.mapFileFormat('readme.txt'), 'TXT');
+      expect(TeacherMaterialsScreen.mapFileFormat('lab.zip'), 'ZIP');
+      expect(TeacherMaterialsScreen.mapFileFormat('schema.sql'), 'SQL');
+    });
+
+    test('buildMaterialInsertPayload uppercases course_code cleanly', () {
+      const teacher = UserProfile(
+        id: 't-1',
+        name: 'Dr. Rahman',
+        email: 'rahman@unicampus.edu',
+        role: UserRole.teacher,
+        department: 'CSE',
+        campusId: 'FAC-101',
+        avatarUrl: '',
+      );
+      final payload = TeacherMaterialsScreen.buildMaterialInsertPayload(
+        title: 'Lecture 1',
+        courseCode: ' cse-1101 ',
+        courseTitleByCode: const {'CSE-1101': 'Intro to Programming'},
+        moduleTag: 'Week 1',
+        type: 'Slides',
+        format: 'PPTX',
+        fileSize: '2.4 MB',
+        fileUrl: null,
+        user: teacher,
+        uid: 't-1',
+      );
+      expect(payload['course_code'], 'CSE-1101');
+      expect(payload['course_title'], 'Intro to Programming');
+      expect(payload['format'], 'PPTX');
+    });
+
+    testWidgets('MaterialsScreen separates category tabs and hides duplicate reset CTA on empty state', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const MaterialsScreen(
+            initialCourseCode: 'CSE-1101',
+            initialTypeFilter: 'Slides',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('All Courses'), findsOneWidget);
+      expect(find.text('CSE-1101'), findsOneWidget);
+      expect(find.text('All Types'), findsOneWidget);
+      expect(find.text('Slides'), findsOneWidget);
+      expect(find.text('Syllabus'), findsOneWidget);
+      expect(find.text('Lab Manual'), findsOneWidget);
+      expect(find.text('PDF'), findsNothing);
+      expect(find.text('Clear filters'), findsNothing);
+      expect(find.text('Show All Materials'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

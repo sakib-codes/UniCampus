@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { normalizeAcademicIdFormats } from "@/lib/adminSettings";
 import {
-  getActiveAcademicIdFormat,
+  normalizeAcademicIdFormats,
   renderAcademicIdFromPattern,
-} from "@/lib/academicIdGenerator";
+  resolveActiveAcademicIdFormat,
+} from "@/lib/academicIdFormats";
 import { checkRateLimit, getClientRateLimitKey } from "@/lib/scalability/rateLimiter";
 import { getSupabaseServerClient } from "@/lib/supabase/client";
 import {
@@ -164,7 +164,11 @@ export async function POST(req: NextRequest) {
           : settingsRow?.active_teacher_id_format_id
             ? String(settingsRow.active_teacher_id_format_id)
             : undefined;
-      const activeFormat = getActiveAcademicIdFormat(role, formats, activeFormatId);
+      const activeFormat = resolveActiveAcademicIdFormat(
+        role,
+        formats,
+        activeFormatId
+      );
 
       const { data: atomicId } = await supabaseAdmin.rpc("generate_academic_id", {
         p_role: role,

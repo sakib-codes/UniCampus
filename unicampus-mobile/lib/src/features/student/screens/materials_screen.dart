@@ -6,7 +6,6 @@ import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_empty_state.dart';
-import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
@@ -26,28 +25,39 @@ class MaterialsScreen extends StatefulWidget {
 }
 
 class _MaterialsScreenState extends State<MaterialsScreen> {
+  static const List<String> _defaultTypeFilters = [
+    'All Types',
+    'Slides',
+    'Syllabus',
+    'Lab Manual',
+    'Assignment',
+  ];
+
   int _selectedCourseFilter = 0;
   List<String> _courseFilters = ['All Courses'];
 
   int _selectedTypeFilter = 0;
-  List<String> _typeFilters = [
-    'All Types',
-    'Syllabus',
-    'Slides',
-    'Lab Manual',
-    'Assignment',
-    'PDF',
-  ];
+  List<String> _typeFilters = List<String>.from(_defaultTypeFilters);
 
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  bool _isSearchFocused = false;
   String _searchQuery = '';
   List<CourseMaterial> _materials = [];
   bool _isLoading = false;
   String? _loadError;
 
+  static String _normCode(String raw) {
+    final norm = AdvisingEngine.normalizeCourseCode(raw);
+    return norm.isNotEmpty ? norm : raw.trim().toUpperCase();
+  }
+
+  static bool _sameCourse(String a, String b) => _normCode(a) == _normCode(b);
+
   @override
   void initState() {
     super.initState();
+    _searchFocusNode.addListener(_onSearchFocusChanged);
     if (SupabaseService.instance.isLiveMode) {
       _loadLiveMaterials();
     } else {
@@ -56,25 +66,39 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     }
   }
 
-  void _applyInitialFilters() {
-    if (widget.initialCourseCode != null &&
-        widget.initialCourseCode!.isNotEmpty) {
-      final code = widget.initialCourseCode!;
-      if (!_courseFilters.contains(code)) {
-        _courseFilters = [..._courseFilters, code];
-      }
-      _selectedCourseFilter = _courseFilters.indexOf(code);
+  void _onSearchFocusChanged() {
+    if (mounted && _isSearchFocused != _searchFocusNode.hasFocus) {
+      setState(() => _isSearchFocused = _searchFocusNode.hasFocus);
     }
-    if (widget.initialTypeFilter != null &&
-        widget.initialTypeFilter!.isNotEmpty) {
-      final target = widget.initialTypeFilter!;
+  }
+
+  void _applyInitialFilters() {
+    final initCode = widget.initialCourseCode?.trim() ?? '';
+    if (initCode.isNotEmpty) {
+      final existingIdx = _courseFilters.indexWhere(
+        (c) => c != 'All Courses' && _sameCourse(c, initCode),
+      );
+      if (existingIdx != -1) {
+        _selectedCourseFilter = existingIdx;
+      } else {
+        final rest = [..._courseFilters.skip(1), initCode]..sort(
+            (a, b) => _normCode(a).compareTo(_normCode(b)),
+          );
+        _courseFilters = ['All Courses', ...rest];
+        _selectedCourseFilter = _courseFilters.indexWhere(
+          (c) => c != 'All Courses' && _sameCourse(c, initCode),
+        );
+      }
+    }
+    final initType = widget.initialTypeFilter?.trim() ?? '';
+    if (initType.isNotEmpty) {
       final existingIdx = _typeFilters.indexWhere(
-        (t) => t.toLowerCase() == target.toLowerCase(),
+        (t) => t.toLowerCase() == initType.toLowerCase(),
       );
       if (existingIdx != -1) {
         _selectedTypeFilter = existingIdx;
       } else {
-        _typeFilters = [..._typeFilters, target];
+        _typeFilters = [..._typeFilters, initType];
         _selectedTypeFilter = _typeFilters.length - 1;
       }
     }
@@ -101,21 +125,30 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
       );
       if (!mounted) return;
       final loaded = rows.map(CourseMaterial.fromSupabase).toList();
-      final codes = loaded.map((m) => m.courseCode).toSet().toList()..sort();
-      final types = loaded
-          .expand((m) => [m.fileType.toUpperCase(), m.type])
-          .where((t) => t.trim().isNotEmpty)
-          .toSet()
-          .toList();
+      final codesByNorm = <String, String>{};
+      for (final m in loaded) {
+        final raw = m.courseCode.trim();
+        if (raw.isEmpty) continue;
+        codesByNorm.putIfAbsent(_normCode(raw), () => raw);
+      }
+      final codes = codesByNorm.values.toList()
+        ..sort((a, b) => _normCode(a).compareTo(_normCode(b)));
+
+      // Keep content categories strictly separate from file formats (PDF/PPTX).
+      final typesByLower = <String, String>{
+        for (final t in _defaultTypeFilters.skip(1)) t.toLowerCase(): t,
+      };
+      for (final m in loaded) {
+        final raw = m.type.trim();
+        if (raw.isEmpty) continue;
+        final lower = raw.toLowerCase();
+        if (lower == 'all' || lower == 'all types') continue;
+        typesByLower.putIfAbsent(lower, () => raw);
+      }
       setState(() {
         _materials = loaded;
         _courseFilters = ['All Courses', ...codes];
-        _typeFilters = [
-          'All Types',
-          ...(types.isEmpty
-              ? ['Syllabus', 'Slides', 'Lab Manual', 'PDF']
-              : types),
-        ];
+        _typeFilters = ['All Types', ...typesByLower.values];
         _applyInitialFilters();
         if (_selectedCourseFilter < 0 ||
             _selectedCourseFilter >= _courseFilters.length) {
@@ -201,6 +234,8 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
 
   @override
   void dispose() {
+    _searchFocusNode.removeListener(_onSearchFocusChanged);
+    _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -221,13 +256,14 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     final selectedType = _typeFilters[typeIdx].toUpperCase();
     final filtered = _materials.where((mat) {
       final matchesCourse =
-          courseIdx == 0 || mat.courseCode == _courseFilters[courseIdx];
+          courseIdx == 0 || _sameCourse(mat.courseCode, _courseFilters[courseIdx]);
       final matchesType = typeIdx == 0 ||
-          mat.fileType.toUpperCase() == selectedType ||
-          mat.type.toUpperCase() == selectedType;
+          mat.type.toUpperCase() == selectedType ||
+          mat.fileType.toUpperCase() == selectedType;
       final matchesQuery = query.isEmpty ||
           mat.title.toLowerCase().contains(query) ||
           mat.courseCode.toLowerCase().contains(query) ||
+          mat.fileType.toLowerCase().contains(query) ||
           mat.uploadedBy.toLowerCase().contains(query);
 
       return matchesCourse && matchesType && matchesQuery;
@@ -266,29 +302,37 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Search Input (clean pill surface matching YouTube/Drive)
+                // Search Input (clean pill surface with single brand focus border)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppSpacing.lg,
                     AppSpacing.md,
                     AppSpacing.lg,
-                    AppSpacing.sm + 4,
+                    AppSpacing.sm,
                   ),
                   child: Container(
                     height: 44,
                     decoration: BoxDecoration(
                       color: colors.surface,
                       borderRadius: BorderRadius.circular(AppRadius.pill),
-                      border: Border.all(color: colors.line, width: 1.0),
+                      border: Border.all(
+                        color: _isSearchFocused ? colors.brand : colors.line,
+                        width: _isSearchFocused ? 1.5 : 1.0,
+                      ),
                     ),
                     child: TextField(
                       controller: _searchController,
+                      focusNode: _searchFocusNode,
                       onChanged: (val) => setState(() => _searchQuery = val),
                       style: TextStyle(fontSize: 14, color: colors.fg),
                       decoration: InputDecoration(
                         hintText: 'Search course materials...',
                         hintStyle: TextStyle(fontSize: 13.5, color: colors.fgSubtle),
-                        prefixIcon: Icon(Icons.search_rounded, size: 20, color: colors.fgMuted),
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 20,
+                          color: _isSearchFocused ? colors.brand : colors.fgMuted,
+                        ),
                         suffixIcon: _searchQuery.isNotEmpty
                             ? IconButton(
                                 tooltip: 'Clear search',
@@ -313,7 +357,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                   ),
                 ),
 
-                // Level 1: Course Chips (high-contrast solid active state)
+                // Level 1: Course Chips (brand-consistent active state)
                 _buildCourseChipStrip(
                   colors,
                   items: _courseFilters,
@@ -324,7 +368,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                 ),
                 const SizedBox(height: AppSpacing.xs),
 
-                // Level 2: Material Type Underline Tabs (distinct hierarchy)
+                // Level 2: Material Category Underline Tabs
                 _buildTypeTabStrip(
                   colors,
                   items: _typeFilters,
@@ -333,55 +377,62 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                     setState(() => _selectedTypeFilter = idx);
                   },
                 ),
-                const SizedBox(height: AppSpacing.sm + 4),
 
-                // Resource count + Clear filters row
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                  child: Row(
-                    children: [
-                      Text(
-                        '${filtered.length} ${filtered.length == 1 ? 'item' : 'items'}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: colors.fgSubtle,
+                // Hide redundant "0 items · Clear filters" bar when the empty
+                // state already renders a primary "Show All Materials" CTA.
+                if (filtered.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.lg,
+                      vertical: AppSpacing.xs,
+                    ),
+                    child: Row(
+                      children: [
+                        Text(
+                          '${filtered.length} ${filtered.length == 1 ? 'item' : 'items'}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: colors.fgSubtle,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
-                      ),
-                      const Spacer(),
-                      if (courseIdx != 0 ||
-                          typeIdx != 0 ||
-                          _searchQuery.isNotEmpty)
-                        InkWell(
-                          borderRadius: BorderRadius.circular(6),
-                          onTap: () {
-                            AppHaptics.selection();
-                            _searchController.clear();
-                            setState(() {
-                              _searchQuery = '';
-                              _selectedCourseFilter = 0;
-                              _selectedTypeFilter = 0;
-                            });
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 4,
-                            ),
-                            child: Text(
-                              'Clear filters',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: colors.brand,
+                        const Spacer(),
+                        if (courseIdx != 0 ||
+                            typeIdx != 0 ||
+                            _searchQuery.isNotEmpty)
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 44),
+                            child: TextButton(
+                              onPressed: () {
+                                AppHaptics.selection();
+                                _searchController.clear();
+                                setState(() {
+                                  _searchQuery = '';
+                                  _selectedCourseFilter = 0;
+                                  _selectedTypeFilter = 0;
+                                });
+                              },
+                              style: TextButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                minimumSize: const Size(44, 44),
+                                foregroundColor: colors.brand,
+                              ),
+                              child: const Text(
+                                'Clear filters',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: AppSpacing.sm),
+                ] else
+                  const SizedBox(height: AppSpacing.sm),
               ],
             ),
           ),
@@ -390,7 +441,15 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
             sliver: _isLoading && _materials.isEmpty
-                ? const UcSliverLoadingIndicator()
+                ? SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (_, _) => Padding(
+                        padding: const EdgeInsets.only(bottom: AppSpacing.md),
+                        child: _buildSkeletonCard(colors),
+                      ),
+                      childCount: 4,
+                    ),
+                  )
                 : (_loadError != null && _materials.isEmpty)
                     ? SliverFillRemaining(
                         hasScrollBody: false,
@@ -544,6 +603,55 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     );
   }
 
+  Widget _buildSkeletonCard(AppColors colors) {
+    final barColor = colors.surface2;
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: colors.line),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: barColor,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  height: 14,
+                  width: 180,
+                  decoration: BoxDecoration(
+                    color: barColor,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  height: 11,
+                  width: 120,
+                  decoration: BoxDecoration(
+                    color: barColor,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCourseChipStrip(
     AppColors colors, {
     required List<String> items,
@@ -551,7 +659,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     required ValueChanged<int> onSelected,
   }) {
     return SizedBox(
-      height: 44,
+      height: 48,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
@@ -559,36 +667,35 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
         separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.sm),
         itemBuilder: (context, idx) {
           final isSelected = idx == selectedIndex;
-          return Center(
-            child: Material(
-              color: isSelected ? colors.fg : colors.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: isSelected
-                    ? BorderSide.none
-                    : BorderSide(color: colors.line, width: 1.0),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () {
-                  AppHaptics.selection();
-                  onSelected(idx);
-                },
-                child: SizedBox(
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () {
+                AppHaptics.selection();
+                onSelected(idx);
+              },
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                alignment: Alignment.center,
+                child: Container(
                   height: 36,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: Center(
-                      child: Text(
-                        items[idx],
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight:
-                              isSelected ? FontWeight.w600 : FontWeight.w500,
-                          color:
-                              isSelected ? colors.canvas : colors.fgMuted,
-                        ),
-                      ),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: isSelected ? colors.brand : colors.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: isSelected
+                        ? null
+                        : Border.all(color: colors.line, width: 1.0),
+                  ),
+                  child: Text(
+                    items[idx],
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          isSelected ? FontWeight.w600 : FontWeight.w500,
+                      color: isSelected ? Colors.white : colors.fgMuted,
                     ),
                   ),
                 ),
@@ -626,6 +733,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
               onSelected(idx);
             },
             child: Container(
+              constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 border: Border(
@@ -640,7 +748,7 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                  color: isSelected ? colors.fg : colors.fgMuted,
+                  color: isSelected ? colors.brand : colors.fgMuted,
                 ),
               ),
             ),

@@ -627,5 +627,24 @@ void main() {
       // Advance past auto-dismiss timer so no timer stays pending
       await tester.pump(const Duration(milliseconds: 2600));
     });
+
+    testWidgets('LoginScreen auto-focuses password field when advancing from email', (tester) async {
+      await tester.pumpWidget(wrapApp(home: const LoginScreen()));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'student@unicampus.edu');
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      final passwordField = tester.widget<TextField>(
+        find.byWidgetPredicate(
+          (w) => w is TextField && w.obscureText == true,
+        ),
+      );
+      expect(passwordField.focusNode?.hasFocus, isTrue);
+      expect(passwordField.autofocus, isTrue);
+      expect(passwordField.textInputAction, TextInputAction.done);
+    });
   });
 }

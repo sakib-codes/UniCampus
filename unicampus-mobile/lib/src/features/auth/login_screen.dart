@@ -27,6 +27,8 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
+  final FocusNode _emailFocusNode = FocusNode();
+  final FocusNode _passwordFocusNode = FocusNode();
 
   bool _isPasswordStep = false;
   bool _isSubmitting = false;
@@ -71,6 +73,8 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void dispose() {
     _authSub?.cancel();
+    _emailFocusNode.dispose();
+    _passwordFocusNode.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -109,6 +113,20 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     setState(() => _isPasswordStep = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _isPasswordStep) {
+        _passwordFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _backToEmail() {
+    setState(() => _isPasswordStep = false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_isPasswordStep) {
+        _emailFocusNode.requestFocus();
+      }
+    });
   }
 
   Future<void> _handleSignIn() async {
@@ -186,7 +204,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                         child: IconButton(
                           onPressed: _isPasswordStep
-                              ? () => setState(() => _isPasswordStep = false)
+                              ? _backToEmail
                               : () => Navigator.of(context).pop(),
                           icon: const Icon(
                             Icons.arrow_back_ios_new_rounded,
@@ -289,7 +307,11 @@ class _LoginScreenState extends State<LoginScreen> {
           label: 'Email Address',
           hintText: 'Enter email address',
           controller: _emailController,
+          focusNode: _emailFocusNode,
           keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
+          autofillHints: const [AutofillHints.email],
+          onSubmitted: (_) => _continueToPassword(),
         ),
         const SizedBox(height: 28),
         UcButton(
@@ -379,7 +401,12 @@ class _LoginScreenState extends State<LoginScreen> {
           label: 'Password',
           hintText: 'Enter password',
           controller: _passwordController,
+          focusNode: _passwordFocusNode,
+          autofocus: true,
           isPassword: true,
+          textInputAction: TextInputAction.done,
+          autofillHints: const [AutofillHints.password],
+          onSubmitted: (_) => _handleSignIn(),
           validator: (value) {
             if (value == null || value.length < 6) {
               return 'Password must be at least 6 characters';

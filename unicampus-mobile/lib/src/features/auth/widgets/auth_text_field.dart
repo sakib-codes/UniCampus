@@ -11,6 +11,11 @@ class AuthTextField extends StatefulWidget {
   final String? selectedDropdownValue;
   final ValueChanged<String?>? onDropdownChanged;
   final String? Function(String?)? validator;
+  final FocusNode? focusNode;
+  final bool autofocus;
+  final TextInputAction? textInputAction;
+  final ValueChanged<String>? onSubmitted;
+  final Iterable<String>? autofillHints;
 
   const AuthTextField({
     super.key,
@@ -23,6 +28,11 @@ class AuthTextField extends StatefulWidget {
     this.selectedDropdownValue,
     this.onDropdownChanged,
     this.validator,
+    this.focusNode,
+    this.autofocus = false,
+    this.textInputAction,
+    this.onSubmitted,
+    this.autofillHints,
   });
 
   @override
@@ -31,6 +41,47 @@ class AuthTextField extends StatefulWidget {
 
 class _AuthTextFieldState extends State<AuthTextField> {
   bool _obscured = true;
+  bool _isFocused = false;
+  FocusNode? _internalFocusNode;
+
+  FocusNode get _effectiveFocusNode =>
+      widget.focusNode ?? (_internalFocusNode ??= FocusNode());
+
+  @override
+  void initState() {
+    super.initState();
+    _effectiveFocusNode.addListener(_handleFocusChange);
+    _isFocused = _effectiveFocusNode.hasFocus;
+  }
+
+  @override
+  void didUpdateWidget(covariant AuthTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      (oldWidget.focusNode ?? _internalFocusNode)
+          ?.removeListener(_handleFocusChange);
+      if (oldWidget.focusNode == null && widget.focusNode != null) {
+        _internalFocusNode?.dispose();
+        _internalFocusNode = null;
+      }
+      _effectiveFocusNode.addListener(_handleFocusChange);
+      _isFocused = _effectiveFocusNode.hasFocus;
+    }
+  }
+
+  @override
+  void dispose() {
+    _effectiveFocusNode.removeListener(_handleFocusChange);
+    _internalFocusNode?.dispose();
+    super.dispose();
+  }
+
+  void _handleFocusChange() {
+    final hasFocus = _effectiveFocusNode.hasFocus;
+    if (mounted && _isFocused != hasFocus) {
+      setState(() => _isFocused = hasFocus);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -59,8 +110,8 @@ class _AuthTextFieldState extends State<AuthTextField> {
             color: colors.surface2,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: colors.line,
-              width: 1.0,
+              color: _isFocused ? colors.brand : colors.line,
+              width: _isFocused ? 1.5 : 1.0,
             ),
           ),
           child: widget.dropdownItems != null
@@ -100,7 +151,12 @@ class _AuthTextFieldState extends State<AuthTextField> {
               : Center(
                   child: TextField(
                     controller: widget.controller,
+                    focusNode: _effectiveFocusNode,
+                    autofocus: widget.autofocus,
                     keyboardType: widget.keyboardType,
+                    textInputAction: widget.textInputAction,
+                    onSubmitted: widget.onSubmitted,
+                    autofillHints: widget.autofillHints,
                     obscureText: widget.isPassword && _obscured,
                     style: TextStyle(
                       fontSize: 14,
