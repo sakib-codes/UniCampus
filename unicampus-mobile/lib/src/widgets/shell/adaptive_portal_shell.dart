@@ -6,7 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../core/i18n.dart';
+import '../../core/models/mock_data.dart';
 import '../../core/models/user_role.dart';
 import '../../core/services/supabase_service.dart';
 import '../../core/services/push_notification_service.dart';
@@ -76,7 +76,17 @@ class AdaptivePortalShell extends StatefulWidget {
     'messages': 0,
     'pending_users': 0,
     'live_attendance': 0,
+    'due_payments': 0,
   });
+
+  /// Updates the live count of unpaid student invoices shown on menus and quick actions.
+  static void setDuePaymentsBadge(int count) {
+    final safeCount = count < 0 ? 0 : count;
+    if ((notificationBadges.value['due_payments'] ?? 0) == safeCount) return;
+    final next = Map<String, int>.from(notificationBadges.value);
+    next['due_payments'] = safeCount;
+    notificationBadges.value = next;
+  }
 
   static const FlutterSecureStorage _seenStorage = FlutterSecureStorage();
   static String? _seenNoticeUserId;
@@ -422,6 +432,33 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
       final liveCount = rows.where((r) => r['is_live'] == true).length;
       _updateBadge('live_attendance', liveCount);
     }, onError: (_) {});
+
+    if (AuthController.instance.currentRole == UserRole.student &&
+        uid.isNotEmpty) {
+      Future.wait([
+        supabase.fetchStudentInvoices(studentProfileId: uid),
+        supabase.fetchPayments(userId: uid),
+      ]).then((results) {
+        if (!mounted) return;
+        final invRows =
+            results[0].map(StudentInvoiceItem.fromSupabase).toList();
+        final payRows = results[1]
+            .where((r) =>
+                r['type'] == null ||
+                r['type'] == 'student_fee' ||
+                r['type'] == 'late_fine')
+            .map(StudentPaymentRecord.fromSupabase)
+            .toList();
+        final reconciled = StudentPaymentRecord.reconcileInvoices(
+          invRows,
+          payRows,
+          fallbackSemester:
+              AuthController.instance.user.semesterName ?? 'Current Semester',
+        );
+        final dueCount = reconciled.where((i) => i.dueAmount > 0).length;
+        AdaptivePortalShell.setDuePaymentsBadge(dueCount);
+      }).catchError((_) {});
+    }
 
     if (AuthController.instance.currentRole == UserRole.admin) {
       _profilesSub = supabase.streamAllProfiles().listen((rows) {

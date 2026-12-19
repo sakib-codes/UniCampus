@@ -17,6 +17,7 @@ import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
+import '../../../widgets/shell/adaptive_portal_shell.dart';
 import '../../auth/controllers/auth_controller.dart';
 import 'moneybag_checkout_screen.dart';
 
@@ -79,6 +80,11 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
     super.dispose();
   }
 
+  void _syncDuePaymentsBadge() {
+    final dueCount = _reconciledInvoices.where((i) => i.dueAmount > 0).length;
+    AdaptivePortalShell.setDuePaymentsBadge(dueCount);
+  }
+
   Future<void> _loadData() async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode) {
@@ -91,6 +97,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
           fallbackSemester: _user.semesterName ?? 'Current Semester',
         );
       });
+      _syncDuePaymentsBadge();
       return;
     }
 
@@ -138,6 +145,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
           }
         }
       });
+      _syncDuePaymentsBadge();
 
       await _paymentsSub?.cancel();
       _paymentsSub = supabase.streamPayments().listen((rows) {
@@ -172,6 +180,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
             }
           }
         });
+        _syncDuePaymentsBadge();
       }, onError: (_) {});
     } catch (e) {
       if (!mounted) return;
@@ -448,16 +457,32 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
                                     if (!mounted) return;
                                     if (outcome != null) {
                                       if (outcome.isSuccess) {
-                                        AppHaptics.success();
-                                        setState(() {
-                                          _bannerStatus = 'success';
-                                          _bannerTitle = 'Payment Verified';
-                                          _bannerMessage =
-                                              'Your Moneybag payment for ${invoice.invoiceNo} has been verified and settled.';
-                                          _bannerRef = outcome.transactionId ??
-                                              invoice.invoiceNo;
-                                          _bannerInvoice = invoice;
-                                        });
+                                        if (outcome.reason ==
+                                            'settlement_pending') {
+                                          setState(() {
+                                            _bannerStatus = 'warning';
+                                            _bannerTitle =
+                                                'Payment Received · Syncing';
+                                            _bannerMessage =
+                                                'Moneybag confirmed your payment, but your ledger is still syncing. Tap Refresh Status in a moment.';
+                                            _bannerRef =
+                                                outcome.transactionId ??
+                                                    invoice.invoiceNo;
+                                            _bannerInvoice = invoice;
+                                          });
+                                        } else {
+                                          AppHaptics.success();
+                                          setState(() {
+                                            _bannerStatus = 'success';
+                                            _bannerTitle = 'Payment Verified';
+                                            _bannerMessage =
+                                                'Your Moneybag payment for ${invoice.invoiceNo} has been verified and settled.';
+                                            _bannerRef =
+                                                outcome.transactionId ??
+                                                    invoice.invoiceNo;
+                                            _bannerInvoice = invoice;
+                                          });
+                                        }
                                       } else if (outcome.isCancelled) {
                                         setState(() {
                                           _bannerStatus = 'warning';
@@ -494,8 +519,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
                                       }
                                     }
                                     await _loadData();
-                                    if (mounted &&
-                                        _bannerStatus != 'success') {
+                                    if (mounted) {
                                       final updated = _reconciledInvoices
                                           .where(
                                             (i) =>
@@ -503,21 +527,33 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
                                                 invoice.invoiceNo,
                                           )
                                           .firstOrNull;
-                                      if (updated != null &&
-                                          (updated.isPaid ||
-                                              updated.paidAmount >
-                                                  invoice.paidAmount)) {
-                                        AppHaptics.success();
-                                        setState(() {
-                                          _bannerStatus = 'success';
-                                          _bannerTitle = 'Payment Verified';
-                                          _bannerMessage =
-                                              'Your Moneybag payment for ${updated.invoiceNo} has been verified and settled.';
-                                          _bannerRef = updated.transactionId ??
-                                              _bannerRef ??
-                                              updated.invoiceNo;
-                                          _bannerInvoice = updated;
-                                        });
+                                      if (updated != null) {
+                                        if (_bannerStatus == 'success') {
+                                          setState(() {
+                                            _bannerInvoice = updated;
+                                            if (updated.transactionId != null &&
+                                                updated.transactionId!
+                                                    .isNotEmpty) {
+                                              _bannerRef =
+                                                  updated.transactionId;
+                                            }
+                                          });
+                                        } else if (updated.isPaid ||
+                                            updated.paidAmount >
+                                                invoice.paidAmount) {
+                                          AppHaptics.success();
+                                          setState(() {
+                                            _bannerStatus = 'success';
+                                            _bannerTitle = 'Payment Verified';
+                                            _bannerMessage =
+                                                'Your Moneybag payment for ${updated.invoiceNo} has been verified and settled.';
+                                            _bannerRef =
+                                                updated.transactionId ??
+                                                    _bannerRef ??
+                                                    updated.invoiceNo;
+                                            _bannerInvoice = updated;
+                                          });
+                                        }
                                       }
                                     }
                                     return;
@@ -704,6 +740,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
                                       _user.semesterName ?? 'Current Semester',
                                 );
                               });
+                              _syncDuePaymentsBadge();
                               Navigator.pop(ctx);
                               AppHaptics.success();
                               final settledInv = _reconciledInvoices.firstWhere(
@@ -751,112 +788,186 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
         final receiptCode =
             invoice.receiptNumber ?? 'RCPT-${invoice.invoiceNo}';
         final txnCode = invoice.transactionId ?? 'VERIFIED';
+        final bottomInset = MediaQuery.paddingOf(ctx).bottom;
         return Container(
           decoration: BoxDecoration(
             color: colors.surface,
             borderRadius: AppRadius.roundedSheet,
           ),
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.lg),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 36,
-                        height: 4,
-                        margin: const EdgeInsets.only(bottom: AppSpacing.md),
-                        decoration: BoxDecoration(
-                          color: colors.line,
-                          borderRadius: BorderRadius.circular(2),
-                        ),
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.sm + 4,
+              AppSpacing.lg,
+              (bottomInset > 0 ? bottomInset : AppSpacing.md) + AppSpacing.md,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+                      decoration: BoxDecoration(
+                        color: colors.line,
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.check_circle_rounded,
-                          size: 20,
-                          color: colors.success,
-                        ),
-                        const SizedBox(width: AppSpacing.xs),
-                        Expanded(
-                          child: Text(
-                            'Payment Receipt',
-                            style: AppTypography.screenTitle(ctx),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Payment Receipt',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            color: colors.fg,
                           ),
                         ),
-                        const SizedBox(width: AppSpacing.sm),
-                        const UcBadge(
-                          label: 'PAID',
-                          variant: UcBadgeVariant.success,
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 20,
+                          color: colors.fgMuted,
                         ),
+                        constraints: const BoxConstraints(
+                          minWidth: 44,
+                          minHeight: 44,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(AppSpacing.md),
+                    decoration: BoxDecoration(
+                      color: colors.surface2,
+                      borderRadius: BorderRadius.circular(AppRadius.lg),
+                      border: Border.all(color: colors.line, width: 1.0),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.check_circle_rounded,
+                              size: 15,
+                              color: colors.success,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: 'Paid via Moneybag',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.success,
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text: ' • ${invoice.termLabel}',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: colors.fgMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          _formatBdt(invoice.paidAmount),
+                          style: TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w700,
+                            color: colors.fg,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            letterSpacing: -0.5,
+                          ),
+                        ),
+                        Divider(
+                          height: AppSpacing.lg + 4,
+                          thickness: 1,
+                          color: colors.line,
+                        ),
+                        _kvRow(
+                          ctx,
+                          'Receipt No',
+                          receiptCode,
+                          isMono: true,
+                        ),
+                        Divider(height: 1, color: colors.line),
+                        _kvRow(
+                          ctx,
+                          'Transaction ID',
+                          txnCode,
+                          isMono: true,
+                          onCopy: () => _copyText(txnCode, 'Transaction ID'),
+                        ),
+                        Divider(height: 1, color: colors.line),
+                        _kvRow(
+                          ctx,
+                          'Invoice No',
+                          invoice.invoiceNo,
+                          isMono: true,
+                        ),
+                        Divider(height: 1, color: colors.line),
+                        _kvRow(
+                          ctx,
+                          'Student',
+                          '${_user.name} (${_user.campusId})',
+                        ),
+                        Divider(height: 1, color: colors.line),
+                        _kvRow(ctx, 'Department', _user.department),
                       ],
                     ),
-                    const SizedBox(height: AppSpacing.md),
-                    UcCard(
-                      backgroundColor: colors.surface2,
-                      padding: const EdgeInsets.all(AppSpacing.md),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Amount Paid',
-                            style: AppTypography.metadata(ctx),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            _formatBdt(invoice.paidAmount),
-                            style: AppTypography.metric(
-                              ctx,
-                              fontSize: 24,
-                              color: colors.fg,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Paid via Moneybag • ${invoice.termLabel}',
-                            style: AppTypography.metadata(ctx),
-                          ),
-                          Divider(
-                            height: AppSpacing.lg,
-                            thickness: 1,
-                            color: colors.line,
-                          ),
-                          _kvRow(ctx, 'Receipt No', receiptCode),
-                          const SizedBox(height: 8),
-                          _kvRow(ctx, 'Transaction ID', txnCode),
-                          const SizedBox(height: 8),
-                          _kvRow(ctx, 'Invoice No', invoice.invoiceNo),
-                          const SizedBox(height: 8),
-                          _kvRow(
-                            ctx,
-                            'Student',
-                            '${_user.name} (${_user.campusId})',
-                          ),
-                          const SizedBox(height: 8),
-                          _kvRow(ctx, 'Department', _user.department),
-                        ],
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: UcButton(
+                          label: 'Copy Summary',
+                          variant: UcButtonVariant.secondary,
+                          height: 46,
+                          icon: const Icon(Icons.copy_outlined, size: 16),
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _copyText(
+                              'UniCampus Receipt $receiptCode | Invoice ${invoice.invoiceNo} | Txn $txnCode | ${_formatBdt(invoice.paidAmount)}',
+                              'Receipt summary',
+                            );
+                          },
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    UcButton(
-                      label: 'Copy Receipt Summary',
-                      width: double.infinity,
-                      icon: const Icon(Icons.copy_outlined, size: 18),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _copyText(
-                          'UniCampus Receipt $receiptCode | Invoice ${invoice.invoiceNo} | Txn $txnCode | ${_formatBdt(invoice.paidAmount)}',
-                          'Receipt summary',
-                        );
-                      },
-                    ),
-                  ],
-                ),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                        child: UcButton(
+                          label: 'Done',
+                          variant: UcButtonVariant.primary,
+                          height: 46,
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
@@ -865,30 +976,65 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
     );
   }
 
-  Widget _kvRow(BuildContext context, String label, String value) {
+  Widget _kvRow(
+    BuildContext context,
+    String label,
+    String value, {
+    bool isMono = false,
+    VoidCallback? onCopy,
+  }) {
     final colors = context.appColors;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Flexible(
-          child: Text(
+    final valueText = Text(
+      value,
+      textAlign: TextAlign.end,
+      maxLines: isMono ? 1 : 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: isMono ? 12.5 : 13,
+        fontFamily: isMono ? 'monospace' : null,
+        fontWeight: FontWeight.w600,
+        color: colors.fg,
+      ),
+    );
+
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(
             label,
-            style: TextStyle(fontSize: 12, color: colors.fgMuted),
-          ),
-        ),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.end,
             style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: colors.fg,
+              fontSize: 13,
+              color: colors.fgMuted,
             ),
           ),
-        ),
-      ],
+          const SizedBox(width: 16),
+          Expanded(
+            child: onCopy == null
+                ? valueText
+                : Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Flexible(child: valueText),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.copy_rounded,
+                        size: 14,
+                        color: colors.fgSubtle,
+                      ),
+                    ],
+                  ),
+          ),
+        ],
+      ),
+    );
+
+    if (onCopy == null) return row;
+    return InkWell(
+      onTap: onCopy,
+      borderRadius: BorderRadius.circular(6),
+      child: row,
     );
   }
 
@@ -1023,11 +1169,6 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
     final isSuccess = status == 'success';
     final isWarning = status == 'warning';
 
-    final Color bg = isSuccess
-        ? colors.successSoft
-        : isWarning
-            ? colors.warningSoft
-            : colors.dangerSoft;
     final Color accent = isSuccess
         ? colors.success
         : isWarning
@@ -1038,135 +1179,167 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
         : isWarning
             ? Icons.warning_amber_rounded
             : Icons.error_outline_rounded;
-    final UcBadgeVariant badgeVariant = isSuccess
-        ? UcBadgeVariant.success
-        : isWarning
-            ? UcBadgeVariant.warning
-            : UcBadgeVariant.danger;
-    final String badgeLabel = isSuccess
-        ? 'Verified'
-        : isWarning
-            ? 'Pending'
-            : 'Failed';
 
-    return UcCard(
-      backgroundColor: bg,
-      borderColor: accent.withValues(alpha: 0.35),
-      padding: const EdgeInsets.all(AppSpacing.md),
+    final hasActions = (isSuccess && _bannerInvoice != null) ||
+        isWarning ||
+        (!isSuccess && _bannerInvoice != null);
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: colors.line, width: 1.0),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: colors.surface,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: accent.withValues(alpha: 0.25)),
-                ),
-                child: Icon(iconData, size: 20, color: accent),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.sm + 2,
+              4,
+              AppSpacing.md,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Wrap(
-                      spacing: AppSpacing.xs,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          _bannerTitle ?? 'Payment Status',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: accent,
-                          ),
-                        ),
-                        UcBadge(label: badgeLabel, variant: badgeVariant),
-                      ],
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.12),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(iconData, size: 20, color: accent),
                     ),
-                    if (_bannerMessage != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        _bannerMessage!,
+                    const SizedBox(width: AppSpacing.sm + 2),
+                    Expanded(
+                      child: Text(
+                        _bannerTitle ?? 'Payment Status',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
                           color: colors.fg,
-                          height: 1.4,
                         ),
                       ),
-                    ],
-                    if (_bannerRef != null && _bannerRef!.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.surface,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: colors.line),
-                        ),
-                        child: Text(
-                          'Ref: $_bannerRef',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontFamily: 'monospace',
-                            color: colors.fg,
-                          ),
-                        ),
+                    ),
+                    IconButton(
+                      tooltip: 'Dismiss',
+                      onPressed: () => setState(() => _bannerStatus = null),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: colors.fgMuted,
                       ),
-                    ],
+                      constraints: const BoxConstraints(
+                        minWidth: 44,
+                        minHeight: 44,
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              IconButton(
-                tooltip: 'Dismiss',
-                onPressed: () => setState(() => _bannerStatus = null),
-                icon: Icon(Icons.close_rounded, size: 18, color: colors.fgMuted),
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              ),
-            ],
+                if (_bannerMessage != null ||
+                    (_bannerRef != null && _bannerRef!.isNotEmpty))
+                  Padding(
+                    padding: const EdgeInsets.only(
+                      left: 48,
+                      right: AppSpacing.md - 4,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_bannerMessage != null)
+                          Text(
+                            _bannerMessage!,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.fgMuted,
+                              height: 1.45,
+                            ),
+                          ),
+                        if (_bannerRef != null && _bannerRef!.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () =>
+                                _copyText(_bannerRef!, 'Payment reference'),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      'Ref: $_bannerRef',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontFamily: 'monospace',
+                                        color: colors.fgSubtle,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    Icons.copy_rounded,
+                                    size: 13,
+                                    color: colors.fgSubtle,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
-          const SizedBox(height: AppSpacing.sm),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.xs,
-            children: [
-              if (isSuccess && _bannerInvoice != null)
-                UcButton(
-                  label: 'View Receipt',
-                  variant: UcButtonVariant.primary,
-                  height: 44,
-                  icon: const Icon(Icons.receipt_long_outlined, size: 16),
-                  onPressed: () => _openReceiptSheet(_bannerInvoice!),
-                ),
-              if (isWarning)
-                UcButton(
-                  label: 'Refresh Status',
-                  variant: UcButtonVariant.primary,
-                  height: 44,
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  onPressed: _loadData,
-                ),
-              if (!isSuccess && _bannerInvoice != null)
-                UcButton(
-                  label: 'Retry Payment',
-                  variant: isWarning
-                      ? UcButtonVariant.secondary
-                      : UcButtonVariant.primary,
-                  height: 44,
-                  icon: const Icon(Icons.replay_rounded, size: 16),
-                  onPressed: () => _openPaySheet(_bannerInvoice!),
-                ),
-            ],
-          ),
+          if (hasActions) ...[
+            Divider(height: 1, thickness: 1, color: colors.line),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.sm + 2,
+              ),
+              child: Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                children: [
+                  if (isSuccess && _bannerInvoice != null)
+                    UcButton(
+                      label: 'View Receipt',
+                      variant: UcButtonVariant.secondary,
+                      height: 44,
+                      icon: const Icon(Icons.receipt_long_outlined, size: 16),
+                      onPressed: () => _openReceiptSheet(_bannerInvoice!),
+                    ),
+                  if (isWarning)
+                    UcButton(
+                      label: 'Refresh Status',
+                      variant: UcButtonVariant.secondary,
+                      height: 44,
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      onPressed: _loadData,
+                    ),
+                  if (!isSuccess && _bannerInvoice != null)
+                    UcButton(
+                      label: 'Retry Payment',
+                      variant: UcButtonVariant.secondary,
+                      height: 44,
+                      icon: const Icon(Icons.replay_rounded, size: 16),
+                      onPressed: () => _openPaySheet(_bannerInvoice!),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

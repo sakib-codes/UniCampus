@@ -11,6 +11,7 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_viewfinder_scanner.dart';
+import '../../../widgets/shell/adaptive_portal_shell.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../messages/screens/chat_thread_screen.dart';
 import '../../student/screens/notice_detail_screen.dart';
@@ -1508,60 +1509,90 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
       {'icon': Icons.badge, 'label': 'Digital ID', 'route': '/profile'},
     ];
 
-    return SizedBox(
-      height: 44,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: actions.length,
-        separatorBuilder: (context, index) =>
-            const SizedBox(width: AppSpacing.sm),
-        itemBuilder: (context, index) {
-          final item = actions[index];
-          final isDark = Theme.of(context).brightness == Brightness.dark;
-          return Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              boxShadow: isDark ? null : AppShadows.subtle(context),
-            ),
-            child: Material(
-              color: colors.surface,
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                onTap: () {
-                  if (widget.onNavigate != null) {
-                    widget.onNavigate!(item['route'] as String);
-                  }
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
+    return ValueListenableBuilder<Map<String, int>>(
+      valueListenable: AdaptivePortalShell.notificationBadges,
+      builder: (context, badges, _) {
+        final duePayments = badges['due_payments'] ?? 0;
+        return SizedBox(
+          height: 44,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: actions.length,
+            separatorBuilder: (context, index) =>
+                const SizedBox(width: AppSpacing.sm),
+            itemBuilder: (context, index) {
+              final item = actions[index];
+              final isDark = Theme.of(context).brightness == Brightness.dark;
+              final showDueBadge =
+                  item['route'] == '/student/payments' && duePayments > 0;
+              return Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  boxShadow: isDark ? null : AppShadows.subtle(context),
+                ),
+                child: Material(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  child: InkWell(
                     borderRadius: BorderRadius.circular(AppRadius.md),
-                    border: Border.all(color: colors.line, width: 1.0),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(item['icon'] as IconData,
-                          size: 16, color: colors.brand),
-                      const SizedBox(width: 6),
-                      Text(
-                        item['label'] as String,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: colors.fg,
-                        ),
+                    onTap: () {
+                      if (widget.onNavigate != null) {
+                        widget.onNavigate!(item['route'] as String);
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        border: Border.all(color: colors.line, width: 1.0),
                       ),
-                    ],
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(item['icon'] as IconData,
+                              size: 16, color: colors.brand),
+                          const SizedBox(width: 6),
+                          Text(
+                            item['label'] as String,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: colors.fg,
+                            ),
+                          ),
+                          if (showDueBadge) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.dangerSoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '$duePayments',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.danger,
+                                  height: 1.1,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-          );
-        },
-      ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 

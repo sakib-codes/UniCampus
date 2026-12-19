@@ -64,14 +64,18 @@ class _MoreSheetState extends State<MoreSheet> {
         builder: (context, badges, _) {
           final msgCount = badges['messages'] ?? 0;
           final pendingUsers = badges['pending_users'] ?? 0;
+          final duePaymentsCount = badges['due_payments'] ?? 0;
           final msgBadge = msgCount > 0 ? '$msgCount' : null;
           final pendingBadge = pendingUsers > 0 ? '$pendingUsers' : null;
+          final duePaymentsBadge =
+              duePaymentsCount > 0 ? '$duePaymentsCount' : null;
 
           final List<_MenuSection> sections = _buildSections(
             role: role,
             user: user,
             msgBadge: msgBadge,
             pendingBadge: pendingBadge,
+            duePaymentsBadge: duePaymentsBadge,
           );
 
         final listBody = ListView(
@@ -326,6 +330,7 @@ class _MoreSheetState extends State<MoreSheet> {
     required UserProfile user,
     required String? msgBadge,
     required String? pendingBadge,
+    required String? duePaymentsBadge,
   }) {
     if (role == UserRole.student) {
       return [
@@ -383,7 +388,7 @@ class _MoreSheetState extends State<MoreSheet> {
             ),
           ],
         ),
-        const _MenuSection(
+        _MenuSection(
           title: 'Finance & ID',
           accent: _MenuAccent.success,
           items: [
@@ -392,14 +397,15 @@ class _MoreSheetState extends State<MoreSheet> {
               title: 'Tuition & Payments',
               subtitle: 'Invoices & receipts',
               route: '/student/payments',
+              badge: duePaymentsBadge,
             ),
-            _MoreItem(
+            const _MoreItem(
               icon: Icons.badge_outlined,
               title: 'Digital ID Badge',
               subtitle: 'RFID & QR identity',
               route: '/profile',
             ),
-            _MoreItem(
+            const _MoreItem(
               icon: Icons.credit_card_outlined,
               title: 'Print / Reissue ID',
               subtitle: 'Physical RFID tracker',

@@ -267,6 +267,7 @@ async function handleCallback(req: NextRequest) {
       });
     }
 
+    let settled = false;
     if (isSupabaseConfigured() && process.env.SUPABASE_SERVICE_ROLE_KEY) {
       try {
         await settleVerifiedStudentPayment({
@@ -279,6 +280,7 @@ async function handleCallback(req: NextRequest) {
           studentProfileId: studentProfileId || null,
           studentId: studentId || null,
         });
+        settled = true;
       } catch (settleErr) {
         console.error(
           "[moneybag callback] settlement deferred to webhook:",
@@ -292,6 +294,7 @@ async function handleCallback(req: NextRequest) {
       gateway: "moneybag",
       amount: String(verified.amount),
       invoice_no: invoiceNo || undefined,
+      reason: settled ? undefined : "settlement_pending",
     });
   } catch (err) {
     console.error(

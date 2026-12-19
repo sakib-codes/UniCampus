@@ -436,10 +436,14 @@ export async function settleVerifiedStudentPayment(
     }
   }
 
-  // 5. Update an unlinked/open Admin-issued Pending/Overdue payment row OR insert a new Paid row
+  // 5. Update an exact-match Admin-issued Pending/Overdue payment row OR insert a new Paid row
   let settledPaymentRow: Record<string, unknown> | null = null;
+  const existingPendingAmount = existingPendingPayment
+    ? Number(existingPendingPayment.amount || 0)
+    : 0;
   const isFullPendingMatch =
-    existingPendingPayment && paidAmount >= Number(existingPendingPayment.amount || 0);
+    existingPendingPayment !== null &&
+    Math.abs(paidAmount - existingPendingAmount) < 0.01;
 
   if (existingPendingPayment && isFullPendingMatch) {
     const attemptUpdate = async (method: PaymentMethod) =>
@@ -456,7 +460,11 @@ export async function settleVerifiedStudentPayment(
         .single();
 
     let { data: updatedPay, error: updatePayErr } = await attemptUpdate(params.gateway);
-    if (updatePayErr && params.gateway === "SSLCommerz") {
+    if (
+      updatePayErr &&
+      updatePayErr.code === "23514" &&
+      (params.gateway === "SSLCommerz" || params.gateway === "Moneybag")
+    ) {
       const retry = await attemptUpdate("Card");
       updatedPay = retry.data;
       updatePayErr = retry.error;
@@ -466,12 +474,9 @@ export async function settleVerifiedStudentPayment(
     }
     settledPaymentRow = updatedPay as Record<string, unknown>;
   } else {
-    // Partial payment against a Pending row: reduce remaining Pending balance before inserting Paid row
-    if (existingPendingPayment && !isFullPendingMatch) {
-      const remainingPending = Math.max(
-        0,
-        Number(existingPendingPayment.amount || 0) - paidAmount
-      );
+    // Partial payment against a single Pending row: reduce remaining Pending balance before inserting Paid row
+    if (existingPendingPayment && paidAmount < existingPendingAmount) {
+      const remainingPending = Math.max(0, existingPendingAmount - paidAmount);
       await adminClient
         .from("payments")
         .update({ amount: remainingPending })
@@ -536,7 +541,11 @@ export async function settleVerifiedStudentPayment(
       insertPayErr = retryReceipt.error;
     }
 
-    if (insertPayErr && params.gateway === "SSLCommerz") {
+    if (
+      insertPayErr &&
+      insertPayErr.code === "23514" &&
+      (params.gateway === "SSLCommerz" || params.gateway === "Moneybag")
+    ) {
       const retryCard = await insertPaymentWithMethod("Card", receiptNo);
       insertedPay = retryCard.data;
       insertPayErr = retryCard.error;
@@ -580,12 +589,12 @@ export async function settleVerifiedStudentPayment(
     updatedInvoice = mapInvoiceRow(invUpdated as Record<string, unknown>);
 
     // If the invoice is now paid in full, mark any linked Pending/Overdue payments rows Paid
+    // without overwriting transaction_id (avoids unique constraint collisions across rows).
     if (nextDue === 0) {
       await adminClient
         .from("payments")
         .update({
           status: "Paid",
-          transaction_id: cleanTranId,
         })
         .eq("invoice_id", resolvedInvoiceId)
         .in("status", ["Pending", "Overdue"]);
