@@ -46,11 +46,17 @@ export function IdCardPrintQueue({
     };
   }, [deptFilter]);
 
-  const handleAdvanceStatus = (
+  const handleAdvanceStatus = async (
     req: IdCardRequest,
     nextStatus: IdCardWorkflowStatus
   ) => {
-    idCardService.updateStatus(req.id, nextStatus, adminName);
+    const res = await idCardService.updateStatusAsync(req.id, nextStatus, adminName);
+    if (!res.ok) {
+      onNotify(
+        `Failed to update ${req.academicId}: ${res.error || "Please retry."}`
+      );
+      return;
+    }
     setRequests(idCardService.getAllRequests(deptFilter));
     onNotify(
       `ID Card ${req.academicId} updated to "${getIdCardStatusLabel(nextStatus)}".`
@@ -112,10 +118,23 @@ export function IdCardPrintQueue({
                   <td className="py-3.5 px-4 whitespace-nowrap">
                     {req.paymentStatus === "free" ? (
                       <Badge variant="neutral">Free (First Issue)</Badge>
+                    ) : req.paymentStatus === "pending" ? (
+                      <div className="space-y-0.5">
+                        <Badge variant="warning">
+                          Pending ৳{req.feeAmount}
+                          {req.paymentMethod ? ` (${req.paymentMethod})` : ""}
+                        </Badge>
+                        {req.paymentTrxId && (
+                          <div className="font-mono text-[11px] text-fg-muted">
+                            {req.paymentTrxId}
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       <div className="space-y-0.5">
                         <Badge variant="success">
-                          Paid ৳{req.feeAmount} ({req.paymentMethod})
+                          Paid ৳{req.feeAmount}
+                          {req.paymentMethod ? ` (${req.paymentMethod})` : ""}
                         </Badge>
                         {req.paymentTrxId && (
                           <div className="font-mono text-[11px] text-fg-muted">
@@ -150,6 +169,20 @@ export function IdCardPrintQueue({
                       >
                         Preview
                       </Button>
+
+                      {req.status === "payment_pending" && (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                          onClick={() =>
+                            void handleAdvanceStatus(req, "queued_for_print")
+                          }
+                        >
+                          Verify &amp; Queue
+                        </Button>
+                      )}
 
                       {req.status === "queued_for_print" && (
                         <Button

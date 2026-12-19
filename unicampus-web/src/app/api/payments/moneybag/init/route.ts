@@ -28,6 +28,7 @@ export async function POST(req: NextRequest) {
       amount = 0,
       invoiceId = "",
       invoiceUuid = "",
+      idCardRequestId = "",
       existingPaymentId = "",
       studentProfileId = "",
       studentId = "",
@@ -80,6 +81,7 @@ export async function POST(req: NextRequest) {
           }
         };
         if (outcome === "success") {
+          appendIfFits("idc", idCardRequestId);
           appendIfFits("inv", invoiceUuid);
           appendIfFits("uid", studentProfileId);
           appendIfFits("pid", existingPaymentId);
@@ -102,11 +104,14 @@ export async function POST(req: NextRequest) {
           ? studentName.trim()
           : "UniCampus Student";
 
+      const idcStr = typeof idCardRequestId === "string" ? idCardRequestId.trim() : "";
       const session = await createMoneybagCheckoutSession(config, {
         orderId,
         amount: numericAmount,
         currency: "BDT",
-        description: `UniCampus Fee${invoiceId ? ` (${String(invoiceId)})` : ""}`,
+        description: idcStr
+          ? `UniCampus ID Card Reissue (${idcStr})`
+          : `UniCampus Fee${invoiceId ? ` (${String(invoiceId)})` : ""}`,
         successUrl: buildCallbackUrl("success"),
         cancelUrl: buildCallbackUrl("cancel"),
         failUrl: buildCallbackUrl("fail"),
@@ -119,6 +124,7 @@ export async function POST(req: NextRequest) {
         metadata: {
           invoice_no: String(invoiceId || ""),
           invoice_uuid: String(invoiceUuid || ""),
+          id_card_request_id: idcStr,
           existing_payment_id: String(existingPaymentId || ""),
           student_profile_id: String(studentProfileId || ""),
           student_id: String(studentId || ""),

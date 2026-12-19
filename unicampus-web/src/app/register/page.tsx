@@ -68,10 +68,20 @@ import {
   INITIAL_TEACHER_FORM,
   getDesignationsForTier,
   resolveHydratedDeptSelection,
+  validateAddress,
   validateBdPhone,
+  validateBoardReg,
+  validateBoardRoll,
   validateCgpa4,
+  validateDateOfBirth,
+  validateEmailFormat,
   validateGpa5,
   validateNidOrBirthCert,
+  validatePassingYear,
+  validatePaymentAmount,
+  validatePersonName,
+  validateStrongPassword,
+  validateTrxId,
   type StudentRegistrationForm,
   type TeacherRegistrationForm,
 } from "@/components/register/registerConstants";
@@ -736,8 +746,12 @@ export default function RegisterPage() {
           );
           return;
         }
-        if (!studentForm.email.includes("@")) {
-          setErrorMsg("Please enter a valid email address.");
+        if (!validatePersonName(studentForm.firstName) || !validatePersonName(studentForm.lastName)) {
+          setErrorMsg("First and last name must contain at least 2 letters and no numbers.");
+          return;
+        }
+        if (!validateEmailFormat(studentForm.email)) {
+          setErrorMsg("Please enter a valid email address (e.g. you@unicampus.edu).");
           return;
         }
         if (!validateBdPhone(studentForm.phone, studentForm.countryCode)) {
@@ -749,6 +763,10 @@ export default function RegisterPage() {
           setErrorMsg(
             "Please enter your date of birth and NID / Birth Certificate number."
           );
+          return;
+        }
+        if (!validateDateOfBirth(studentForm.dateOfBirth, false)) {
+          setErrorMsg("Enter a valid date of birth (age must be between 5 and 100 years).");
           return;
         }
         if (!validateNidOrBirthCert(studentForm.nidOrBirthCert, studentForm.idDocumentType)) {
@@ -772,8 +790,44 @@ export default function RegisterPage() {
           );
           return;
         }
+        if (!validatePersonName(studentForm.fatherName) || !validatePersonName(studentForm.motherName)) {
+          setErrorMsg("Parents' names must contain at least 2 letters and no numbers.");
+          return;
+        }
         if (!validateBdPhone(studentForm.fatherPhone) || !validateBdPhone(studentForm.motherPhone)) {
           setErrorMsg("Please enter valid 11-digit Bangladesh mobile numbers for both parents.");
+          return;
+        }
+        if (
+          studentForm.fatherNidNo.trim() &&
+          !validateNidOrBirthCert(studentForm.fatherNidNo, "NID")
+        ) {
+          setErrorMsg("Father's NID number must be 10, 13, or 17 digits.");
+          return;
+        }
+        if (
+          studentForm.motherNidNo.trim() &&
+          !validateNidOrBirthCert(studentForm.motherNidNo, "NID")
+        ) {
+          setErrorMsg("Mother's NID number must be 10, 13, or 17 digits.");
+          return;
+        }
+        if (
+          studentForm.localGuardianPhone.trim() &&
+          !validateBdPhone(studentForm.localGuardianPhone)
+        ) {
+          setErrorMsg("Enter a valid 11-digit Bangladesh mobile number for Local Guardian.");
+          return;
+        }
+        if (
+          studentForm.localGuardianNid.trim() &&
+          !validateNidOrBirthCert(studentForm.localGuardianNid, "NID")
+        ) {
+          setErrorMsg("Local Guardian NID number must be 10, 13, or 17 digits.");
+          return;
+        }
+        if (!validateAddress(studentForm.presentAddress)) {
+          setErrorMsg("Please enter a complete present address (House, Road, Area, District).");
           return;
         }
       } else if (innerStep === 4) {
@@ -804,8 +858,20 @@ export default function RegisterPage() {
             );
             return;
           }
+          if (!validatePassingYear(studentForm.sscYear)) {
+            setErrorMsg("SSC passing year must be a valid 4-digit year.");
+            return;
+          }
+          if (!validateBoardRoll(studentForm.sscRoll)) {
+            setErrorMsg("SSC Roll number must be 4 to 10 digits.");
+            return;
+          }
+          if (!validateBoardReg(studentForm.sscRegNo)) {
+            setErrorMsg("SSC Registration number must be 6 to 14 digits.");
+            return;
+          }
           if (!validateGpa5(studentForm.sscGpa)) {
-            setErrorMsg("SSC GPA must be a valid number between 0.00 and 5.00.");
+            setErrorMsg("SSC GPA must be a valid number between 1.00 and 5.00.");
             return;
           }
         }
@@ -820,8 +886,20 @@ export default function RegisterPage() {
             );
             return;
           }
+          if (!validatePassingYear(studentForm.hscYear)) {
+            setErrorMsg("HSC passing year must be a valid 4-digit year.");
+            return;
+          }
+          if (!validateBoardRoll(studentForm.hscRoll)) {
+            setErrorMsg("HSC Roll number must be 4 to 10 digits.");
+            return;
+          }
+          if (!validateBoardReg(studentForm.hscRegNo)) {
+            setErrorMsg("HSC Registration number must be 6 to 14 digits.");
+            return;
+          }
           if (!validateGpa5(studentForm.hscGpa)) {
-            setErrorMsg("HSC GPA must be a valid number between 0.00 and 5.00.");
+            setErrorMsg("HSC GPA must be a valid number between 1.00 and 5.00.");
             return;
           }
         }
@@ -837,8 +915,12 @@ export default function RegisterPage() {
             );
             return;
           }
+          if (!validatePassingYear(studentForm.undergradYear)) {
+            setErrorMsg("Undergraduate passing year must be a valid 4-digit year.");
+            return;
+          }
           if (!validateCgpa4(studentForm.undergradCgpa)) {
-            setErrorMsg("Undergraduate CGPA must be a valid number between 0.00 and 4.00.");
+            setErrorMsg("Undergraduate CGPA must be a valid number between 1.00 and 4.00.");
             return;
           }
         }
@@ -847,6 +929,19 @@ export default function RegisterPage() {
           setErrorMsg(
             "Please enter your Admission Fee Transaction ID (TrxID) or Bank Slip number."
           );
+          return;
+        }
+        if (!validateTrxId(studentForm.paymentTrxId)) {
+          setErrorMsg(
+            "Transaction ID must be 5 to 32 letters, numbers, hyphens, or underscores."
+          );
+          return;
+        }
+        if (
+          studentForm.paymentAmount.trim() &&
+          !validatePaymentAmount(studentForm.paymentAmount)
+        ) {
+          setErrorMsg("Enter a valid payment amount between 1 and 1,000,000.");
           return;
         }
         if (!studentForm.paymentSlipName.trim()) {
@@ -869,8 +964,12 @@ export default function RegisterPage() {
           );
           return;
         }
-        if (!teacherForm.email.includes("@")) {
-          setErrorMsg("Please enter a valid email address.");
+        if (!validatePersonName(teacherForm.firstName) || !validatePersonName(teacherForm.lastName)) {
+          setErrorMsg("First and last name must contain at least 2 letters and no numbers.");
+          return;
+        }
+        if (!validateEmailFormat(teacherForm.email)) {
+          setErrorMsg("Please enter a valid email address (e.g. you@unicampus.edu).");
           return;
         }
         if (!validateBdPhone(teacherForm.phone, teacherForm.countryCode)) {
@@ -882,6 +981,10 @@ export default function RegisterPage() {
           setErrorMsg(
             "Please provide your date of birth and National ID (NID) number."
           );
+          return;
+        }
+        if (!validateDateOfBirth(teacherForm.dateOfBirth, true)) {
+          setErrorMsg("Enter a valid date of birth (faculty age must be between 18 and 85 years).");
           return;
         }
         if (!validateNidOrBirthCert(teacherForm.nidNumber, "NID")) {
@@ -896,6 +999,14 @@ export default function RegisterPage() {
           setErrorMsg(
             "Please provide an emergency contact number and present address."
           );
+          return;
+        }
+        if (!validateBdPhone(teacherForm.emergencyPhone)) {
+          setErrorMsg("Please enter a valid 11-digit Bangladesh emergency mobile number.");
+          return;
+        }
+        if (!validateAddress(teacherForm.presentAddress)) {
+          setErrorMsg("Please enter a complete present address (House, Road, Area, District).");
           return;
         }
       } else if (innerStep === 4) {
@@ -924,8 +1035,20 @@ export default function RegisterPage() {
           );
           return;
         }
+        if (!validatePassingYear(teacherForm.undergradYear)) {
+          setErrorMsg("Undergraduate passing year must be a valid 4-digit year.");
+          return;
+        }
         if (!validateCgpa4(teacherForm.undergradCgpa)) {
-          setErrorMsg("Undergraduate CGPA must be a valid number between 0.00 and 4.00.");
+          setErrorMsg("Undergraduate CGPA must be a valid number between 1.00 and 4.00.");
+          return;
+        }
+        if (teacherForm.postgradYear.trim() && !validatePassingYear(teacherForm.postgradYear)) {
+          setErrorMsg("Postgraduate passing year must be a valid 4-digit year.");
+          return;
+        }
+        if (teacherForm.postgradCgpa.trim() && !validateCgpa4(teacherForm.postgradCgpa)) {
+          setErrorMsg("Postgraduate CGPA must be a valid number between 1.00 and 4.00.");
           return;
         }
         if (!teacherForm.cvFilename.trim() || !teacherForm.certificateFilename.trim()) {
@@ -959,12 +1082,9 @@ export default function RegisterPage() {
       (!isGoogleOAuth && !resubmittingProfile) ||
       (isGoogleOAuth && !resubmittingProfile && setOAuthPassword);
     if (wantsPassword) {
-      const hasMinLen = password.length >= 8;
-      const hasNum = /\d/.test(password);
-      const hasUpper = /[A-Z]/.test(password);
-      if (!hasMinLen || !hasNum || !hasUpper) {
+      if (!validateStrongPassword(password)) {
         setErrorMsg(
-          "Password must be at least 8 characters and include a number and a capital letter."
+          "Password must be at least 8 characters and include an uppercase letter, a lowercase letter, and a number."
         );
         return;
       }
@@ -2021,8 +2141,9 @@ export default function RegisterPage() {
                                 <ul className="mt-2 space-y-1 text-xs">
                                   {[
                                     { label: "At least 8 characters", ok: password.length >= 8 },
+                                    { label: "Contains an uppercase letter", ok: /[A-Z]/.test(password) },
+                                    { label: "Contains a lowercase letter", ok: /[a-z]/.test(password) },
                                     { label: "Contains a number", ok: /\d/.test(password) },
-                                    { label: "Contains a capital letter", ok: /[A-Z]/.test(password) },
                                   ].map((rule) => (
                                     <li
                                       key={rule.label}

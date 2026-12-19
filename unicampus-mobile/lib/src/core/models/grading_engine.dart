@@ -416,13 +416,14 @@ class GradingEngine {
     var failedCount = 0;
 
     for (final s in subjects) {
-      final gp = sanitizeFinite(s.gpa).clamp(0.0, 4.0);
+      final rawGp = sanitizeFinite(s.gpa).clamp(0.0, 4.0);
+      final gp = s.passedComponents ? rawGp : 0.0;
       final safeCr = sanitizeFinite(s.credits, fallback: 0.0);
       final cr = safeCr >= 0 ? safeCr : 0.0;
       weightedSum += gp * cr;
       creditSum += cr;
       gpSum += gp;
-      if (gp <= 0 || s.letterGrade == 'F' || !s.passedComponents) {
+      if (cr > 0 && (gp <= 0 || s.letterGrade == 'F' || !s.passedComponents)) {
         failedCount++;
       }
     }
@@ -444,6 +445,30 @@ class GradingEngine {
       totalMarks: totalMarks,
       compulsoryCount: subjects.length,
     );
+  }
+
+  /// Maps a numeric GPA back to its canonical BD letter grade (`A+`, `A`, ...).
+  static String letterGradeFromGpa(double gp, {required bool isGpa5}) {
+    final val = sanitizeFinite(gp);
+    if (isGpa5) {
+      if (val >= 5.0) return 'A+';
+      if (val >= 4.0) return 'A';
+      if (val >= 3.5) return 'A-';
+      if (val >= 3.0) return 'B';
+      if (val >= 2.0) return 'C';
+      if (val >= 1.0) return 'D';
+      return 'F';
+    }
+    if (val >= 4.0) return 'A+';
+    if (val >= 3.75) return 'A';
+    if (val >= 3.50) return 'A-';
+    if (val >= 3.25) return 'B+';
+    if (val >= 3.00) return 'B';
+    if (val >= 2.75) return 'B-';
+    if (val >= 2.50) return 'C+';
+    if (val >= 2.25) return 'C';
+    if (val >= 2.00) return 'D';
+    return 'F';
   }
 
   static BdCombinedGpaSummary calculateSummaryByScale(

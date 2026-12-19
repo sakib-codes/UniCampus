@@ -47,8 +47,19 @@ class _LoginScreenState extends State<LoginScreen> {
             if (!mounted) return;
             if (state == AuthGateState.authenticated) {
               _navigateToPortal();
-            } else if (state == AuthGateState.notFound ||
-                state == AuthGateState.pendingApproval ||
+            } else if (state == AuthGateState.notFound) {
+              final auth = AuthController.instance;
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(
+                  builder: (_) => RegisterScreen(
+                    initialEmail: auth.oauthUnregisteredEmail,
+                    initialName: auth.oauthUnregisteredName,
+                    isOAuthRegistration: true,
+                  ),
+                ),
+                (_) => false,
+              );
+            } else if (state == AuthGateState.pendingApproval ||
                 state == AuthGateState.rejected) {
               Navigator.of(context).pushAndRemoveUntil(
                 MaterialPageRoute(

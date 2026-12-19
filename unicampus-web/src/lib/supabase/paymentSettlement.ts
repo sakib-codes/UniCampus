@@ -740,3 +740,72 @@ export async function settleVerifiedStudentPayment(
     financialHoldCleared,
   };
 }
+
+export interface SettleIdCardReissueParams {
+  idCardRequestId: string;
+  transactionId: string;
+  amount: number;
+  gateway: "Moneybag" | "bKash" | "SSLCommerz";
+}
+
+/**
+ * Server-only idempotent settlement for ID card reissue requests paid via a
+ * verified gateway callback or webhook.
+ */
+export async function settleVerifiedIdCardReissuePayment(
+  params: SettleIdCardReissueParams
+): Promise<{ updated: boolean; alreadyPaid: boolean }> {
+  const reqId = params.idCardRequestId.trim();
+  if (!reqId) return { updated: false, alreadyPaid: false };
+  if (!isSupabaseConfigured()) return { updated: false, alreadyPaid: false };
+
+  const adminClient = getSupabaseServerClient();
+  if (!adminClient) {
+    throw new Error("Supabase server client is unavailable for ID card settlement.");
+  }
+
+  const { data: existing, error: fetchErr } = await adminClient
+    .from("id_card_requests")
+    .select("id, payment_status, status, fee_amount")
+    .eq("id", reqId)
+    .maybeSingle();
+
+  if (fetchErr) {
+    throw new Error(`Failed to fetch ID card request ${reqId}: ${fetchErr.message}`);
+  }
+  if (!existing) {
+    throw new Error(`ID card request ${reqId} not found.`);
+  }
+
+  if (
+    String(existing.payment_status || "").toLowerCase() === "paid" &&
+    String(existing.status || "").toLowerCase() !== "payment_pending"
+  ) {
+    return { updated: false, alreadyPaid: true };
+  }
+
+  const expectedFee = Number(existing.fee_amount || 0);
+  if (expectedFee > 0 && params.amount + 0.01 < expectedFee) {
+    throw new Error(
+      `Verified amount (${params.amount}) is below ID card reissue fee (${expectedFee}).`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const { error: updateErr } = await adminClient
+    .from("id_card_requests")
+    .update({
+      payment_status: "paid",
+      payment_method: params.gateway,
+      payment_trx_id: params.transactionId,
+      status: "queued_for_print",
+      updated_at: nowIso,
+    })
+    .eq("id", reqId);
+
+  if (updateErr) {
+    throw new Error(`Failed to settle ID card request ${reqId}: ${updateErr.message}`);
+  }
+
+  return { updated: true, alreadyPaid: false };
+}

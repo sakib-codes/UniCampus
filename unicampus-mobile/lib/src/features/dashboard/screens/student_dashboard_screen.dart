@@ -209,7 +209,6 @@ class StudentDashboardScreen extends StatefulWidget {
 
     final gradedEntries = <BdSubjectScoreEntry>[];
     final termGroups = <String, List<BdSubjectScoreEntry>>{};
-    var earnedCredits = 0.0;
     for (final g in grades) {
       final isSubmitted = g['is_submitted'] == true || g['isSubmitted'] == true;
       if (!isSubmitted) continue;
@@ -252,7 +251,12 @@ class StudentDashboardScreen extends StatefulWidget {
           g['total'] ?? g['total_marks'] ?? g['marks'],
         ),
         gpa: gp,
-        letterGrade: letter.isNotEmpty ? letter : (gp <= 0 ? 'F' : ''),
+        letterGrade: letter.isNotEmpty
+            ? letter
+            : GradingEngine.letterGradeFromGpa(
+                gp,
+                isGpa5: gradingScale == 'gpa_5',
+              ),
         isOptionalSubject: g['is_optional_subject'] == true,
         passedComponents: passedComponents,
         credits: cr,
@@ -275,13 +279,36 @@ class StudentDashboardScreen extends StatefulWidget {
       }
       final termKey = '$semPart::$termPart';
       termGroups.putIfAbsent(termKey, () => <BdSubjectScoreEntry>[]).add(entry);
+    }
 
-      if (gp > 0 && letter != 'F' && passedComponents) {
-        earnedCredits += cr;
+    // Deduplicate retakes / grade improvements by normalized course code (keep best GP attempt).
+    final bestAttemptByCode = <String, BdSubjectScoreEntry>{};
+    for (final entry in gradedEntries) {
+      final normCode =
+          entry.courseCode.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
+      final key = normCode.isEmpty
+          ? entry.courseTitle.trim().toUpperCase()
+          : normCode;
+      final prev = bestAttemptByCode[key];
+      if (prev == null) {
+        bestAttemptByCode[key] = entry;
+      } else {
+        final prevEff = prev.passedComponents ? prev.gpa : 0.0;
+        final nextEff = entry.passedComponents ? entry.gpa : 0.0;
+        if (nextEff >= prevEff) {
+          bestAttemptByCode[key] = entry;
+        }
+      }
+    }
+    final dedupedEntries = bestAttemptByCode.values.toList();
+    var earnedCredits = 0.0;
+    for (final entry in dedupedEntries) {
+      if (entry.gpa > 0 && entry.letterGrade != 'F' && entry.passedComponents) {
+        earnedCredits += entry.credits >= 0 ? entry.credits : 0.0;
       }
     }
 
-    if (gradedEntries.isEmpty) {
+    if (dedupedEntries.isEmpty) {
       return (cgpa: fallbackCgpa, earnedCredits: 0.0);
     }
     if (gradingScale == 'gpa_5') {
@@ -297,7 +324,7 @@ class StudentDashboardScreen extends StatefulWidget {
       return (cgpa: finalGpa, earnedCredits: earnedCredits);
     }
     final summary = GradingEngine.calculateSummaryByScale(
-      gradedEntries,
+      dedupedEntries,
       scale: gradingScale,
     );
     return (cgpa: summary.finalGpa, earnedCredits: earnedCredits);

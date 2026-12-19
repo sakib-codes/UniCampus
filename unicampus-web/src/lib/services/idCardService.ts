@@ -92,6 +92,7 @@ export const ID_CARD_STATUS_OPTIONS: {
   value: IdCardWorkflowStatus;
   label: string;
 }[] = [
+  { value: "payment_pending", label: "Payment Pending" },
   { value: "queued_for_print", label: "Queued for Print" },
   { value: "printing", label: "Printing in Progress" },
   { value: "ready_for_pickup", label: "Ready for Pickup" },
@@ -304,11 +305,17 @@ export const idCardService = {
     const now = new Date().toISOString();
     const list = readStorage();
     let updated: IdCardRequest | null = null;
+    let shouldMarkPaid = false;
     const next = list.map((item) => {
       if (item.id !== requestId) return item;
+      shouldMarkPaid =
+        item.requestType === "reissue" &&
+        item.paymentStatus === "pending" &&
+        status !== "payment_pending";
       updated = {
         ...item,
         status,
+        paymentStatus: shouldMarkPaid ? "paid" : item.paymentStatus,
         handledBy: handledBy || item.handledBy,
         updatedAt: now,
       };
@@ -316,9 +323,58 @@ export const idCardService = {
     });
     if (updated) {
       writeStorage(next);
-      void this._persistStatusUpdate(requestId, status, handledBy, now);
+      void this._persistStatusUpdate(
+        requestId,
+        status,
+        handledBy,
+        now,
+        shouldMarkPaid
+      );
     }
     return updated;
+  },
+
+  async updateStatusAsync(
+    requestId: string,
+    status: IdCardWorkflowStatus,
+    handledBy?: string
+  ): Promise<{ ok: boolean; request: IdCardRequest | null; error?: string }> {
+    const now = new Date().toISOString();
+    const list = readStorage();
+    let updated: IdCardRequest | null = null;
+    let shouldMarkPaid = false;
+    const next = list.map((item) => {
+      if (item.id !== requestId) return item;
+      shouldMarkPaid =
+        item.requestType === "reissue" &&
+        item.paymentStatus === "pending" &&
+        status !== "payment_pending";
+      updated = {
+        ...item,
+        status,
+        paymentStatus: shouldMarkPaid ? "paid" : item.paymentStatus,
+        handledBy: handledBy || item.handledBy,
+        updatedAt: now,
+      };
+      return updated;
+    });
+    if (!updated) {
+      return { ok: false, request: null, error: "ID card request not found." };
+    }
+
+    const persistRes = await this._persistStatusUpdate(
+      requestId,
+      status,
+      handledBy,
+      now,
+      shouldMarkPaid
+    );
+    if (!persistRes.ok) {
+      return { ok: false, request: null, error: persistRes.error };
+    }
+
+    writeStorage(next);
+    return { ok: true, request: updated };
   },
 
   async _persistInsert(record: IdCardRequest): Promise<void> {
@@ -365,21 +421,40 @@ export const idCardService = {
     requestId: string,
     status: IdCardWorkflowStatus,
     handledBy: string | undefined,
-    updatedAt: string
-  ): Promise<void> {
+    updatedAt: string,
+    markPaid = false
+  ): Promise<{ ok: boolean; error?: string }> {
     const client = getSupabaseClient();
-    if (!client) return;
+    if (!client) return { ok: true };
     try {
-      await client
+      const payload: Record<string, unknown> = {
+        status,
+        handled_by: handledBy ?? null,
+        updated_at: updatedAt,
+      };
+      if (markPaid) {
+        payload.payment_status = "paid";
+      }
+      const { data, error } = await client
         .from("id_card_requests")
-        .update({
-          status,
-          handled_by: handledBy ?? null,
-          updated_at: updatedAt,
-        })
-        .eq("id", requestId);
-    } catch {
-      // Local fallback already persisted
+        .update(payload)
+        .eq("id", requestId)
+        .select("id, status, payment_status");
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+      if (!data || data.length === 0) {
+        return {
+          ok: false,
+          error: "Permission denied or request not found in database.",
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Database update failed.",
+      };
     }
   },
 };

@@ -89,6 +89,8 @@ class RegisterPaymentStep extends StatelessWidget {
           label: 'Transaction ID (TrxID) / Slip No. *',
           hintText: 'e.g. BKH89A42K1',
           controller: trxController,
+          autofocus: true,
+          textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 16),
         AuthTextField(
@@ -96,6 +98,8 @@ class RegisterPaymentStep extends StatelessWidget {
           hintText: 'e.g. 15000',
           controller: amountController,
           keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => onContinue(),
         ),
         const SizedBox(height: 16),
         Text(

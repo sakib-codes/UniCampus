@@ -8,6 +8,7 @@ import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_academic_id_card.dart';
 import '../../../widgets/common/uc_avatar.dart';
+import '../../../widgets/common/uc_avatar_crop_screen.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
@@ -136,35 +137,34 @@ class _ProfileScreenState extends State<ProfileScreen>
     if (picked == null || !mounted) return;
 
     final supabase = SupabaseService.instance;
+    final rawBytes = await supabase.readPlatformFileBytes(picked);
+    if (!mounted) return;
+    if (rawBytes == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not read selected image.')),
+      );
+      return;
+    }
+
+    final croppedBytes = await UcAvatarCropScreen.crop(context, rawBytes);
+    if (croppedBytes == null || !mounted) return;
+
     if (!supabase.isLiveMode || supabase.client == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Selected photo "${picked.name}" (Demo Mode)')),
+        SnackBar(
+          content: Text('Adjusted photo "${picked.name}" (Demo Mode)'),
+        ),
       );
       return;
     }
 
     setState(() => _isUploadingAvatar = true);
     try {
-      final bytes = await supabase.readPlatformFileBytes(picked);
-      if (bytes == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Could not read selected image.')),
-          );
-        }
-        return;
-      }
-      final ext = (picked.extension ?? 'jpg').toLowerCase();
-      final contentType = switch (ext) {
-        'png' => 'image/png',
-        'webp' => 'image/webp',
-        _ => 'image/jpeg',
-      };
       final url = await supabase.uploadFile(
         bucket: SupabaseService.bucketAvatars,
-        path: 'avatar_${DateTime.now().millisecondsSinceEpoch}.$ext',
-        bytes: bytes,
-        contentType: contentType,
+        path: 'avatar_${DateTime.now().millisecondsSinceEpoch}.png',
+        bytes: croppedBytes,
+        contentType: 'image/png',
       );
       if (url != null) {
         await supabase.updateProfile(user.id, {'avatar_url': url});

@@ -181,8 +181,18 @@ export const ThreadInfoDrawer = memo(function ThreadInfoDrawer({
             <p className="text-xs text-fg-muted mt-0.5 max-w-[240px]">
               {activeConv.role}
             </p>
-            <span className="inline-flex items-center gap-1.5 mt-2 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-success-light text-success">
-              <span className="w-1.5 h-1.5 rounded-full bg-success" />
+            <span
+              className={`inline-flex items-center gap-1.5 mt-2 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                activeConv.isOnline
+                  ? "bg-success-light text-success"
+                  : "bg-surface-2 text-fg-muted"
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  activeConv.isOnline ? "bg-success" : "bg-fg-subtle"
+                }`}
+              />
               {activeConv.isOnline ? "Active Now" : "Offline"}
             </span>
           </div>

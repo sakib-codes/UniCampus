@@ -5,7 +5,10 @@ import {
   verifyMoneybagWebhookSignature,
 } from "@/lib/payments/moneybag";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
-import { settleVerifiedStudentPayment } from "@/lib/supabase/paymentSettlement";
+import {
+  settleVerifiedIdCardReissuePayment,
+  settleVerifiedStudentPayment,
+} from "@/lib/supabase/paymentSettlement";
 
 // Bounded in-memory event ID deduplication for webhook retries
 const processedEventIds = new Set<string>();
@@ -95,31 +98,44 @@ export async function POST(req: NextRequest) {
         : {};
 
     if (isSupabaseConfigured() && process.env.SUPABASE_SERVICE_ROLE_KEY) {
-      await settleVerifiedStudentPayment({
-        transactionId: verified.transactionId,
-        gateway: "Moneybag",
-        amount: verified.amount,
-        invoiceUuid:
-          typeof metadata.invoice_uuid === "string" ? metadata.invoice_uuid : null,
-        invoiceNo:
-          typeof metadata.invoice_no === "string" ? metadata.invoice_no : null,
-        existingPaymentId:
-          typeof metadata.existing_payment_id === "string"
-            ? metadata.existing_payment_id
-            : null,
-        studentProfileId:
-          typeof metadata.student_profile_id === "string"
-            ? metadata.student_profile_id
-            : null,
-        studentId:
-          typeof metadata.student_id === "string" ? metadata.student_id : null,
-        semesterName:
-          typeof metadata.semester_name === "string" ? metadata.semester_name : null,
-        departmentName:
-          typeof metadata.department_name === "string"
-            ? metadata.department_name
-            : null,
-      });
+      const idCardRequestId =
+        typeof metadata.id_card_request_id === "string"
+          ? metadata.id_card_request_id.trim()
+          : "";
+      if (idCardRequestId) {
+        await settleVerifiedIdCardReissuePayment({
+          idCardRequestId,
+          transactionId: verified.transactionId,
+          amount: verified.amount,
+          gateway: "Moneybag",
+        });
+      } else {
+        await settleVerifiedStudentPayment({
+          transactionId: verified.transactionId,
+          gateway: "Moneybag",
+          amount: verified.amount,
+          invoiceUuid:
+            typeof metadata.invoice_uuid === "string" ? metadata.invoice_uuid : null,
+          invoiceNo:
+            typeof metadata.invoice_no === "string" ? metadata.invoice_no : null,
+          existingPaymentId:
+            typeof metadata.existing_payment_id === "string"
+              ? metadata.existing_payment_id
+              : null,
+          studentProfileId:
+            typeof metadata.student_profile_id === "string"
+              ? metadata.student_profile_id
+              : null,
+          studentId:
+            typeof metadata.student_id === "string" ? metadata.student_id : null,
+          semesterName:
+            typeof metadata.semester_name === "string" ? metadata.semester_name : null,
+          departmentName:
+            typeof metadata.department_name === "string"
+              ? metadata.department_name
+              : null,
+        });
+      }
     }
 
     return NextResponse.json({ received: true, verified: true });

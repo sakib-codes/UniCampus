@@ -246,7 +246,8 @@ export async function POST(req: NextRequest) {
       class_roll:
         typeof payload.class_roll === "number" &&
         Number.isInteger(payload.class_roll) &&
-        payload.class_roll > 0
+        payload.class_roll > 0 &&
+        payload.class_roll <= 2147483647
           ? payload.class_roll
           : null,
       undergrad_dossier: uploaded.undergradDossier,

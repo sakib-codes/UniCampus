@@ -177,6 +177,9 @@ class _AdminIdCardsScreenState extends State<AdminIdCardsScreen> {
         requestId: req.id,
         status: nextStatus,
         handledBy: actorName,
+        markPaid: req.requestType == 'reissue' &&
+            req.paymentStatus == 'pending' &&
+            nextStatus != 'payment_pending',
       );
       await supabase.insertAuditLog({
         'category': 'Snapshot',

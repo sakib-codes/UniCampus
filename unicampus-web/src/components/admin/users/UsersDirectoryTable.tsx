@@ -1,6 +1,7 @@
 "use client";
 
-import React from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Shield,
@@ -15,7 +16,26 @@ import {
   CreditCard,
   FileSearch,
   Trash2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
+
+function getPaginationItems(
+  currentPage: number,
+  totalPages: number
+): (number | "ellipsis-start" | "ellipsis-end")[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const items: (number | "ellipsis-start" | "ellipsis-end")[] = [1];
+  const windowStart = Math.max(2, currentPage - 1);
+  const windowEnd = Math.min(totalPages - 1, currentPage + 1);
+  if (windowStart > 2) items.push("ellipsis-start");
+  for (let p = windowStart; p <= windowEnd; p++) items.push(p);
+  if (windowEnd < totalPages - 1) items.push("ellipsis-end");
+  items.push(totalPages);
+  return items;
+}
 import { Badge, Button, Collapse } from "@/components/ui";
 import type { UserRecord } from "./usersData";
 
@@ -57,9 +77,52 @@ const UserTableRow = React.memo(function UserTableRow({
   currentUserEmail,
 }: UserRowProps) {
   const reduceMotion = useReducedMotion();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [menuPos, setMenuPos] = useState<{
+    top?: number;
+    bottom?: number;
+    right: number;
+    openUpward: boolean;
+  } | null>(null);
   const isSelf =
     Boolean(currentUserEmail) &&
     user.email.toLowerCase() === (currentUserEmail || "").toLowerCase();
+
+  const updateMenuPos = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+    const margin = 8;
+    const gap = 6;
+    const estimatedH = 340;
+    const spaceBelow = viewportH - rect.bottom - margin - gap;
+    const spaceAbove = rect.top - margin - gap;
+    const shouldFlip = openUpward || (spaceBelow < estimatedH && spaceAbove > spaceBelow);
+    const right = Math.max(margin, Math.min(viewportW - rect.right, viewportW - 240 - margin));
+    setMenuPos({
+      top: shouldFlip ? undefined : rect.bottom + gap,
+      bottom: shouldFlip ? viewportH - rect.top + gap : undefined,
+      right,
+      openUpward: shouldFlip,
+    });
+  }, [openUpward]);
+
+  useLayoutEffect(() => {
+    if (!canManage || !isPopoverOpen) return;
+    updateMenuPos();
+  }, [canManage, isPopoverOpen, updateMenuPos]);
+
+  useEffect(() => {
+    if (!canManage || !isPopoverOpen) return;
+    window.addEventListener("resize", updateMenuPos);
+    window.addEventListener("scroll", updateMenuPos, true);
+    return () => {
+      window.removeEventListener("resize", updateMenuPos);
+      window.removeEventListener("scroll", updateMenuPos, true);
+    };
+  }, [canManage, isPopoverOpen, updateMenuPos]);
 
   return (
     <tr
@@ -178,6 +241,7 @@ const UserTableRow = React.memo(function UserTableRow({
 
           {canManage && (
             <button
+              ref={triggerRef}
               type="button"
               data-action-trigger="true"
               onClick={() => onTogglePopover(user.profileId)}
@@ -194,25 +258,43 @@ const UserTableRow = React.memo(function UserTableRow({
           )}
         </div>
 
-        <AnimatePresence>
-          {canManage && isPopoverOpen && (
-            <motion.div
-              ref={popoverRef}
-              data-action-menu="true"
-              role="menu"
-              aria-label={`Actions for ${user.name}`}
-              initial={reduceMotion ? { opacity: 1 } : { opacity: 0, scale: 0.96, y: openUpward ? 6 : -6 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={
-                reduceMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, scale: 0.96, y: openUpward ? 4 : -4, transition: { duration: 0.12, ease: "easeIn" } }
-              }
-              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-              className={`absolute right-4 ${
-                openUpward ? "bottom-12 origin-bottom-right" : "top-12 origin-top-right"
-              } w-60 bg-surface border border-line rounded-2xl shadow-lg p-1.5 z-50 text-left`}
-            >
+        {typeof document !== "undefined"
+          ? createPortal(
+              <AnimatePresence>
+                {canManage && isPopoverOpen && menuPos && (
+                  <motion.div
+                    ref={popoverRef}
+                    data-action-menu="true"
+                    role="menu"
+                    aria-label={`Actions for ${user.name}`}
+                    initial={
+                      reduceMotion
+                        ? { opacity: 1 }
+                        : { opacity: 0, scale: 0.96, y: menuPos.openUpward ? 6 : -6 }
+                    }
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={
+                      reduceMotion
+                        ? { opacity: 0 }
+                        : {
+                            opacity: 0,
+                            scale: 0.96,
+                            y: menuPos.openUpward ? 4 : -4,
+                            transition: { duration: 0.12, ease: "easeIn" },
+                          }
+                    }
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                    style={{
+                      position: "fixed",
+                      top: menuPos.top,
+                      bottom: menuPos.bottom,
+                      right: menuPos.right,
+                      maxHeight: "min(420px, calc(100vh - 16px))",
+                    }}
+                    className={`w-60 overflow-y-auto bg-surface border border-line rounded-2xl shadow-lg p-1.5 z-[120] text-left ${
+                      menuPos.openUpward ? "origin-bottom-right" : "origin-top-right"
+                    }`}
+                  >
               <div className="px-2.5 py-2 text-xs font-sans text-fg-muted border-b border-line mb-1 flex items-center justify-between gap-2">
                 <span className="font-medium">User Actions</span>
                 <span className="font-mono text-xs text-brand font-semibold truncate">
@@ -345,9 +427,12 @@ const UserTableRow = React.memo(function UserTableRow({
                   )}
                 </>
               )}
-            </motion.div>
-          )}
-        </AnimatePresence>
+                  </motion.div>
+                )}
+              </AnimatePresence>,
+              document.body
+            )
+          : null}
       </td>
     </tr>
   );
@@ -711,44 +796,62 @@ export function UsersDirectoryTable({
             {totalFilteredCount}
           </span>{" "}
           {totalFilteredCount === 1 ? "account" : "accounts"}
-          {statusSummary ? <span className="ml-2 text-fg-subtle">• {statusSummary}</span> : null}
+          {statusSummary ? (
+            <span className="ml-2 text-fg-muted">• {statusSummary}</span>
+          ) : null}
         </div>
 
         {totalPages > 1 ? (
-          <div className="flex items-center gap-1.5 font-sans tabular-nums flex-wrap justify-center">
+          <nav
+            aria-label="Pagination"
+            className="flex items-center gap-1.5 font-sans tabular-nums flex-wrap justify-center"
+          >
             <button
               type="button"
               disabled={safePage <= 1}
               onClick={() => onPageChange(Math.max(1, safePage - 1))}
-              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-surface border border-line text-fg-muted hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="h-9 px-3 gap-1 inline-flex items-center justify-center rounded-lg border border-line bg-surface text-fg-muted hover:text-fg hover:bg-surface-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer text-xs leading-none font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
-              &lt; Prev
+              <ChevronLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Prev</span>
             </button>
 
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
-              <button
-                key={page}
-                type="button"
-                onClick={() => onPageChange(page)}
-                className={`min-w-[36px] min-h-[36px] rounded-lg text-xs font-semibold flex items-center justify-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
-                  page === safePage
-                    ? "bg-brand text-on-brand"
-                    : "bg-surface border border-line text-fg-muted hover:text-fg"
-                }`}
-              >
-                {page}
-              </button>
-            ))}
+            {getPaginationItems(safePage, totalPages).map((item) =>
+              typeof item === "number" ? (
+                <button
+                  key={item}
+                  type="button"
+                  aria-current={item === safePage ? "page" : undefined}
+                  onClick={() => onPageChange(item)}
+                  className={`w-9 h-9 inline-flex items-center justify-center rounded-lg border text-xs leading-none cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                    item === safePage
+                      ? "bg-brand border-brand text-on-brand font-semibold"
+                      : "bg-surface border-line text-fg-muted hover:text-fg hover:bg-surface-2 font-medium"
+                  }`}
+                >
+                  {item}
+                </button>
+              ) : (
+                <span
+                  key={item}
+                  aria-hidden="true"
+                  className="w-7 h-9 inline-flex items-center justify-center text-fg-muted text-xs select-none"
+                >
+                  …
+                </span>
+              )
+            )}
 
             <button
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
-              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-surface border border-line text-fg-muted hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+              className="h-9 px-3 gap-1 inline-flex items-center justify-center rounded-lg border border-line bg-surface text-fg-muted hover:text-fg hover:bg-surface-2 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer text-xs leading-none font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
             >
-              Next &gt;
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             </button>
-          </div>
+          </nav>
         ) : (
           <span className="text-[11px] text-fg-muted">Synced live with Supabase</span>
         )}

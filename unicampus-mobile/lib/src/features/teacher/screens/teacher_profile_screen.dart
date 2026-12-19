@@ -7,6 +7,7 @@ import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
+import '../../../widgets/common/uc_avatar_crop_screen.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
@@ -323,6 +324,20 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
         return;
       }
 
+      final rawBytes = await supabase.readPlatformFileBytes(picked);
+      if (!mounted) return;
+      if (rawBytes == null) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('Could not read selected image.')),
+          );
+        return;
+      }
+
+      final croppedBytes = await UcAvatarCropScreen.crop(context, rawBytes);
+      if (croppedBytes == null || !mounted) return;
+
       if (!supabase.isLiveMode) {
         final updated =
             _user.copyWith(avatarUrl: 'demo-avatar://${picked.name}');
@@ -337,14 +352,19 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
           ..showSnackBar(
             SnackBar(
               content:
-                  Text('Updated profile photo (${picked.name}) in Demo Mode.'),
+                  Text('Adjusted profile photo (${picked.name}) in Demo Mode.'),
             ),
           );
         return;
       }
 
       try {
-        final url = await supabase.uploadAvatarFromFile(picked);
+        final url = await supabase.uploadFile(
+          bucket: SupabaseService.bucketAvatars,
+          path: 'avatar_${DateTime.now().millisecondsSinceEpoch}.png',
+          bytes: croppedBytes,
+          contentType: 'image/png',
+        );
         if (url != null) {
           final uid = supabase.currentUser?.id ?? _user.id;
           await supabase.updateFacultyProfile(

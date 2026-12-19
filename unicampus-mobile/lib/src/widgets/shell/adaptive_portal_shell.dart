@@ -4,10 +4,10 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/models/mock_data.dart';
 import '../../core/models/user_role.dart';
+import '../../core/services/presence_realtime_service.dart';
 import '../../core/services/supabase_service.dart';
 import '../../core/services/push_notification_service.dart';
 import '../../core/theme.dart';
@@ -305,7 +305,8 @@ class AdaptivePortalShell extends StatefulWidget {
   State<AdaptivePortalShell> createState() => _AdaptivePortalShellState();
 }
 
-class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
+class _AdaptivePortalShellState extends State<AdaptivePortalShell>
+    with WidgetsBindingObserver {
   int _currentTabIndex = 0;
   UserRole? _hydratedRole;
   final Set<int> _hydratedTabs = <int>{0};
@@ -319,14 +320,20 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
   StreamSubscription<List<Map<String, dynamic>>>? _attendanceSub;
   StreamSubscription<List<Map<String, dynamic>>>? _profilesSub;
   StreamSubscription<Map<String, dynamic>?>? _settingsSub;
-  RealtimeChannel? _presenceChannel;
   final Set<String> _seenNoticeIds = <String>{};
   bool _noticesHydrated = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initRealtimeBadges();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final inForeground = state == AppLifecycleState.resumed;
+    PresenceRealtimeService.instance.setAppInForeground(inForeground);
   }
 
   void _initRealtimeBadges() {
@@ -408,17 +415,11 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
         },
         onNotificationTapped: _handleNotificationTap,
       );
-      // Track real online presence on the shared `unicampus-presence` channel
-      final presence = supabase.client?.channel('unicampus-presence');
-      _presenceChannel = presence;
-      presence?.subscribe((status, [_]) async {
-        if (status == RealtimeSubscribeStatus.subscribed) {
-          await presence.track({
-            'user_id': uid,
-            'online_at': DateTime.now().toIso8601String(),
-          });
-        }
-      });
+      // Track & listen to real online presence on the shared `unicampus-presence` channel
+      PresenceRealtimeService.instance.connect(
+        userId: uid,
+        status: AuthController.instance.presenceStatus,
+      );
       _messagesSub = supabase.streamDirectMessages(uid).listen((rows) {
         final unreadCount = rows
             .where((r) => r['recipient_id'] == uid && r['is_read'] != true)
@@ -590,20 +591,13 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _noticesSub?.cancel();
     _messagesSub?.cancel();
     _attendanceSub?.cancel();
     _profilesSub?.cancel();
     _settingsSub?.cancel();
-    final presence = _presenceChannel;
-    _presenceChannel = null;
-    if (presence != null) {
-      unawaited(() async {
-        try {
-          await SupabaseService.instance.client?.removeChannel(presence);
-        } catch (_) {}
-      }());
-    }
+    unawaited(PresenceRealtimeService.instance.disconnect());
     if (SupabaseService.instance.isLiveMode) {
       unawaited(PushNotificationService.instance.stop());
       CallSignalingService.instance.stopListeningForIncomingCalls();

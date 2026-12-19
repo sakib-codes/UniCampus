@@ -16,6 +16,7 @@ class RegisterIdentityStep extends StatelessWidget {
   final ValueChanged<String> onBloodGroupChanged;
   final String religion;
   final ValueChanged<String> onReligionChanged;
+  final TextEditingController? nationalityController;
   final String idDocumentType;
   final ValueChanged<String> onIdDocumentTypeChanged;
   final TextEditingController nidController;
@@ -37,6 +38,7 @@ class RegisterIdentityStep extends StatelessWidget {
     required this.onBloodGroupChanged,
     required this.religion,
     required this.onReligionChanged,
+    this.nationalityController,
     required this.idDocumentType,
     required this.onIdDocumentTypeChanged,
     required this.nidController,
@@ -212,6 +214,14 @@ class RegisterIdentityStep extends StatelessWidget {
             if (val != null) onReligionChanged(val);
           },
         ),
+        if (nationalityController != null) ...[
+          const SizedBox(height: 16),
+          AuthTextField(
+            label: 'Nationality',
+            hintText: 'e.g. Bangladeshi',
+            controller: nationalityController,
+          ),
+        ],
         const SizedBox(height: 16),
         if (isStudent) ...[
           AuthTextField(
@@ -234,6 +244,8 @@ class RegisterIdentityStep extends StatelessWidget {
               : '10, 13, or 17-digit NID number',
           controller: nidController,
           keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => onContinue(),
         ),
         const SizedBox(height: 16),
         RegisterFileRow(

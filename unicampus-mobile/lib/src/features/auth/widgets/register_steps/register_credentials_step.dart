@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/theme.dart';
 import '../../../../widgets/common/uc_button.dart';
+import '../../utils/registration_validators.dart';
 import '../auth_text_field.dart';
 import 'register_file_row.dart';
 
@@ -75,6 +76,7 @@ class RegisterCredentialsStep extends StatefulWidget {
   final ValueChanged<PlatformFile> onExtraDocPicked;
 
   final VoidCallback onContinue;
+  final ValueChanged<String>? onValidationError;
   final Widget footer;
 
   const RegisterCredentialsStep({
@@ -136,6 +138,7 @@ class RegisterCredentialsStep extends StatefulWidget {
     required this.extraDocFileName,
     required this.onExtraDocPicked,
     required this.onContinue,
+    this.onValidationError,
     required this.footer,
   });
 
@@ -170,6 +173,193 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
   String _studentTab = 'SSC';
   int _teacherTab = 0; // 0: Undergrad, 1: Postgrad, 2: CV & Docs
 
+  void _emitError(String msg) {
+    if (widget.onValidationError != null) {
+      widget.onValidationError!(msg);
+    } else {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  String? _validateTeacherUndergrad() {
+    if (widget.teachUgDegreeController.text.trim().length < 2) {
+      return 'Enter your undergraduate degree (e.g. B.Sc. in CSE).';
+    }
+    if (widget.teachUgUniController.text.trim().length < 2) {
+      return 'Enter your undergraduate university or institution.';
+    }
+    final yearErr = RegistrationValidators.validatePassingYear(
+      widget.teachUgYearController.text,
+      fieldLabel: 'Undergraduate passing year',
+    );
+    if (yearErr != null) return yearErr;
+    final cgpaErr = RegistrationValidators.validateCgpa4(
+      widget.teachUgCgpaController.text,
+      label: 'Undergraduate CGPA',
+    );
+    if (cgpaErr != null) return cgpaErr;
+    return null;
+  }
+
+  String? _validateTeacherPostgrad() {
+    final anyFilled = widget.teachPgDegreeController.text.trim().isNotEmpty ||
+        widget.teachPgUniController.text.trim().isNotEmpty ||
+        widget.teachPgYearController.text.trim().isNotEmpty ||
+        widget.teachPgCgpaController.text.trim().isNotEmpty;
+    if (!anyFilled) return null;
+    if (widget.teachPgDegreeController.text.trim().length < 2) {
+      return 'Enter your postgraduate degree title.';
+    }
+    if (widget.teachPgYearController.text.trim().isNotEmpty) {
+      final yearErr = RegistrationValidators.validatePassingYear(
+        widget.teachPgYearController.text,
+        fieldLabel: 'Postgraduate passing year',
+      );
+      if (yearErr != null) return yearErr;
+    }
+    if (widget.teachPgCgpaController.text.trim().isNotEmpty) {
+      final cgpaErr = RegistrationValidators.validateCgpa4(
+        widget.teachPgCgpaController.text,
+        label: 'Postgraduate CGPA',
+      );
+      if (cgpaErr != null) return cgpaErr;
+    }
+    return null;
+  }
+
+  String? _validateTeacherDocs() {
+    if (widget.cvFileName == null || widget.cvFileName!.trim().isEmpty) {
+      return 'Please upload your Academic CV / Resume.';
+    }
+    if (widget.certFileName == null || widget.certFileName!.trim().isEmpty) {
+      return 'Please upload your Highest Degree Certificate.';
+    }
+    return null;
+  }
+
+  void _handleTeacherContinue() {
+    if (_teacherTab == 0) {
+      final err = _validateTeacherUndergrad();
+      if (err != null) {
+        _emitError(err);
+        return;
+      }
+      setState(() => _teacherTab = 1);
+      return;
+    }
+    if (_teacherTab == 1) {
+      final err = _validateTeacherPostgrad();
+      if (err != null) {
+        _emitError(err);
+        return;
+      }
+      setState(() => _teacherTab = 2);
+      return;
+    }
+    final docsErr = _validateTeacherDocs();
+    if (docsErr != null) {
+      _emitError(docsErr);
+      return;
+    }
+    final ugErr = _validateTeacherUndergrad();
+    if (ugErr != null) {
+      setState(() => _teacherTab = 0);
+      _emitError(ugErr);
+      return;
+    }
+    final pgErr = _validateTeacherPostgrad();
+    if (pgErr != null) {
+      setState(() => _teacherTab = 1);
+      _emitError(pgErr);
+      return;
+    }
+    widget.onContinue();
+  }
+
+  String? _validateStudentExamTab(String tab) {
+    if (tab == 'SSC') {
+      final yearErr = RegistrationValidators.validatePassingYear(
+        widget.sscYearController.text,
+        fieldLabel: 'SSC passing year',
+      );
+      if (yearErr != null) return yearErr;
+      final rollErr = RegistrationValidators.validateBoardRoll(
+        widget.sscRollController.text,
+        exam: 'SSC',
+      );
+      if (rollErr != null) return rollErr;
+      final regErr = RegistrationValidators.validateBoardReg(
+        widget.sscRegController.text,
+        exam: 'SSC',
+      );
+      if (regErr != null) return regErr;
+      return RegistrationValidators.validateGpa5(
+        widget.sscGpaController.text,
+        exam: 'SSC',
+      );
+    }
+    if (tab == 'HSC') {
+      final yearErr = RegistrationValidators.validatePassingYear(
+        widget.hscYearController.text,
+        fieldLabel: 'HSC passing year',
+      );
+      if (yearErr != null) return yearErr;
+      final rollErr = RegistrationValidators.validateBoardRoll(
+        widget.hscRollController.text,
+        exam: 'HSC',
+      );
+      if (rollErr != null) return rollErr;
+      final regErr = RegistrationValidators.validateBoardReg(
+        widget.hscRegController.text,
+        exam: 'HSC',
+      );
+      if (regErr != null) return regErr;
+      return RegistrationValidators.validateGpa5(
+        widget.hscGpaController.text,
+        exam: 'HSC',
+      );
+    }
+    if (widget.studUgDegreeController.text.trim().length < 2) {
+      return 'Enter your undergraduate degree (e.g. B.Sc. in CSE).';
+    }
+    if (widget.studUgUniController.text.trim().length < 2) {
+      return 'Enter your undergraduate university or institution.';
+    }
+    final yearErr = RegistrationValidators.validatePassingYear(
+      widget.studUgYearController.text,
+      fieldLabel: 'Undergraduate passing year',
+    );
+    if (yearErr != null) return yearErr;
+    return RegistrationValidators.validateCgpa4(
+      widget.studUgCgpaController.text,
+      label: 'Undergraduate CGPA',
+    );
+  }
+
+  void _handleStudentContinue(List<String> tabs, String activeTab) {
+    final err = _validateStudentExamTab(activeTab);
+    if (err != null) {
+      _emitError(err);
+      return;
+    }
+    final currentIdx = tabs.indexOf(activeTab);
+    if (currentIdx >= 0 && currentIdx < tabs.length - 1) {
+      setState(() => _studentTab = tabs[currentIdx + 1]);
+      return;
+    }
+    for (final tab in tabs) {
+      final tabErr = _validateStudentExamTab(tab);
+      if (tabErr != null) {
+        setState(() => _studentTab = tab);
+        _emitError(tabErr);
+        return;
+      }
+    }
+    widget.onContinue();
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
@@ -199,71 +389,111 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
             ),
             child: Row(
               children: [
-                _tabBtn(colors, 'Undergrad *', _teacherTab == 0,
-                    () => setState(() => _teacherTab = 0)),
-                _tabBtn(colors, 'Postgrad', _teacherTab == 1,
-                    () => setState(() => _teacherTab = 1)),
-                _tabBtn(colors, 'CV / Docs *', _teacherTab == 2,
-                    () => setState(() => _teacherTab = 2)),
+                _tabBtn(
+                  colors,
+                  'Undergrad *',
+                  _teacherTab == 0,
+                  () => setState(() => _teacherTab = 0),
+                  done: _validateTeacherUndergrad() == null,
+                ),
+                _tabBtn(
+                  colors,
+                  'Postgrad',
+                  _teacherTab == 1,
+                  () => setState(() => _teacherTab = 1),
+                  done: widget.teachPgDegreeController.text.trim().isNotEmpty &&
+                      _validateTeacherPostgrad() == null,
+                ),
+                _tabBtn(
+                  colors,
+                  'CV / Docs *',
+                  _teacherTab == 2,
+                  () => setState(() => _teacherTab = 2),
+                  done: _validateTeacherDocs() == null,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 20),
-          if (_teacherTab == 0) ...[
-            AuthTextField(
-              label: 'Undergraduate Degree *',
-              hintText: 'e.g. B.Sc. in CSE',
-              controller: widget.teachUgDegreeController,
-            ),
-            const SizedBox(height: 12),
-            AuthTextField(
-              label: 'University *',
-              hintText: 'e.g. BUET / University of Dhaka',
-              controller: widget.teachUgUniController,
-            ),
-            const SizedBox(height: 12),
-            AuthTextField(
-              label: 'Passing Year *',
-              hintText: 'e.g. 2018',
-              controller: widget.teachUgYearController,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 12),
-            AuthTextField(
-              label: 'CGPA (Out of 4.00) *',
-              hintText: 'e.g. 3.85',
-              controller: widget.teachUgCgpaController,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-            ),
-          ] else if (_teacherTab == 1) ...[
-            AuthTextField(
-              label: 'Postgraduate Degree',
-              hintText: 'e.g. M.Sc. / M.A. / Ph.D.',
-              controller: widget.teachPgDegreeController,
-            ),
-            const SizedBox(height: 12),
-            AuthTextField(
-              label: 'University',
-              hintText: 'e.g. University of Dhaka',
-              controller: widget.teachPgUniController,
-            ),
-            const SizedBox(height: 12),
-            AuthTextField(
-              label: 'Passing Year',
-              hintText: 'e.g. 2021',
-              controller: widget.teachPgYearController,
-              keyboardType: TextInputType.number,
-            ),
-            const SizedBox(height: 12),
-            AuthTextField(
-              label: 'Postgraduate CGPA (Optional)',
-              hintText: 'e.g. 3.90',
-              controller: widget.teachPgCgpaController,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-            ),
-          ] else ...[
+          if (_teacherTab == 0)
+            Column(
+              key: const ValueKey('t_ug_tab'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AuthTextField(
+                  label: 'Undergraduate Degree *',
+                  hintText: 'e.g. B.Sc. in CSE',
+                  controller: widget.teachUgDegreeController,
+                  autofocus: true,
+                  textInputAction: TextInputAction.next,
+                ),
+                const SizedBox(height: 12),
+                AuthTextField(
+                  label: 'University *',
+                  hintText: 'e.g. BUET / University of Dhaka',
+                  controller: widget.teachUgUniController,
+                  textInputAction: TextInputAction.next,
+                ),
+                const SizedBox(height: 12),
+                AuthTextField(
+                  label: 'Passing Year *',
+                  hintText: 'e.g. 2018',
+                  controller: widget.teachUgYearController,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.next,
+                ),
+                const SizedBox(height: 12),
+                AuthTextField(
+                  label: 'CGPA (Out of 4.00) *',
+                  hintText: 'e.g. 3.85',
+                  controller: widget.teachUgCgpaController,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _handleTeacherContinue(),
+                ),
+              ],
+            )
+          else if (_teacherTab == 1)
+            Column(
+              key: const ValueKey('t_pg_tab'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AuthTextField(
+                  label: 'Postgraduate Degree',
+                  hintText: 'e.g. M.Sc. / M.A. / Ph.D.',
+                  controller: widget.teachPgDegreeController,
+                  autofocus: true,
+                  textInputAction: TextInputAction.next,
+                ),
+                const SizedBox(height: 12),
+                AuthTextField(
+                  label: 'University',
+                  hintText: 'e.g. University of Dhaka',
+                  controller: widget.teachPgUniController,
+                  textInputAction: TextInputAction.next,
+                ),
+                const SizedBox(height: 12),
+                AuthTextField(
+                  label: 'Passing Year',
+                  hintText: 'e.g. 2021',
+                  controller: widget.teachPgYearController,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.next,
+                ),
+                const SizedBox(height: 12),
+                AuthTextField(
+                  label: 'Postgraduate CGPA (Optional)',
+                  hintText: 'e.g. 3.90',
+                  controller: widget.teachPgCgpaController,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _handleTeacherContinue(),
+                ),
+              ],
+            )
+          else ...[
             RegisterFileRow(
               label: 'Academic CV / Resume',
               required: true,
@@ -293,9 +523,9 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
           UcButton(
             label: 'Continue',
             width: double.infinity,
-            height: 52,
+            height: 50,
             borderRadius: 16,
-            onPressed: widget.onContinue,
+            onPressed: _handleTeacherContinue,
           ),
           const SizedBox(height: 24),
           widget.footer,
@@ -351,11 +581,11 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
             fileName: widget.transferCertFileName,
             onPicked: widget.onTransferCertPicked,
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 24),
           UcButton(
             label: 'Continue',
             width: double.infinity,
-            height: 52,
+            height: 50,
             borderRadius: 16,
             onPressed: widget.onContinue,
           ),
@@ -403,6 +633,7 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
                       t == 'UNDERGRAD' ? 'Undergrad *' : '$t *',
                       activeTab == t,
                       () => setState(() => _studentTab = t),
+                      done: _validateStudentExamTab(t) == null,
                     ),
                   )
                   .toList(),
@@ -410,198 +641,237 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
           ),
           const SizedBox(height: 20),
         ],
-        if (activeTab == 'SSC') ...[
-          AuthTextField(
-            label: 'SSC Board *',
-            hintText: 'Select board',
-            dropdownItems: _boards,
-            selectedDropdownValue: widget.sscBoard,
-            onDropdownChanged: (v) {
-              if (v != null) widget.onSscBoardChanged(v);
-            },
+        if (activeTab == 'SSC')
+          Column(
+            key: const ValueKey('ssc_tab'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AuthTextField(
+                label: 'SSC Board *',
+                hintText: 'Select board',
+                dropdownItems: _boards,
+                selectedDropdownValue: widget.sscBoard,
+                onDropdownChanged: (v) {
+                  if (v != null) widget.onSscBoardChanged(v);
+                },
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'SSC Group *',
+                hintText: 'Select group',
+                dropdownItems: _groups,
+                selectedDropdownValue: widget.sscGroup,
+                onDropdownChanged: (v) {
+                  if (v != null) widget.onSscGroupChanged(v);
+                },
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'Passing Year *',
+                hintText: 'e.g. 2022',
+                controller: widget.sscYearController,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'School / Institution Name',
+                hintText: 'e.g. Dhaka Residential Model College',
+                controller: widget.sscInstController,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'SSC Roll No. *',
+                hintText: '6-digit roll',
+                controller: widget.sscRollController,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'Registration No. *',
+                hintText: '10-digit reg no.',
+                controller: widget.sscRegController,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'GPA (Out of 5.00) *',
+                hintText: 'e.g. 5.00',
+                controller: widget.sscGpaController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _handleStudentContinue(tabs, activeTab),
+              ),
+              const SizedBox(height: 14),
+              RegisterFileRow(
+                label: 'SSC Marksheet / Transcript',
+                placeholder: 'Upload Marksheet (PDF/JPG)',
+                fileName: widget.sscMarksheetFileName,
+                onPicked: widget.onSscMarksheetPicked,
+              ),
+              const SizedBox(height: 12),
+              RegisterFileRow(
+                label: 'SSC Registration Card',
+                placeholder: 'Upload Reg Card (PDF/JPG)',
+                fileName: widget.sscRegCardFileName,
+                onPicked: widget.onSscRegCardPicked,
+              ),
+            ],
+          )
+        else if (activeTab == 'HSC')
+          Column(
+            key: const ValueKey('hsc_tab'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AuthTextField(
+                label: 'HSC Board *',
+                hintText: 'Select board',
+                dropdownItems: _boards,
+                selectedDropdownValue: widget.hscBoard,
+                onDropdownChanged: (v) {
+                  if (v != null) widget.onHscBoardChanged(v);
+                },
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'HSC Group *',
+                hintText: 'Select group',
+                dropdownItems: _groups,
+                selectedDropdownValue: widget.hscGroup,
+                onDropdownChanged: (v) {
+                  if (v != null) widget.onHscGroupChanged(v);
+                },
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'Passing Year *',
+                hintText: 'e.g. 2024',
+                controller: widget.hscYearController,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'College / Institution Name',
+                hintText: 'e.g. Notre Dame College, Dhaka',
+                controller: widget.hscInstController,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'HSC Roll No. *',
+                hintText: '6-digit roll',
+                controller: widget.hscRollController,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'Registration No. *',
+                hintText: '10-digit reg no.',
+                controller: widget.hscRegController,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'GPA (Out of 5.00) *',
+                hintText: 'e.g. 5.00',
+                controller: widget.hscGpaController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _handleStudentContinue(tabs, activeTab),
+              ),
+              const SizedBox(height: 14),
+              RegisterFileRow(
+                label: 'HSC Marksheet / Transcript',
+                placeholder: 'Upload Marksheet (PDF/JPG)',
+                fileName: widget.hscMarksheetFileName,
+                onPicked: widget.onHscMarksheetPicked,
+              ),
+              const SizedBox(height: 12),
+              RegisterFileRow(
+                label: 'HSC Reg Card / Testimonial',
+                placeholder: 'Upload Reg Card (PDF/JPG)',
+                fileName: widget.hscRegCardFileName,
+                onPicked: widget.onHscRegCardPicked,
+              ),
+            ],
+          )
+        else
+          Column(
+            key: const ValueKey('ug_tab'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AuthTextField(
+                label: 'Undergraduate Degree *',
+                hintText: 'e.g. B.Sc. in CSE',
+                controller: widget.studUgDegreeController,
+                autofocus: true,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'University / Institution *',
+                hintText: 'e.g. University of Dhaka / BUET',
+                controller: widget.studUgUniController,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'Department / Major',
+                hintText: 'e.g. CSE / Finance',
+                controller: widget.studUgDeptController,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'Passing Year *',
+                hintText: 'e.g. 2025',
+                controller: widget.studUgYearController,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+              ),
+              const SizedBox(height: 12),
+              AuthTextField(
+                label: 'CGPA (Out of 4.00) *',
+                hintText: 'e.g. 3.65',
+                controller: widget.studUgCgpaController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _handleStudentContinue(tabs, activeTab),
+              ),
+              const SizedBox(height: 14),
+              RegisterFileRow(
+                label: 'Undergraduate Transcript',
+                placeholder: 'Upload Transcript (PDF/JPG)',
+                fileName: widget.studUgTranscriptFileName,
+                onPicked: widget.onStudUgTranscriptPicked,
+              ),
+              const SizedBox(height: 12),
+              RegisterFileRow(
+                label: 'Provisional / Main Certificate',
+                placeholder: 'Upload Certificate (PDF/JPG)',
+                fileName: widget.studUgCertFileName,
+                onPicked: widget.onStudUgCertPicked,
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'SSC Group *',
-            hintText: 'Select group',
-            dropdownItems: _groups,
-            selectedDropdownValue: widget.sscGroup,
-            onDropdownChanged: (v) {
-              if (v != null) widget.onSscGroupChanged(v);
-            },
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'Passing Year *',
-            hintText: 'e.g. 2022',
-            controller: widget.sscYearController,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'School / Institution Name',
-            hintText: 'e.g. Dhaka Residential Model College',
-            controller: widget.sscInstController,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'SSC Roll No. *',
-            hintText: '6-digit roll',
-            controller: widget.sscRollController,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'Registration No. *',
-            hintText: '10-digit reg no.',
-            controller: widget.sscRegController,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'GPA (Out of 5.00) *',
-            hintText: 'e.g. 5.00',
-            controller: widget.sscGpaController,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          ),
-          const SizedBox(height: 14),
-          RegisterFileRow(
-            label: 'SSC Marksheet / Transcript',
-            placeholder: 'Upload Marksheet (PDF/JPG)',
-            fileName: widget.sscMarksheetFileName,
-            onPicked: widget.onSscMarksheetPicked,
-          ),
-          const SizedBox(height: 12),
-          RegisterFileRow(
-            label: 'SSC Registration Card',
-            placeholder: 'Upload Reg Card (PDF/JPG)',
-            fileName: widget.sscRegCardFileName,
-            onPicked: widget.onSscRegCardPicked,
-          ),
-        ] else if (activeTab == 'HSC') ...[
-          AuthTextField(
-            label: 'HSC Board *',
-            hintText: 'Select board',
-            dropdownItems: _boards,
-            selectedDropdownValue: widget.hscBoard,
-            onDropdownChanged: (v) {
-              if (v != null) widget.onHscBoardChanged(v);
-            },
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'HSC Group *',
-            hintText: 'Select group',
-            dropdownItems: _groups,
-            selectedDropdownValue: widget.hscGroup,
-            onDropdownChanged: (v) {
-              if (v != null) widget.onHscGroupChanged(v);
-            },
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'Passing Year *',
-            hintText: 'e.g. 2024',
-            controller: widget.hscYearController,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'College / Institution Name',
-            hintText: 'e.g. Notre Dame College, Dhaka',
-            controller: widget.hscInstController,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'HSC Roll No. *',
-            hintText: '6-digit roll',
-            controller: widget.hscRollController,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'Registration No. *',
-            hintText: '10-digit reg no.',
-            controller: widget.hscRegController,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'GPA (Out of 5.00) *',
-            hintText: 'e.g. 5.00',
-            controller: widget.hscGpaController,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          ),
-          const SizedBox(height: 14),
-          RegisterFileRow(
-            label: 'HSC Marksheet / Transcript',
-            placeholder: 'Upload Marksheet (PDF/JPG)',
-            fileName: widget.hscMarksheetFileName,
-            onPicked: widget.onHscMarksheetPicked,
-          ),
-          const SizedBox(height: 12),
-          RegisterFileRow(
-            label: 'HSC Reg Card / Testimonial',
-            placeholder: 'Upload Reg Card (PDF/JPG)',
-            fileName: widget.hscRegCardFileName,
-            onPicked: widget.onHscRegCardPicked,
-          ),
-        ] else ...[
-          AuthTextField(
-            label: 'Undergraduate Degree *',
-            hintText: 'e.g. B.Sc. in CSE',
-            controller: widget.studUgDegreeController,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'University / Institution *',
-            hintText: 'e.g. University of Dhaka / BUET',
-            controller: widget.studUgUniController,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'Department / Major',
-            hintText: 'e.g. CSE / Finance',
-            controller: widget.studUgDeptController,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'Passing Year *',
-            hintText: 'e.g. 2025',
-            controller: widget.studUgYearController,
-            keyboardType: TextInputType.number,
-          ),
-          const SizedBox(height: 12),
-          AuthTextField(
-            label: 'CGPA (Out of 4.00) *',
-            hintText: 'e.g. 3.65',
-            controller: widget.studUgCgpaController,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          ),
-          const SizedBox(height: 14),
-          RegisterFileRow(
-            label: 'Undergraduate Transcript',
-            placeholder: 'Upload Transcript (PDF/JPG)',
-            fileName: widget.studUgTranscriptFileName,
-            onPicked: widget.onStudUgTranscriptPicked,
-          ),
-          const SizedBox(height: 12),
-          RegisterFileRow(
-            label: 'Provisional / Main Certificate',
-            placeholder: 'Upload Certificate (PDF/JPG)',
-            fileName: widget.studUgCertFileName,
-            onPicked: widget.onStudUgCertPicked,
-          ),
-        ],
-        const SizedBox(height: 28),
+        const SizedBox(height: 24),
         UcButton(
           label: 'Continue',
           width: double.infinity,
-          height: 52,
+          height: 50,
           borderRadius: 16,
-          onPressed: widget.onContinue,
+          onPressed: () => _handleStudentContinue(tabs, activeTab),
         ),
-        const SizedBox(height: 24),
+        const SizedBox(height: 20),
         widget.footer,
       ],
     );
@@ -611,8 +881,9 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
     AppColors colors,
     String label,
     bool active,
-    VoidCallback onTap,
-  ) {
+    VoidCallback onTap, {
+    bool done = false,
+  }) {
     return Expanded(
       child: InkWell(
         onTap: onTap,
@@ -625,15 +896,27 @@ class _RegisterCredentialsStepState extends State<RegisterCredentialsStep> {
             borderRadius: BorderRadius.circular(10),
             border: active ? Border.all(color: colors.line) : null,
           ),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: active ? colors.fg : colors.fgMuted,
-            ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (done) ...[
+                Icon(Icons.check_circle, size: 13, color: colors.success),
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: active ? colors.fg : colors.fgMuted,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

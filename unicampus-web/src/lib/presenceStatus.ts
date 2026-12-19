@@ -129,6 +129,25 @@ export function normalizePresenceStatus(
   return status;
 }
 
+export const PRESENCE_STATUS_CHANGED_EVENT = "unicampus:presence-status-changed";
+
+export function resolveEffectivePresenceStatus(
+  raw?: string | null,
+  role?: string | null,
+  isRealtimeOnline = false
+): PresenceStatus {
+  if (!isRealtimeOnline) return "Offline";
+  return normalizePresenceStatus(raw, role);
+}
+
+export function isPresenceActiveOnline(
+  raw?: string | null,
+  role?: string | null,
+  isRealtimeOnline = false
+): boolean {
+  return isRealtimeOnline && normalizePresenceStatus(raw, role) !== "Offline";
+}
+
 export function isDoNotDisturbStatus(raw?: string | null): boolean {
   return normalizePresenceStatus(raw) === "Do Not Disturb";
 }
@@ -170,6 +189,12 @@ export async function persistPresenceStatus(
   if (typeof window !== "undefined") {
     window.dispatchEvent(
       new CustomEvent<PresenceStatus>(PRESENCE_UPDATED_EVENT, { detail: status })
+    );
+    window.dispatchEvent(
+      new CustomEvent<{ userId?: string | null; status: PresenceStatus }>(
+        PRESENCE_STATUS_CHANGED_EVENT,
+        { detail: { userId, status } }
+      )
     );
   }
   if (isDemoMode || !userId || !supabaseSyncBridge.isLive()) {

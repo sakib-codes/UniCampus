@@ -87,6 +87,19 @@ enum PresenceStatus {
     return status;
   }
 
+  /// Resolves a peer's effective presence by combining Supabase Realtime socket
+  /// presence with their manual `availability_status`. Disconnected users MUST
+  /// appear [PresenceStatus.offline] rather than falling back to the legacy
+  /// Postgres default `'In Office'` / `'Active'`.
+  static PresenceStatus resolveEffective({
+    required String? rawStatus,
+    UserRole? role,
+    required bool isRealtimeOnline,
+  }) {
+    if (!isRealtimeOnline) return PresenceStatus.offline;
+    return fromRaw(rawStatus, role: role);
+  }
+
   String get label => switch (this) {
         PresenceStatus.active => AppLocale.pick('Active', 'সক্রিয়'),
         PresenceStatus.inOffice => AppLocale.pick('In Office', 'অফিসে আছেন'),

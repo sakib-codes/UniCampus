@@ -45,6 +45,28 @@ class _AccountStatusScreenState extends State<AccountStatusScreen> {
         MaterialPageRoute(builder: (_) => const AdaptivePortalShell()),
         (_) => false,
       );
+    } else if (next == AuthGateState.unauthenticated) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Please sign in to check your updated approval status.',
+            ),
+          ),
+        );
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        (_) => false,
+      );
+    } else if (next == AuthGateState.pendingApproval) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Still pending administrator approval.'),
+          ),
+        );
     }
   }
 

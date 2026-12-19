@@ -86,6 +86,124 @@ class _AuthTextFieldState extends State<AuthTextField> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final effectiveAction = widget.textInputAction ?? TextInputAction.next;
+    final isDropdown = widget.dropdownItems != null;
+
+    final fieldBox = Container(
+      height: 52,
+      padding: EdgeInsets.only(
+        left: 16,
+        right: (!isDropdown && widget.isPassword) ? 4 : 16,
+      ),
+      decoration: BoxDecoration(
+        color: colors.surface2,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: _isFocused ? colors.brand : colors.line,
+          width: _isFocused ? 1.5 : 1.0,
+        ),
+      ),
+      child: isDropdown
+          ? DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: widget.selectedDropdownValue,
+                dropdownColor: colors.surface,
+                hint: Text(
+                  widget.hintText,
+                  style: TextStyle(
+                    color: colors.fgSubtle,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                isExpanded: true,
+                icon: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: colors.fgMuted,
+                ),
+                items: widget.dropdownItems!.map((item) {
+                  return DropdownMenuItem<String>(
+                    value: item,
+                    child: Text(
+                      item,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: colors.fg,
+                      ),
+                    ),
+                  );
+                }).toList(),
+                onChanged: widget.onDropdownChanged,
+              ),
+            )
+          : TextField(
+              controller: widget.controller,
+              focusNode: _effectiveFocusNode,
+              autofocus: widget.autofocus,
+              keyboardType: widget.keyboardType,
+              textInputAction: effectiveAction,
+              maxLines: 1,
+              textAlignVertical: TextAlignVertical.center,
+              onEditingComplete:
+                  effectiveAction == TextInputAction.next ? () {} : null,
+              onSubmitted: (value) {
+                if (widget.onSubmitted != null) {
+                  widget.onSubmitted!(value);
+                } else if (effectiveAction == TextInputAction.next) {
+                  FocusScope.of(context).nextFocus();
+                }
+              },
+              autofillHints: widget.autofillHints,
+              obscureText: widget.isPassword && _obscured,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: colors.fg,
+              ),
+              decoration: InputDecoration(
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                errorBorder: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                hintText: widget.hintText,
+                hintStyle: TextStyle(
+                  color: colors.fgSubtle,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+                suffixIcon: widget.isPassword
+                    ? GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          setState(() {
+                            _obscured = !_obscured;
+                          });
+                        },
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Center(
+                            child: Icon(
+                              _obscured
+                                  ? Icons.visibility_off_outlined
+                                  : Icons.visibility_outlined,
+                              size: 18,
+                              color: colors.fgSubtle,
+                            ),
+                          ),
+                        ),
+                      )
+                    : null,
+                suffixIconConstraints: const BoxConstraints(
+                  minWidth: 44,
+                  minHeight: 44,
+                ),
+              ),
+            ),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -102,105 +220,19 @@ class _AuthTextFieldState extends State<AuthTextField> {
         ),
         const SizedBox(height: 8),
 
-        // Field Container
-        Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: colors.surface2,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: _isFocused ? colors.brand : colors.line,
-              width: _isFocused ? 1.5 : 1.0,
-            ),
+        // Field Container (full-box single-tap focus target)
+        if (isDropdown)
+          fieldBox
+        else
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              if (!_effectiveFocusNode.hasFocus) {
+                _effectiveFocusNode.requestFocus();
+              }
+            },
+            child: fieldBox,
           ),
-          child: widget.dropdownItems != null
-              ? DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
-                    value: widget.selectedDropdownValue,
-                    dropdownColor: colors.surface,
-                    hint: Text(
-                      widget.hintText,
-                      style: TextStyle(
-                        color: colors.fgSubtle,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    isExpanded: true,
-                    icon: Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      color: colors.fgMuted,
-                    ),
-                    items: widget.dropdownItems!.map((item) {
-                      return DropdownMenuItem<String>(
-                        value: item,
-                        child: Text(
-                          item,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: colors.fg,
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                    onChanged: widget.onDropdownChanged,
-                  ),
-                )
-              : Center(
-                  child: TextField(
-                    controller: widget.controller,
-                    focusNode: _effectiveFocusNode,
-                    autofocus: widget.autofocus,
-                    keyboardType: widget.keyboardType,
-                    textInputAction: widget.textInputAction,
-                    onSubmitted: widget.onSubmitted,
-                    autofillHints: widget.autofillHints,
-                    obscureText: widget.isPassword && _obscured,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: colors.fg,
-                    ),
-                    decoration: InputDecoration(
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      errorBorder: InputBorder.none,
-                      isDense: true,
-                      contentPadding: EdgeInsets.zero,
-                      hintText: widget.hintText,
-                      hintStyle: TextStyle(
-                        color: colors.fgSubtle,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      suffixIcon: widget.isPassword
-                          ? GestureDetector(
-                              onTap: () {
-                                setState(() {
-                                  _obscured = !_obscured;
-                                });
-                              },
-                              child: Icon(
-                                _obscured
-                                    ? Icons.visibility_off_outlined
-                                    : Icons.visibility_outlined,
-                                size: 18,
-                                color: colors.fgSubtle,
-                              ),
-                            )
-                          : null,
-                      suffixIconConstraints: const BoxConstraints(
-                        minWidth: 24,
-                        minHeight: 24,
-                      ),
-                    ),
-                  ),
-                ),
-        ),
       ],
     );
   }

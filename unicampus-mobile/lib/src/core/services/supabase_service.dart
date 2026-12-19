@@ -506,7 +506,8 @@ class SupabaseService {
         'id_document_type': idDocumentType,
       if (nidOrBirthCert != null && nidOrBirthCert.trim().isNotEmpty)
         'nid_or_birth_cert': nidOrBirthCert.trim(),
-      if (classRoll != null && classRoll > 0) 'class_roll': classRoll,
+      if (classRoll != null && classRoll > 0 && classRoll <= 2147483647)
+        'class_roll': classRoll,
       if (academicYear != null && academicYear.trim().isNotEmpty)
         'academic_year': academicYear.trim(),
       if (boardExams != null && boardExams.isNotEmpty)
@@ -4106,6 +4107,7 @@ class SupabaseService {
     required String requestId,
     required String status,
     String? handledBy,
+    bool markPaid = false,
   }) async {
     final cleanStatus = status.trim();
     if (!allowedIdCardStatuses.contains(cleanStatus)) {
@@ -4120,6 +4122,7 @@ class SupabaseService {
     final updates = <String, dynamic>{
       'status': cleanStatus,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
+      if (markPaid) 'payment_status': 'paid',
       if (handledBy != null && handledBy.trim().isNotEmpty)
         'handled_by': handledBy.trim(),
     };
@@ -4231,6 +4234,7 @@ class SupabaseService {
     required double amount,
     required String invoiceNo,
     String? invoiceUuid,
+    String? idCardRequestId,
     String? studentProfileId,
     String? studentId,
     String? studentName,
@@ -4274,6 +4278,8 @@ class SupabaseService {
             'source': 'mobile',
             if (invoiceUuid != null && invoiceUuid.isNotEmpty)
               'invoiceUuid': invoiceUuid,
+            if (idCardRequestId != null && idCardRequestId.isNotEmpty)
+              'idCardRequestId': idCardRequestId,
             if (studentProfileId != null && studentProfileId.isNotEmpty)
               'studentProfileId': studentProfileId,
             if (studentId != null && studentId.isNotEmpty)

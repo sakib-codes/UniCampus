@@ -13,6 +13,7 @@ import '../../core/theme.dart';
 import '../../widgets/common/uc_button.dart';
 import 'controllers/auth_controller.dart';
 import 'account_status_screen.dart';
+import 'utils/registration_validators.dart';
 import 'widgets/auth_text_field.dart';
 import 'widgets/register_steps/register_credentials_step.dart';
 import 'widgets/register_steps/register_guardian_address_step.dart';
@@ -42,7 +43,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _emailOtpController = TextEditingController();
   final TextEditingController _phoneOtpController = TextEditingController();
 
-  final TextEditingController _rollNoController = TextEditingController();
   final TextEditingController _designationController = TextEditingController();
   final TextEditingController _academicYearController =
       TextEditingController(text: DateTime.now().year.toString());
@@ -66,6 +66,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final TextEditingController _motherNameController = TextEditingController();
   final TextEditingController _motherPhoneController = TextEditingController();
   final TextEditingController _motherNidController = TextEditingController();
+  final TextEditingController _localGuardianNameController =
+      TextEditingController();
+  final TextEditingController _localGuardianRelationController =
+      TextEditingController();
+  final TextEditingController _localGuardianPhoneController =
+      TextEditingController();
+  final TextEditingController _localGuardianNidController =
+      TextEditingController();
+  final TextEditingController _nationalityController =
+      TextEditingController(text: 'Bangladeshi');
   final TextEditingController _emergencyPhoneController =
       TextEditingController();
   final TextEditingController _presentAddressController =
@@ -118,6 +128,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       TextEditingController();
 
   int _currentStep = 0; // Student: 0..7 (8 steps), Teacher: 0..6 (7 steps)
+  final ScrollController _scrollController = ScrollController();
   bool _isGoingBack = false;
   bool _isSubmitting = false;
   bool _isLoadingOptions = false;
@@ -139,6 +150,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String _gender = 'Male';
   String _bloodGroup = 'B+';
   String _religion = 'Islam';
+  String _selectedEmploymentType = 'Full-Time';
   bool _sameAddress = true;
   String _selectedIdDocType = 'Birth Certificate';
   String _sscBoard = 'Dhaka';
@@ -569,7 +581,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _phoneController.dispose();
     _emailOtpController.dispose();
     _phoneOtpController.dispose();
-    _rollNoController.dispose();
     _designationController.dispose();
     _academicYearController.dispose();
     _nidOrBirthCertController.dispose();
@@ -585,6 +596,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _motherNameController.dispose();
     _motherPhoneController.dispose();
     _motherNidController.dispose();
+    _localGuardianNameController.dispose();
+    _localGuardianRelationController.dispose();
+    _localGuardianPhoneController.dispose();
+    _localGuardianNidController.dispose();
+    _nationalityController.dispose();
     _emergencyPhoneController.dispose();
     _presentAddressController.dispose();
     _permanentAddressController.dispose();
@@ -619,6 +635,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _researchUrlController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -635,11 +652,24 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
   }
 
+  void _scrollToTop() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
   void _nextStep() {
     setState(() {
       _isGoingBack = false;
       _currentStep++;
     });
+    _scrollToTop();
   }
 
   void _prevStep() {
@@ -648,6 +678,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _isGoingBack = true;
         _currentStep--;
       });
+      _scrollToTop();
     } else {
       Navigator.of(context).pop();
     }
@@ -659,12 +690,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final password = _passwordController.text;
     final confirm = _confirmPasswordController.text;
 
-    if (password.length < 6) {
-      _showMessage(
-        'Password must be at least 6 characters long',
-        isError: true,
-      );
-      return;
+    final wantsPassword =
+        !widget.isOAuthRegistration || password.isNotEmpty || confirm.isNotEmpty;
+    if (wantsPassword) {
+      final pwErr = RegistrationValidators.validatePassword(password);
+      if (pwErr != null) {
+        _showMessage(pwErr, isError: true);
+        return;
+      }
     }
     if (password != confirm) {
       _showMessage('Passwords do not match', isError: true);
@@ -756,6 +789,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         };
       }
 
+      final lgName = _localGuardianNameController.text.trim();
+      final lgRel = _localGuardianRelationController.text.trim();
+      final lgPhone = _localGuardianPhoneController.text.trim();
+      final lgNid = _localGuardianNidController.text.trim();
       verificationDocuments = <String, dynamic>{
         if (_fatherNidController.text.trim().isNotEmpty)
           'father_nid_no': _fatherNidController.text.trim(),
@@ -765,6 +802,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
           'previous_school': _prevSchoolController.text.trim(),
         if (_prevClassController.text.trim().isNotEmpty)
           'previous_class': _prevClassController.text.trim(),
+        if (lgName.isNotEmpty || lgPhone.isNotEmpty)
+          'local_guardian': <String, dynamic>{
+            if (lgName.isNotEmpty) 'name': lgName,
+            if (lgRel.isNotEmpty) 'relation': lgRel,
+            if (lgPhone.isNotEmpty) 'phone': lgPhone,
+            if (lgNid.isNotEmpty) 'nid_no': lgNid,
+          },
       };
     } else {
       final deg = _qualDegreeController.text.trim();
@@ -774,7 +818,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       final desig = _designationController.text.trim();
       teacherQualifications = <String, dynamic>{
         if (desig.isNotEmpty) 'designation': desig,
-        'employment_type': 'Full-Time',
+        'employment_type': _selectedEmploymentType,
         if (deg.isNotEmpty) 'highest_degree': deg,
         if (deg.isNotEmpty) 'undergrad_degree': deg,
         if (inst.isNotEmpty) 'undergrad_university': inst,
@@ -816,7 +860,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
       departmentCode: dept['code']?.toString(),
       semesterId: sem['id']?.toString(),
       semesterName: _selectedSemesterName,
-      rollNumber: _rollNoController.text.trim(),
       designation: _designationController.text.trim(),
       programId: prog?['id']?.toString(),
       programName: _selectedProgramName,
@@ -833,7 +876,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
       gender: _gender,
       bloodGroup: _bloodGroup,
       religion: _religion,
-      nationality: 'Bangladeshi',
+      nationality: _nationalityController.text.trim().isNotEmpty
+          ? _nationalityController.text.trim()
+          : 'Bangladeshi',
       fatherName: _fatherNameController.text.trim(),
       fatherPhone: _fatherPhoneController.text.trim(),
       motherName: _motherNameController.text.trim(),
@@ -847,6 +892,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           : _permanentAddressController.text.trim(),
       emailVerified: _emailVerified,
       phoneVerified: _phoneVerified,
+      isOAuthRegistration: widget.isOAuthRegistration,
       boardExams: boardExams,
       undergradDossier: undergradDossier,
       teacherQualifications: teacherQualifications,
@@ -957,35 +1003,36 @@ class _RegisterScreenState extends State<RegisterScreen> {
             // Main Content
             Expanded(
               child: SingleChildScrollView(
+                controller: _scrollController,
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    const SizedBox(height: 12),
-
-                    // Rocket Lottie animation (matches Web onboarding)
-                    SizedBox(
-                      width: 88,
-                      height: 88,
-                      child: Lottie.asset(
-                        'assets/lottie/rocket.lottie',
-                        fit: BoxFit.contain,
-                        animate: !MediaQuery.disableAnimationsOf(context),
+                    if (_currentStep == 0) ...[
+                      const SizedBox(height: 12),
+                      // Rocket Lottie animation (shown only on Step 1 so form steps stay in view)
+                      SizedBox(
+                        width: 88,
+                        height: 88,
+                        child: Lottie.asset(
+                          'assets/lottie/rocket.lottie',
+                          fit: BoxFit.contain,
+                          animate: !MediaQuery.disableAnimationsOf(context),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Welcome Text
-                    Text(
-                      'Join UniCampus',
-                      style: TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.w700,
-                        color: colors.fg,
-                        letterSpacing: -0.4,
+                      const SizedBox(height: 16),
+                      Text(
+                        'Join UniCampus',
+                        style: TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                          color: colors.fg,
+                          letterSpacing: -0.4,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 28),
+                      const SizedBox(height: 28),
+                    ] else
+                      const SizedBox(height: 8),
 
                     // Content area - conditionally wrapped
                     if (_currentStep == 0)
@@ -1067,6 +1114,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           onBloodGroupChanged: (v) => setState(() => _bloodGroup = v),
           religion: _religion,
           onReligionChanged: (v) => setState(() => _religion = v),
+          nationalityController: _nationalityController,
           idDocumentType: _selectedIdDocType,
           onIdDocumentTypeChanged: (v) => setState(() => _selectedIdDocType = v),
           nidController: _nidOrBirthCertController,
@@ -1084,12 +1132,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
             _pickedFiles['bloodGroupProofFile'] = file;
           }),
           onContinue: () {
-            if (_dateOfBirth.isEmpty ||
-                _nidOrBirthCertController.text.trim().isEmpty) {
-              _showMessage(
-                'Please select your date of birth and enter your ID number',
-                isError: true,
-              );
+            final dobErr = RegistrationValidators.validateDateOfBirth(
+              _dateOfBirth,
+              isTeacher: _role == UserRole.teacher,
+            );
+            if (dobErr != null) {
+              _showMessage(dobErr, isError: true);
+              return;
+            }
+            final idErr = RegistrationValidators.validateNidOrBirthCert(
+              _nidOrBirthCertController.text,
+              docType: _role == UserRole.student ? _selectedIdDocType : 'NID',
+            );
+            if (idErr != null) {
+              _showMessage(idErr, isError: true);
               return;
             }
             _nextStep();
@@ -1111,36 +1167,17 @@ class _RegisterScreenState extends State<RegisterScreen> {
           motherNidFileName: _pickedFiles['motherNidFile']?.name,
           onMotherNidPicked: (f) =>
               setState(() => _pickedFiles['motherNidFile'] = f),
+          localGuardianNameController: _localGuardianNameController,
+          localGuardianRelationController: _localGuardianRelationController,
+          localGuardianPhoneController: _localGuardianPhoneController,
+          localGuardianNidController: _localGuardianNidController,
           emergencyPhoneController: _emergencyPhoneController,
           presentAddressController: _presentAddressController,
           permanentAddressController: _permanentAddressController,
           sameAddress: _sameAddress,
           onSameAddressChanged: (v) => setState(() => _sameAddress = v),
-          onContinue: () {
-            if (_role == UserRole.student) {
-              if (_fatherNameController.text.trim().isEmpty ||
-                  _fatherPhoneController.text.trim().isEmpty ||
-                  _motherNameController.text.trim().isEmpty ||
-                  _motherPhoneController.text.trim().isEmpty ||
-                  _presentAddressController.text.trim().isEmpty) {
-                _showMessage(
-                  'Please complete parents\' info and present address',
-                  isError: true,
-                );
-                return;
-              }
-            } else {
-              if (_emergencyPhoneController.text.trim().isEmpty ||
-                  _presentAddressController.text.trim().isEmpty) {
-                _showMessage(
-                  'Please enter emergency contact and present address',
-                  isError: true,
-                );
-                return;
-              }
-            }
-            _nextStep();
-          },
+          onValidationError: (msg) => _showMessage(msg, isError: true),
+          onContinue: _nextStep,
           footer: _buildFooter(),
         );
       case 4:
@@ -1224,21 +1261,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 ? 'bedMedFile'
                 : 'experienceLetterFile'] = f;
           }),
-          onContinue: () {
-            if (_role == UserRole.teacher) {
-              if (_qualDegreeController.text.trim().isEmpty ||
-                  _qualInstitutionController.text.trim().isEmpty ||
-                  _pickedFiles['cvFile'] == null ||
-                  _pickedFiles['certificateFile'] == null) {
-                _showMessage(
-                  'Please complete Undergrad info and upload CV & Degree Certificate',
-                  isError: true,
-                );
-                return;
-              }
-            }
-            _nextStep();
-          },
+          onValidationError: (msg) => _showMessage(msg, isError: true),
+          onContinue: _nextStep,
           footer: _buildFooter(),
         );
       case 6:
@@ -1255,10 +1279,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
             onSlipPicked: (f) =>
                 setState(() => _pickedFiles['paymentSlipFile'] = f),
             onContinue: () {
-              if (_admPayTrxController.text.trim().isEmpty ||
-                  _pickedFiles['paymentSlipFile'] == null) {
+              final trxErr = RegistrationValidators.validateTrxId(
+                _admPayTrxController.text,
+              );
+              if (trxErr != null) {
+                _showMessage(trxErr, isError: true);
+                return;
+              }
+              final amtErr = RegistrationValidators.validateAmount(
+                _admPayAmountController.text,
+              );
+              if (amtErr != null) {
+                _showMessage(amtErr, isError: true);
+                return;
+              }
+              if (_pickedFiles['paymentSlipFile'] == null) {
                 _showMessage(
-                  'Please enter TrxID and upload your Admission Pay Slip',
+                  'Please upload your Admission Pay Slip (PDF or JPG).',
                   isError: true,
                 );
                 return;
@@ -1379,6 +1416,35 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
   }
 
+  void _validateAndAdvanceInfoStep() {
+    final nameErr = RegistrationValidators.validateName(
+      _fullNameController.text,
+      fieldLabel: 'your full name',
+    );
+    if (nameErr != null) {
+      _showMessage(nameErr, isError: true);
+      return;
+    }
+    final emailErr = RegistrationValidators.validateEmail(
+      _emailController.text,
+    );
+    if (emailErr != null) {
+      _showMessage(emailErr, isError: true);
+      return;
+    }
+    if (_phoneController.text.trim().isNotEmpty) {
+      final phoneErr = RegistrationValidators.validatePhone(
+        _phoneController.text,
+        fieldLabel: 'your mobile number',
+      );
+      if (phoneErr != null) {
+        _showMessage(phoneErr, isError: true);
+        return;
+      }
+    }
+    _nextStep();
+  }
+
   Widget _buildInfoStep() {
     final colors = context.appColors;
     final hasOtpTransport = SupabaseService.instance.hasPortalLookupTransport;
@@ -1401,6 +1467,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
           label: 'Full Name',
           hintText: 'Enter full name',
           controller: _fullNameController,
+          autofocus: true,
+          textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 16),
         AuthTextField(
@@ -1408,6 +1476,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           hintText: 'Enter email address',
           controller: _emailController,
           keyboardType: TextInputType.emailAddress,
+          textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 16),
         AuthTextField(
@@ -1415,6 +1484,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
           hintText: 'e.g. 017XXXXXXXX',
           controller: _phoneController,
           keyboardType: TextInputType.phone,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _validateAndAdvanceInfoStep(),
         ),
         if (hasOtpTransport) ...[
           const SizedBox(height: 12),
@@ -1550,22 +1621,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           width: double.infinity,
           height: 52,
           borderRadius: 16,
-          onPressed: () {
-            final fullName = _fullNameController.text.trim();
-            final email = _emailController.text.trim();
-            if (fullName.isEmpty || email.isEmpty) {
-              _showMessage('Please fill in all fields', isError: true);
-              return;
-            }
-            if (!email.contains('@')) {
-              _showMessage(
-                'Please enter a valid email address',
-                isError: true,
-              );
-              return;
-            }
-            _nextStep();
-          },
+          onPressed: _validateAndAdvanceInfoStep,
         ),
         const SizedBox(height: 28),
         _buildFooter(),
@@ -1636,12 +1692,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
           const SizedBox(height: 16),
         ],
         if (_role == UserRole.student) ...[
-          AuthTextField(
-            label: 'Roll Number',
-            hintText: 'Enter student academic ID',
-            controller: _rollNoController,
-          ),
-          const SizedBox(height: 16),
           if (programNames.isNotEmpty) ...[
             AuthTextField(
               label: 'Academic Program',
@@ -1765,9 +1815,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ),
           const SizedBox(height: 16),
           AuthTextField(
-            label: 'NID / Birth Certificate No. (Optional)',
-            hintText: 'Enter NID number',
-            controller: _nidOrBirthCertController,
+            label: 'Employment Type',
+            hintText: 'Select employment type',
+            dropdownItems: const ['Full-Time', 'Adjunct', 'Visiting'],
+            selectedDropdownValue: _selectedEmploymentType,
+            onDropdownChanged: (v) {
+              if (v != null) setState(() => _selectedEmploymentType = v);
+            },
           ),
           const SizedBox(height: 16),
           AuthTextField(
@@ -1810,44 +1864,108 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Widget _buildPasswordStep() {
+    final isOAuth = widget.isOAuthRegistration;
+    final colors = context.appColors;
     return Column(
       key: const ValueKey('password_step'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Center(
           child: Text(
-            'Set Password',
+            isOAuth ? 'Complete Registration' : 'Set Password',
             style: TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w700,
-              color: context.appColors.fg,
+              color: colors.fg,
             ),
           ),
         ),
-        const SizedBox(height: 32),
+        if (isOAuth) ...[
+          const SizedBox(height: 8),
+          Center(
+            child: Text(
+              'You are signed in with Google. Adding a password is optional.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: colors.fgMuted,
+                height: 1.45,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 24),
         AuthTextField(
-          label: 'New Password',
-          hintText: 'New password (min 6 characters)',
+          label: isOAuth ? 'Password (Optional)' : 'New Password',
+          hintText: isOAuth
+              ? 'Optional (min 8 characters)'
+              : 'Min 8 chars, A-z & number',
           controller: _passwordController,
           isPassword: true,
+          autofocus: true,
+          textInputAction: TextInputAction.next,
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 10),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _passwordController,
+          builder: (context, val, _) {
+            final pw = val.text;
+            final rules = <(String, bool)>[
+              ('At least 8 characters', RegistrationValidators.hasPasswordMinLength(pw)),
+              ('Uppercase letter (A-Z)', RegistrationValidators.hasPasswordUppercase(pw)),
+              ('Lowercase letter (a-z)', RegistrationValidators.hasPasswordLowercase(pw)),
+              ('Number (0-9)', RegistrationValidators.hasPasswordDigit(pw)),
+            ];
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: rules
+                  .map(
+                    (r) => Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(
+                        children: [
+                          Icon(
+                            r.$2 ? Icons.check_circle : Icons.circle_outlined,
+                            size: 14,
+                            color: r.$2 ? colors.success : colors.fgMuted,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            r.$1,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: r.$2 ? colors.success : colors.fgMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                  .toList(),
+            );
+          },
+        ),
+        const SizedBox(height: 14),
         AuthTextField(
-          label: 'Confirm Password',
-          hintText: 'Confirm password',
+          label: isOAuth ? 'Confirm Password (Optional)' : 'Confirm Password',
+          hintText: 'Re-enter password',
           controller: _confirmPasswordController,
           isPassword: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) {
+            if (!_isSubmitting) _handleRegister();
+          },
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 24),
         UcButton(
-          label: 'Create Account',
+          label: isOAuth ? 'Submit Application' : 'Create Account',
           onPressed: _isSubmitting ? null : _handleRegister,
           isLoading: _isSubmitting,
           width: double.infinity,
-          height: 52,
+          height: 50,
           borderRadius: 16,
         ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 20),
         _buildFooter(),
       ],
     );

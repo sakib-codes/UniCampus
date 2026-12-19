@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/models/presence_status.dart';
 import '../../../core/models/user_role.dart';
+import '../../../core/services/presence_realtime_service.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../messages/services/call_push_service.dart';
@@ -53,6 +54,7 @@ class AuthController extends ChangeNotifier {
     final nextValue = status.toDbValue();
     _user = _user.copyWith(availabilityStatus: nextValue);
     PushNotificationService.instance.setDoNotDisturb(status.isDnd);
+    PresenceRealtimeService.instance.updateMyStatus(status);
     notifyListeners();
 
     final supabase = SupabaseService.instance;
@@ -270,11 +272,26 @@ class AuthController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final authUser = SupabaseService.instance.currentUser;
+      var session = SupabaseService.instance.currentSession;
+      var authUser = SupabaseService.instance.currentUser;
       if (authUser == null) {
         _isAuthenticated = false;
         _gateState = AuthGateState.unauthenticated;
         return _gateState;
+      }
+
+      if (session != null && session.isExpired) {
+        try {
+          final refreshed =
+              await SupabaseService.instance.client?.auth.refreshSession();
+          session = refreshed?.session ?? SupabaseService.instance.currentSession;
+          authUser = refreshed?.user ?? SupabaseService.instance.currentUser;
+        } catch (_) {}
+        if (authUser == null) {
+          _isAuthenticated = false;
+          _gateState = AuthGateState.unauthenticated;
+          return _gateState;
+        }
       }
 
       var profile = await SupabaseService.instance.fetchProfile(authUser.id);
@@ -357,6 +374,7 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> resetAndSignOut() async {
+    await PresenceRealtimeService.instance.disconnect();
     await SupabaseService.instance.signOut();
     _isAuthenticated = false;
     _gateState = AuthGateState.unauthenticated;
@@ -404,6 +422,7 @@ class AuthController extends ChangeNotifier {
     String? permanentAddress,
     bool emailVerified = false,
     bool phoneVerified = false,
+    bool isOAuthRegistration = false,
     List<Map<String, dynamic>>? boardExams,
     Map<String, dynamic>? undergradDossier,
     Map<String, dynamic>? teacherQualifications,
@@ -421,7 +440,8 @@ class AuthController extends ChangeNotifier {
       notifyListeners();
       return (success: false, requiresEmailVerification: false, message: msg);
     }
-    if (password.length < 6) {
+    if ((!isOAuthRegistration && password.length < 6) ||
+        (isOAuthRegistration && password.isNotEmpty && password.length < 6)) {
       const msg = 'Password must be at least 6 characters.';
       _errorMessage = msg;
       notifyListeners();
@@ -431,7 +451,7 @@ class AuthController extends ChangeNotifier {
     final safeRole =
         role == UserRole.teacher ? UserRole.teacher : UserRole.student;
     final trimmedRoll = rollNumber?.trim() ?? '';
-    final parsedClassRoll = int.tryParse(trimmedRoll);
+    final parsedClassRoll = parseSafeClassRoll(trimmedRoll);
     final trimmedPhone = phone?.trim();
     final trimmedGroup = academicGroup?.trim();
     final trimmedSection = sectionName?.trim();
@@ -565,24 +585,49 @@ class AuthController extends ChangeNotifier {
         'phone_verified': phoneVerified,
       };
 
-      final res = await SupabaseService.instance.signUp(
-        email: trimmedEmail,
-        password: password,
-        data: metadata,
-      );
+      User? authUser;
+      bool hasActiveSession = false;
 
-      final authUser = res.user;
-      if (authUser == null || (authUser.identities?.isEmpty ?? false)) {
-        const msg =
-            'An account with this email already exists or could not be created.';
-        _errorMessage = msg;
-        _isLoading = false;
-        notifyListeners();
-        return (
-          success: false,
-          requiresEmailVerification: false,
-          message: msg,
+      if (isOAuthRegistration) {
+        authUser = SupabaseService.instance.currentUser;
+        if (authUser == null) {
+          const msg =
+              'Google sign-in session expired. Please sign in with Google again.';
+          _errorMessage = msg;
+          _isLoading = false;
+          notifyListeners();
+          return (
+            success: false,
+            requiresEmailVerification: false,
+            message: msg,
+          );
+        }
+        hasActiveSession = true;
+        if (password.isNotEmpty) {
+          try {
+            await SupabaseService.instance.updatePassword(password);
+          } catch (_) {}
+        }
+      } else {
+        final res = await SupabaseService.instance.signUp(
+          email: trimmedEmail,
+          password: password,
+          data: metadata,
         );
+        authUser = res.user;
+        hasActiveSession = res.session != null;
+        if (authUser == null || (authUser.identities?.isEmpty ?? false)) {
+          const msg =
+              'An account with this email already exists or could not be created.';
+          _errorMessage = msg;
+          _isLoading = false;
+          notifyListeners();
+          return (
+            success: false,
+            requiresEmailVerification: false,
+            message: msg,
+          );
+        }
       }
 
       final deptCode =
@@ -621,96 +666,99 @@ class AuthController extends ChangeNotifier {
         }
       }
 
-      if (res.session == null) {
-        if (SupabaseService.instance.hasPortalLookupTransport) {
-          try {
-            await SupabaseService.instance.completeRegistration(
-              userId: authUser.id,
-              email: trimmedEmail,
-              deptCode: deptCode,
-              files: files,
-              payload: <String, dynamic>{
-                'full_name': trimmedName,
-                'role': safeRole.dbValue,
-                if (SupabaseService.isValidUuid(programId))
-                  'program_id': programId!.trim(),
-                if (trimmedProgramName != null && trimmedProgramName.isNotEmpty)
-                  'program_name': trimmedProgramName,
-                if (SupabaseService.isValidUuid(departmentId))
-                  'department_id': departmentId!.trim(),
-                if (SupabaseService.isValidUuid(semesterId))
-                  'semester_id': semesterId!.trim(),
-                if (semesterName != null && semesterName.trim().isNotEmpty)
-                  'semester_name': semesterName.trim(),
-                if (trimmedPhone != null && trimmedPhone.isNotEmpty)
-                  'phone': trimmedPhone,
-                if (trimmedGroup != null && trimmedGroup.isNotEmpty)
-                  'academic_group': trimmedGroup,
-                if (trimmedSection != null && trimmedSection.isNotEmpty)
-                  'section_name': trimmedSection,
-                if (trimmedShift != null && trimmedShift.isNotEmpty)
-                  'shift_name': trimmedShift,
-                if (versionMedium != null && versionMedium.trim().isNotEmpty)
-                  'version_medium': versionMedium.trim(),
-                if (dateOfBirth != null && dateOfBirth.trim().isNotEmpty)
-                  'date_of_birth': dateOfBirth.trim(),
-                if (gender != null && gender.trim().isNotEmpty)
-                  'gender': gender.trim(),
-                if (bloodGroup != null && bloodGroup.trim().isNotEmpty)
-                  'blood_group': bloodGroup.trim(),
-                if (religion != null && religion.trim().isNotEmpty)
-                  'religion': religion.trim(),
-                if (nationality != null && nationality.trim().isNotEmpty)
-                  'nationality': nationality.trim(),
-                if (fatherName != null && fatherName.trim().isNotEmpty)
-                  'father_name': fatherName.trim(),
-                if (fatherPhone != null && fatherPhone.trim().isNotEmpty)
-                  'father_phone': fatherPhone.trim(),
-                if (motherName != null && motherName.trim().isNotEmpty)
-                  'mother_name': motherName.trim(),
-                if (motherPhone != null && motherPhone.trim().isNotEmpty)
-                  'mother_phone': motherPhone.trim(),
-                if (emergencyPhone != null && emergencyPhone.trim().isNotEmpty)
-                  'emergency_phone': emergencyPhone.trim(),
-                if (presentAddress != null && presentAddress.trim().isNotEmpty)
-                  'present_address': presentAddress.trim(),
-                if (permanentAddress != null &&
-                    permanentAddress.trim().isNotEmpty)
-                  'permanent_address': permanentAddress.trim(),
-                if (idDocumentType == 'NID' ||
-                    idDocumentType == 'Birth Certificate')
-                  'id_document_type': idDocumentType,
-                if (nidOrBirthCert != null && nidOrBirthCert.trim().isNotEmpty)
-                  'nid_or_birth_cert': nidOrBirthCert.trim(),
-                if (trimmedYear != null && trimmedYear.isNotEmpty)
-                  'academic_year': trimmedYear,
-                if (parsedClassRoll != null && parsedClassRoll > 0)
-                  'class_roll': parsedClassRoll,
-                if (resolvedStudentId != null && resolvedStudentId.isNotEmpty)
-                  'student_id': resolvedStudentId,
-                if (resolvedTeacherCode != null &&
-                    resolvedTeacherCode.isNotEmpty)
-                  'teacher_code': resolvedTeacherCode,
-                if (designation != null && designation.trim().isNotEmpty)
-                  'designation': designation.trim(),
-                if (boardExams != null && boardExams.isNotEmpty)
-                  'board_exams': boardExams,
-                if (undergradDossier != null && undergradDossier.isNotEmpty)
-                  'undergrad_dossier': undergradDossier,
-                if (teacherQualifications != null &&
-                    teacherQualifications.isNotEmpty)
-                  'teacher_qualifications': teacherQualifications,
-                if (admissionPayment != null && admissionPayment.isNotEmpty)
-                  'admission_payment': admissionPayment,
-                if (verificationDocuments != null &&
-                    verificationDocuments.isNotEmpty)
-                  'verification_documents': verificationDocuments,
-                'email_verified': emailVerified,
-                'phone_verified': phoneVerified,
-              },
-            );
-          } catch (_) {}
-        }
+      var completedViaServer = false;
+      if (SupabaseService.instance.hasPortalLookupTransport) {
+        try {
+          await SupabaseService.instance.completeRegistration(
+            userId: authUser.id,
+            email: trimmedEmail,
+            deptCode: deptCode,
+            files: files,
+            payload: <String, dynamic>{
+              'full_name': trimmedName,
+              'role': safeRole.dbValue,
+              if (SupabaseService.isValidUuid(programId))
+                'program_id': programId!.trim(),
+              if (trimmedProgramName != null && trimmedProgramName.isNotEmpty)
+                'program_name': trimmedProgramName,
+              if (SupabaseService.isValidUuid(departmentId))
+                'department_id': departmentId!.trim(),
+              if (SupabaseService.isValidUuid(semesterId))
+                'semester_id': semesterId!.trim(),
+              if (semesterName != null && semesterName.trim().isNotEmpty)
+                'semester_name': semesterName.trim(),
+              if (trimmedPhone != null && trimmedPhone.isNotEmpty)
+                'phone': trimmedPhone,
+              if (trimmedGroup != null && trimmedGroup.isNotEmpty)
+                'academic_group': trimmedGroup,
+              if (trimmedSection != null && trimmedSection.isNotEmpty)
+                'section_name': trimmedSection,
+              if (trimmedShift != null && trimmedShift.isNotEmpty)
+                'shift_name': trimmedShift,
+              if (versionMedium != null && versionMedium.trim().isNotEmpty)
+                'version_medium': versionMedium.trim(),
+              if (dateOfBirth != null && dateOfBirth.trim().isNotEmpty)
+                'date_of_birth': dateOfBirth.trim(),
+              if (gender != null && gender.trim().isNotEmpty)
+                'gender': gender.trim(),
+              if (bloodGroup != null && bloodGroup.trim().isNotEmpty)
+                'blood_group': bloodGroup.trim(),
+              if (religion != null && religion.trim().isNotEmpty)
+                'religion': religion.trim(),
+              if (nationality != null && nationality.trim().isNotEmpty)
+                'nationality': nationality.trim(),
+              if (fatherName != null && fatherName.trim().isNotEmpty)
+                'father_name': fatherName.trim(),
+              if (fatherPhone != null && fatherPhone.trim().isNotEmpty)
+                'father_phone': fatherPhone.trim(),
+              if (motherName != null && motherName.trim().isNotEmpty)
+                'mother_name': motherName.trim(),
+              if (motherPhone != null && motherPhone.trim().isNotEmpty)
+                'mother_phone': motherPhone.trim(),
+              if (emergencyPhone != null && emergencyPhone.trim().isNotEmpty)
+                'emergency_phone': emergencyPhone.trim(),
+              if (presentAddress != null && presentAddress.trim().isNotEmpty)
+                'present_address': presentAddress.trim(),
+              if (permanentAddress != null &&
+                  permanentAddress.trim().isNotEmpty)
+                'permanent_address': permanentAddress.trim(),
+              if (idDocumentType == 'NID' ||
+                  idDocumentType == 'Birth Certificate')
+                'id_document_type': idDocumentType,
+              if (nidOrBirthCert != null && nidOrBirthCert.trim().isNotEmpty)
+                'nid_or_birth_cert': nidOrBirthCert.trim(),
+              if (trimmedYear != null && trimmedYear.isNotEmpty)
+                'academic_year': trimmedYear,
+              if (parsedClassRoll != null && parsedClassRoll > 0)
+                'class_roll': parsedClassRoll,
+              if (resolvedStudentId != null && resolvedStudentId.isNotEmpty)
+                'student_id': resolvedStudentId,
+              if (resolvedTeacherCode != null &&
+                  resolvedTeacherCode.isNotEmpty)
+                'teacher_code': resolvedTeacherCode,
+              if (designation != null && designation.trim().isNotEmpty)
+                'designation': designation.trim(),
+              if (boardExams != null && boardExams.isNotEmpty)
+                'board_exams': boardExams,
+              if (undergradDossier != null && undergradDossier.isNotEmpty)
+                'undergrad_dossier': undergradDossier,
+              if (teacherQualifications != null &&
+                  teacherQualifications.isNotEmpty)
+                'teacher_qualifications': teacherQualifications,
+              if (admissionPayment != null && admissionPayment.isNotEmpty)
+                'admission_payment': admissionPayment,
+              if (verificationDocuments != null &&
+                  verificationDocuments.isNotEmpty)
+                'verification_documents': verificationDocuments,
+              'email_verified': emailVerified || isOAuthRegistration,
+              'phone_verified': phoneVerified,
+            },
+          );
+          completedViaServer = true;
+        } catch (_) {}
+      }
+
+      if (!hasActiveSession) {
         _isLoading = false;
         notifyListeners();
         return (
@@ -721,49 +769,60 @@ class AuthController extends ChangeNotifier {
         );
       }
 
-      await SupabaseService.instance.insertPendingProfile(
-        uid: authUser.id,
-        fullName: trimmedName,
-        email: trimmedEmail,
-        role: safeRole,
-        departmentId: departmentId,
-        semesterId: semesterId,
-        studentId: safeRole == UserRole.student ? resolvedStudentId : null,
-        teacherCode: safeRole == UserRole.teacher ? resolvedTeacherCode : null,
-        designation: designation,
-        programId: programId,
-        programName: trimmedProgramName,
-        phone: trimmedPhone,
-        academicGroup: trimmedGroup,
-        sectionName: trimmedSection,
-        shiftName: trimmedShift,
-        idDocumentType: idDocumentType,
-        nidOrBirthCert: nidOrBirthCert,
-        classRoll: parsedClassRoll,
-        academicYear: trimmedYear,
-        boardExams: boardExams,
-        undergradDossier: undergradDossier,
-        teacherQualifications: teacherQualifications,
-        admissionPayment: admissionPayment,
-        verificationDocuments: verificationDocuments,
-        dateOfBirth: dateOfBirth,
-        gender: gender,
-        bloodGroup: bloodGroup,
-        religion: religion,
-        nationality: nationality,
-        fatherName: fatherName,
-        fatherPhone: fatherPhone,
-        motherName: motherName,
-        motherPhone: motherPhone,
-        emergencyPhone: emergencyPhone,
-        presentAddress: presentAddress,
-        permanentAddress: permanentAddress,
-        versionMedium: versionMedium,
-        emailVerified: emailVerified,
-        phoneVerified: phoneVerified,
-      );
+      if (!completedViaServer) {
+        await SupabaseService.instance.insertPendingProfile(
+          uid: authUser.id,
+          fullName: trimmedName,
+          email: trimmedEmail,
+          role: safeRole,
+          departmentId: departmentId,
+          semesterId: semesterId,
+          studentId: safeRole == UserRole.student ? resolvedStudentId : null,
+          teacherCode: safeRole == UserRole.teacher ? resolvedTeacherCode : null,
+          designation: designation,
+          programId: programId,
+          programName: trimmedProgramName,
+          phone: trimmedPhone,
+          academicGroup: trimmedGroup,
+          sectionName: trimmedSection,
+          shiftName: trimmedShift,
+          idDocumentType: idDocumentType,
+          nidOrBirthCert: nidOrBirthCert,
+          classRoll: parsedClassRoll,
+          academicYear: trimmedYear,
+          boardExams: boardExams,
+          undergradDossier: undergradDossier,
+          teacherQualifications: teacherQualifications,
+          admissionPayment: admissionPayment,
+          verificationDocuments: verificationDocuments,
+          dateOfBirth: dateOfBirth,
+          gender: gender,
+          bloodGroup: bloodGroup,
+          religion: religion,
+          nationality: nationality,
+          fatherName: fatherName,
+          fatherPhone: fatherPhone,
+          motherName: motherName,
+          motherPhone: motherPhone,
+          emergencyPhone: emergencyPhone,
+          presentAddress: presentAddress,
+          permanentAddress: permanentAddress,
+          versionMedium: versionMedium,
+          emailVerified: emailVerified || isOAuthRegistration,
+          phoneVerified: phoneVerified,
+        );
+      }
 
-      await SupabaseService.instance.signOut();
+      // Keep the Supabase session alive so AccountStatusScreen's "Refresh
+      // Status" button can immediately re-check approval without forcing
+      // the user to sign in again. restoreSession() keeps pending users out
+      // of the portal on app restart.
+      _pendingOrRejectedProfile =
+          await SupabaseService.instance.fetchProfile(authUser.id);
+      _oauthUnregisteredEmail = null;
+      _oauthUnregisteredName = null;
+      _gateState = AuthGateState.pendingApproval;
+
       _isAuthenticated = false;
       _isLoading = false;
       notifyListeners();
@@ -904,6 +963,7 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    await PresenceRealtimeService.instance.disconnect();
     final activeUid = SupabaseService.instance.currentUser?.id ?? _user.id;
     try {
       await CallPushService.instance.unregisterDeviceToken(activeUid);
@@ -926,10 +986,32 @@ class AuthController extends ChangeNotifier {
     }
   }
 
+  /// Parses a class roll strictly within PostgreSQL signed 32-bit INT4 bounds
+  /// (1..2147483647) so long numeric IDs never trigger a 22003 overflow error.
+  @visibleForTesting
+  static int? parseSafeClassRoll(String? raw) {
+    if (raw == null) return null;
+    final parsed = int.tryParse(raw.trim());
+    if (parsed == null || parsed <= 0 || parsed > 2147483647) return null;
+    return parsed;
+  }
+
+  /// Returns true only when auth metadata actually contains UniCampus
+  /// registration fields (so brand-new Google OAuth users are NOT silently
+  /// auto-provisioned into an empty pending profile).
+  @visibleForTesting
+  static bool hasRegistrationMetadata(Map<String, dynamic> meta) {
+    final rawRole = (meta['role'] ?? '').toString().trim().toLowerCase();
+    return rawRole == 'student' || rawRole == 'teacher' || rawRole == 'faculty';
+  }
+
   Future<UserProfile?> _provisionMissingProfileFromMetadata(
     User authUser,
   ) async {
     final meta = authUser.userMetadata ?? const <String, dynamic>{};
+    if (!hasRegistrationMetadata(meta)) {
+      return null;
+    }
     final role = UserRole.fromString(meta['role']?.toString());
     final safeRole =
         role == UserRole.teacher ? UserRole.teacher : UserRole.student;
@@ -942,9 +1024,9 @@ class AuthController extends ChangeNotifier {
 
     final rawRoll = meta['roll_number']?.toString().trim() ?? '';
     final rawClassRoll = meta['class_roll'];
-    final parsedClassRoll = rawClassRoll is int
-        ? rawClassRoll
-        : int.tryParse(rawClassRoll?.toString() ?? rawRoll);
+    final parsedClassRoll = parseSafeClassRoll(
+      rawClassRoll?.toString() ?? rawRoll,
+    );
 
     String? studentId;
     String? teacherCode;
@@ -981,12 +1063,18 @@ class AuthController extends ChangeNotifier {
             .map((e) => Map<String, dynamic>.from(e))
             .toList()
         : null;
+    final rawUndergrad = meta['undergrad_dossier'];
+    final undergradDossier =
+        rawUndergrad is Map ? Map<String, dynamic>.from(rawUndergrad) : null;
     final rawQuals = meta['teacher_qualifications'];
     final teacherQualifications =
         rawQuals is Map ? Map<String, dynamic>.from(rawQuals) : null;
     final rawAdmPay = meta['admission_payment'];
     final admissionPayment =
         rawAdmPay is Map ? Map<String, dynamic>.from(rawAdmPay) : null;
+    final rawVerifDocs = meta['verification_documents'];
+    final verificationDocuments =
+        rawVerifDocs is Map ? Map<String, dynamic>.from(rawVerifDocs) : null;
 
     return SupabaseService.instance.insertPendingProfile(
       uid: authUser.id,
@@ -1004,13 +1092,28 @@ class AuthController extends ChangeNotifier {
       academicGroup: meta['academic_group']?.toString(),
       sectionName: meta['section_name']?.toString(),
       shiftName: meta['shift_name']?.toString(),
+      versionMedium: meta['version_medium']?.toString(),
+      dateOfBirth: meta['date_of_birth']?.toString(),
+      gender: meta['gender']?.toString(),
+      bloodGroup: meta['blood_group']?.toString(),
+      religion: meta['religion']?.toString(),
+      nationality: meta['nationality']?.toString(),
+      fatherName: meta['father_name']?.toString(),
+      fatherPhone: meta['father_phone']?.toString(),
+      motherName: meta['mother_name']?.toString(),
+      motherPhone: meta['mother_phone']?.toString(),
+      emergencyPhone: meta['emergency_phone']?.toString(),
+      presentAddress: meta['present_address']?.toString(),
+      permanentAddress: meta['permanent_address']?.toString(),
       idDocumentType: meta['id_document_type']?.toString(),
       nidOrBirthCert: meta['nid_or_birth_cert']?.toString(),
       classRoll: parsedClassRoll,
       academicYear: meta['academic_year']?.toString(),
       boardExams: boardExams,
+      undergradDossier: undergradDossier,
       teacherQualifications: teacherQualifications,
       admissionPayment: admissionPayment,
+      verificationDocuments: verificationDocuments,
       emailVerified: meta['email_verified'] == true,
       phoneVerified: meta['phone_verified'] == true,
     );

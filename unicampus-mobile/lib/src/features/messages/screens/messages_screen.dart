@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
 import '../../../core/models/presence_status.dart';
 import '../../../core/models/user_role.dart';
+import '../../../core/services/presence_realtime_service.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
@@ -34,6 +35,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   List<UserProfile> _directory = const [];
   List<PeerStudent> _activePeers = List.from(MockData.peers);
   List<Conversation> _conversations = List.from(MockData.conversations);
+  List<Map<String, dynamic>> _latestDmRows = const [];
   StreamSubscription<List<Map<String, dynamic>>>? _dmSub;
   bool _isLoading = false;
   String? _loadError;
@@ -45,11 +47,37 @@ class _MessagesScreenState extends State<MessagesScreen> {
   void initState() {
     super.initState();
     PushNotificationService.instance.setViewingInbox(true);
+    PresenceRealtimeService.instance.onlineUserIds
+        .addListener(_onPresenceChanged);
     if (SupabaseService.instance.isLiveMode) {
       _conversations = const [];
       _activePeers = const [];
       _initLiveMessaging();
     }
+  }
+
+  void _onPresenceChanged() {
+    if (!mounted || !SupabaseService.instance.isLiveMode) return;
+    _refreshActivePeers();
+    _rebuildLiveConversations(_latestDmRows);
+  }
+
+  void _refreshActivePeers() {
+    final onlineIds = PresenceRealtimeService.instance.onlineUserIds.value;
+    final peers = _directory
+        .map(
+          (p) => PeerStudent.fromSupabase(
+            p,
+            isRealtimeOnline: onlineIds.contains(p.id),
+          ),
+        )
+        .toList();
+    // Sort online peers first, preserving relative order.
+    peers.sort((a, b) {
+      if (a.isOnline == b.isOnline) return 0;
+      return a.isOnline ? -1 : 1;
+    });
+    _activePeers = peers;
   }
 
   Future<void> _initLiveMessaging() async {
@@ -66,7 +94,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
       final messages = await supabase.fetchDirectMessages(uid);
       if (!mounted) return;
       _directory = dir.where((p) => p.id != uid).toList();
-      _activePeers = _directory.take(12).map(PeerStudent.fromSupabase).toList();
+      _refreshActivePeers();
       _rebuildLiveConversations(messages);
       if (mounted) {
         setState(() => _loadError = null);
@@ -91,6 +119,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   void _rebuildLiveConversations(List<Map<String, dynamic>> rows) {
+    _latestDmRows = rows;
+    final onlineIds = PresenceRealtimeService.instance.onlineUserIds.value;
     final uid = _currentUid;
     final byPeer = <String, List<Map<String, dynamic>>>{};
 
@@ -147,6 +177,11 @@ class _MessagesScreenState extends State<MessagesScreen> {
           ? latest['thread_id'].toString()
           : SupabaseService.buildCanonicalThreadId(uid, peerId);
 
+      final effectivePresence = PresenceStatus.resolveEffective(
+        rawStatus: profile?.availabilityStatus,
+        role: profile?.role,
+        isRealtimeOnline: onlineIds.contains(peerId),
+      );
       built.add((
         latestAt: latestAt,
         conv: Conversation(
@@ -159,14 +194,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
           lastMessage: lastMessage,
           timestamp: _formatConvTimestamp(latest['created_at']),
           unreadCount: unread,
-          isOnline: PresenceStatus.fromRaw(
-            profile?.availabilityStatus,
-            role: profile?.role,
-          ).isOnline,
-          peerPresenceStatus: PresenceStatus.fromRaw(
-            profile?.availabilityStatus,
-            role: profile?.role,
-          ).toDbValue(),
+          isOnline: effectivePresence.isOnline,
+          peerPresenceStatus: effectivePresence.toDbValue(),
         ),
       ));
     });
@@ -202,6 +231,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   @override
   void dispose() {
+    PresenceRealtimeService.instance.onlineUserIds
+        .removeListener(_onPresenceChanged);
     PushNotificationService.instance.setViewingInbox(false);
     _dmSub?.cancel();
     _searchController.dispose();
@@ -220,13 +251,15 @@ class _MessagesScreenState extends State<MessagesScreen> {
   void _showNewMessageSheet(BuildContext context, AppColors colors) {
     final isLive = SupabaseService.instance.isLiveMode;
     final uid = _currentUid;
+    final onlineIds = PresenceRealtimeService.instance.onlineUserIds.value;
     final contacts = isLive
         ? _directory
             .map(
               (p) {
-                final presence = PresenceStatus.fromRaw(
-                  p.availabilityStatus,
+                final presence = PresenceStatus.resolveEffective(
+                  rawStatus: p.availabilityStatus,
                   role: p.role,
+                  isRealtimeOnline: onlineIds.contains(p.id),
                 );
                 return (
                   id: p.id,

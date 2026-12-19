@@ -7,12 +7,18 @@ import 'package:unicampus_mobile/src/core/services/push_notification_service.dar
 import 'package:unicampus_mobile/src/core/services/supabase_service.dart';
 import 'package:unicampus_mobile/src/core/theme.dart';
 import 'package:unicampus_mobile/src/core/utils/emoji_text.dart';
+import 'package:unicampus_mobile/src/features/auth/controllers/auth_controller.dart';
+import 'package:unicampus_mobile/src/features/auth/utils/registration_validators.dart';
+import 'package:unicampus_mobile/src/features/auth/widgets/auth_text_field.dart';
+import 'package:unicampus_mobile/src/features/auth/widgets/register_steps/register_guardian_address_step.dart';
 import 'package:unicampus_mobile/src/features/messages/screens/chat_thread_screen.dart';
 import 'package:unicampus_mobile/src/features/messages/services/call_push_service.dart';
 import 'package:unicampus_mobile/src/features/messages/services/call_signaling_service.dart';
 import 'package:unicampus_mobile/src/features/messages/utils/call_log_format.dart';
+import 'package:unicampus_mobile/src/features/student/screens/id_card_request_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/materials_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/moneybag_checkout_screen.dart';
+import 'package:unicampus_mobile/src/features/student/screens/progress_screen.dart';
 import 'package:unicampus_mobile/src/features/student/utils/notice_action_resolver.dart';
 import 'package:unicampus_mobile/src/features/teacher/screens/teacher_materials_screen.dart';
 import 'package:unicampus_mobile/src/widgets/common/uc_profile_registration_sections.dart';
@@ -998,6 +1004,528 @@ void main() {
       expect(find.text('PDF'), findsNothing);
       expect(find.text('Clear filters'), findsNothing);
       expect(find.text('Show All Materials'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Google OAuth registration onboarding guard', () {
+    test('hasRegistrationMetadata rejects bare Google OAuth metadata', () {
+      expect(AuthController.hasRegistrationMetadata(const {}), isFalse);
+      expect(
+        AuthController.hasRegistrationMetadata(const {
+          'full_name': 'Sakib Ahmed',
+          'avatar_url': 'https://lh3.googleusercontent.com/photo.jpg',
+          'email_verified': true,
+        }),
+        isFalse,
+      );
+      expect(
+        AuthController.hasRegistrationMetadata(const {'role': 'student'}),
+        isTrue,
+      );
+      expect(
+        AuthController.hasRegistrationMetadata(const {'role': 'teacher'}),
+        isTrue,
+      );
+    });
+
+    test('register allows empty password for OAuth while rejecting short non-empty password', () async {
+      final auth = AuthController.instance;
+      final ok = await auth.register(
+        fullName: 'Sakib Ahmed',
+        email: 'sakib@unicampus.edu',
+        password: '',
+        role: UserRole.student,
+        isOAuthRegistration: true,
+      );
+      expect(ok.success, isTrue);
+
+      final bad = await auth.register(
+        fullName: 'Sakib Ahmed',
+        email: 'sakib@unicampus.edu',
+        password: '123',
+        role: UserRole.student,
+        isOAuthRegistration: true,
+      );
+      expect(bad.success, isFalse);
+      expect(bad.message, contains('at least 6 characters'));
+    });
+
+    test('parseSafeClassRoll and buildPendingProfilePayload reject INT4 overflow', () {
+      expect(AuthController.parseSafeClassRoll('1'), 1);
+      expect(AuthController.parseSafeClassRoll('42'), 42);
+      expect(AuthController.parseSafeClassRoll('2147483647'), 2147483647);
+      expect(AuthController.parseSafeClassRoll('0'), isNull);
+      expect(AuthController.parseSafeClassRoll('-5'), isNull);
+      expect(AuthController.parseSafeClassRoll('20502002618'), isNull);
+      expect(AuthController.parseSafeClassRoll('26-CSE-001'), isNull);
+      expect(AuthController.parseSafeClassRoll(null), isNull);
+
+      final overflowPayload = SupabaseService.buildPendingProfilePayload(
+        uid: '11111111-1111-4111-8111-111111111111',
+        fullName: 'Test Student',
+        email: 'test@unicampus.edu',
+        role: UserRole.student,
+        classRoll: 20502002618,
+      );
+      expect(overflowPayload.containsKey('class_roll'), isFalse);
+
+      final validPayload = SupabaseService.buildPendingProfilePayload(
+        uid: '11111111-1111-4111-8111-111111111111',
+        fullName: 'Test Student',
+        email: 'test@unicampus.edu',
+        role: UserRole.student,
+        classRoll: 42,
+      );
+      expect(validPayload['class_roll'], 42);
+    });
+  });
+
+  group('RegistrationValidators & auto-switching tabs', () {
+    test('rejects garbage inputs and accepts standard values', () {
+      expect(RegistrationValidators.validateName('12345'), isNotNull);
+      expect(RegistrationValidators.validateName('A'), isNotNull);
+      expect(RegistrationValidators.validateName('Dipak Kumar'), isNull);
+
+      expect(RegistrationValidators.validateEmail('a@b'), isNotNull);
+      expect(RegistrationValidators.validateEmail('student@unicampus.edu'), isNull);
+
+      expect(RegistrationValidators.validatePhone('3292882'), isNotNull);
+      expect(RegistrationValidators.validatePhone('01712345678'), isNull);
+
+      expect(
+        RegistrationValidators.validateNidOrBirthCert('6292992', docType: 'NID'),
+        isNotNull,
+      );
+      expect(
+        RegistrationValidators.validateNidOrBirthCert('1234567890', docType: 'NID'),
+        isNull,
+      );
+      expect(
+        RegistrationValidators.validateNidOrBirthCert('1234567890', docType: 'Birth Certificate'),
+        isNotNull,
+      );
+      expect(
+        RegistrationValidators.validateNidOrBirthCert('12345678901234567', docType: 'Birth Certificate'),
+        isNull,
+      );
+
+      expect(RegistrationValidators.validateGpa5('9.5'), isNotNull);
+      expect(RegistrationValidators.validateGpa5('0.5'), isNotNull);
+      expect(RegistrationValidators.validateGpa5('5.00'), isNull);
+
+      expect(RegistrationValidators.validateCgpa4('4.5'), isNotNull);
+      expect(RegistrationValidators.validateCgpa4('3.75'), isNull);
+
+      expect(RegistrationValidators.validatePassingYear('1800'), isNotNull);
+      expect(RegistrationValidators.validatePassingYear('2024'), isNull);
+
+      expect(RegistrationValidators.validateTrxId('12'), isNotNull);
+      expect(RegistrationValidators.validateTrxId('TRX9A8B7C'), isNull);
+
+      expect(RegistrationValidators.validatePassword('weak'), isNotNull);
+      expect(RegistrationValidators.validatePassword('alllower123'), isNotNull);
+      expect(RegistrationValidators.validatePassword('NoDigitsHere'), isNotNull);
+      expect(RegistrationValidators.validatePassword('StrongPass1'), isNull);
+    });
+
+    testWidgets('RegisterGuardianAddressStep auto-switches Father -> Mother -> Address on Continue', (
+      tester,
+    ) async {
+      final fatherName = TextEditingController(text: 'Md. Rafiqul Islam');
+      final fatherPhone = TextEditingController(text: '01712345678');
+      final fatherNid = TextEditingController(text: '1234567890');
+      final motherName = TextEditingController(text: 'Mrs. Fatema Begum');
+      final motherPhone = TextEditingController(text: '01812345678');
+      final motherNid = TextEditingController(text: '9876543210');
+      final emergency = TextEditingController();
+      final present = TextEditingController(text: 'House 12, Dhanmondi, Dhaka');
+      final permanent = TextEditingController();
+      addTearDown(() {
+        fatherName.dispose();
+        fatherPhone.dispose();
+        fatherNid.dispose();
+        motherName.dispose();
+        motherPhone.dispose();
+        motherNid.dispose();
+        emergency.dispose();
+        present.dispose();
+        permanent.dispose();
+      });
+
+      var completed = false;
+      String? lastError;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: RegisterGuardianAddressStep(
+                isStudent: true,
+                fatherNameController: fatherName,
+                fatherPhoneController: fatherPhone,
+                fatherNidController: fatherNid,
+                fatherNidFileName: null,
+                onFatherNidPicked: (_) {},
+                motherNameController: motherName,
+                motherPhoneController: motherPhone,
+                motherNidController: motherNid,
+                motherNidFileName: null,
+                onMotherNidPicked: (_) {},
+                emergencyPhoneController: emergency,
+                presentAddressController: present,
+                permanentAddressController: permanent,
+                sameAddress: true,
+                onSameAddressChanged: (_) {},
+                onValidationError: (msg) => lastError = msg,
+                onContinue: () => completed = true,
+                footer: const SizedBox.shrink(),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text("FATHER'S NAME *"), findsOneWidget);
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      // Auto-switched to Mother tab
+      expect(lastError, isNull);
+      expect(completed, isFalse);
+      expect(find.text("MOTHER'S NAME *"), findsOneWidget);
+
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      // Auto-switched to Address tab
+      expect(lastError, isNull);
+      expect(completed, isFalse);
+      expect(find.text('PRESENT ADDRESS *'), findsOneWidget);
+
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      expect(lastError, isNull);
+      expect(completed, isTrue);
+    });
+  });
+
+  group('AuthTextField single-tap focus & keyboard progression', () {
+    testWidgets('single tap near box edge focuses field and Next advances to next field', (
+      tester,
+    ) async {
+      final firstFocus = FocusNode();
+      final secondFocus = FocusNode();
+      final firstController = TextEditingController();
+      final secondController = TextEditingController();
+      addTearDown(() {
+        firstFocus.dispose();
+        secondFocus.dispose();
+        firstController.dispose();
+        secondController.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                children: [
+                  AuthTextField(
+                    key: const ValueKey('field_1'),
+                    label: 'First Field',
+                    hintText: 'Enter first',
+                    controller: firstController,
+                    focusNode: firstFocus,
+                  ),
+                  const SizedBox(height: 16),
+                  AuthTextField(
+                    key: const ValueKey('field_2'),
+                    label: 'Second Field',
+                    hintText: 'Enter second',
+                    controller: secondController,
+                    focusNode: secondFocus,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // Locate the 52px Container inside the first AuthTextField and tap near its top-left edge.
+      final firstBoxFinder = find.descendant(
+        of: find.byKey(const ValueKey('field_1')),
+        matching: find.byType(Container),
+      ).first;
+      final firstBoxTopLeft = tester.getTopLeft(firstBoxFinder);
+      await tester.tapAt(firstBoxTopLeft + const Offset(8, 4));
+      await tester.pump();
+      expect(firstFocus.hasFocus, isTrue);
+
+      // Pressing Next on the keyboard should automatically focus the second field.
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pump();
+      expect(secondFocus.hasFocus, isTrue);
+
+      // Single tap near the bottom-left padding of the first field should switch focus back immediately.
+      final firstBoxBottomLeft = tester.getBottomLeft(firstBoxFinder);
+      await tester.tapAt(firstBoxBottomLeft + const Offset(8, -4));
+      await tester.pump();
+      expect(firstFocus.hasFocus, isTrue);
+      expect(secondFocus.hasFocus, isFalse);
+    });
+  });
+
+  group('Real-time Presence resolution & PeerStudent.fromSupabase', () {
+    test('resolveEffective returns offline when peer is not in Realtime Presence', () {
+      expect(
+        PresenceStatus.resolveEffective(
+          rawStatus: 'In Office',
+          role: UserRole.teacher,
+          isRealtimeOnline: false,
+        ),
+        PresenceStatus.offline,
+      );
+      expect(
+        PresenceStatus.resolveEffective(
+          rawStatus: 'Active',
+          role: UserRole.student,
+          isRealtimeOnline: false,
+        ),
+        PresenceStatus.offline,
+      );
+      expect(
+        PresenceStatus.resolveEffective(
+          rawStatus: 'In Office',
+          role: UserRole.student,
+          isRealtimeOnline: true,
+        ),
+        PresenceStatus.active,
+      );
+      expect(
+        PresenceStatus.resolveEffective(
+          rawStatus: 'Offline',
+          role: UserRole.student,
+          isRealtimeOnline: true,
+        ),
+        PresenceStatus.offline,
+      );
+    });
+
+    test('PeerStudent.fromSupabase requires Realtime presence and non-offline status', () {
+      const profile = UserProfile(
+        id: 'u-peer-1',
+        name: 'Ayesha Rahman',
+        email: 'ayesha@unicampus.edu',
+        role: UserRole.student,
+        department: 'CSE',
+        campusId: 'CSE-26-1002',
+        avatarUrl: '',
+        availabilityStatus: 'In Office',
+      );
+      expect(PeerStudent.fromSupabase(profile).isOnline, isFalse);
+      expect(
+        PeerStudent.fromSupabase(profile, isRealtimeOnline: false).isOnline,
+        isFalse,
+      );
+      expect(
+        PeerStudent.fromSupabase(profile, isRealtimeOnline: true).isOnline,
+        isTrue,
+      );
+      final offlineProfile = profile.copyWith(availabilityStatus: 'Offline');
+      expect(
+        PeerStudent.fromSupabase(offlineProfile, isRealtimeOnline: true).isOnline,
+        isFalse,
+      );
+    });
+  });
+
+  group('SGPA / CGPA GradingEngine & ProgressSummary fixes', () {
+    test('calculateUgcCgpa zeros failed components and ignores 0-credit failures', () {
+      final summary = GradingEngine.calculateUgcCgpa(const [
+        BdSubjectScoreEntry(
+          courseCode: 'CSE-1101',
+          courseTitle: 'Structured Programming',
+          totalMarks: 85,
+          gpa: 4.0,
+          letterGrade: 'A+',
+          credits: 3.0,
+          passedComponents: true,
+        ),
+        BdSubjectScoreEntry(
+          courseCode: 'AUDIT-001',
+          courseTitle: 'Seminar Audit',
+          totalMarks: 20,
+          gpa: 0.0,
+          letterGrade: 'F',
+          credits: 0.0,
+          passedComponents: false,
+        ),
+      ]);
+      expect(summary.isPass, isTrue);
+      expect(summary.finalGpa, 4.0);
+      expect(summary.letterGrade, 'A+');
+
+      final compFail = GradingEngine.calculateUgcCgpa(const [
+        BdSubjectScoreEntry(
+          courseCode: 'CSE-1102',
+          courseTitle: 'Lab',
+          totalMarks: 60,
+          gpa: 3.0,
+          letterGrade: 'B',
+          credits: 3.0,
+          passedComponents: false,
+        ),
+      ]);
+      expect(compFail.isPass, isFalse);
+      expect(compFail.finalGpa, 0.0);
+      expect(compFail.letterGrade, 'F');
+    });
+
+    test('letterGradeFromGpa maps BD UGC 4.00 & NCTB 5.00 accurately', () {
+      expect(GradingEngine.letterGradeFromGpa(3.75, isGpa5: false), 'A');
+      expect(GradingEngine.letterGradeFromGpa(2.75, isGpa5: false), 'B-');
+      expect(GradingEngine.letterGradeFromGpa(2.25, isGpa5: false), 'C');
+      expect(GradingEngine.letterGradeFromGpa(2.00, isGpa5: false), 'D');
+      expect(GradingEngine.letterGradeFromGpa(1.50, isGpa5: false), 'F');
+      expect(GradingEngine.letterGradeFromGpa(5.0, isGpa5: true), 'A+');
+      expect(GradingEngine.letterGradeFromGpa(3.5, isGpa5: true), 'A-');
+    });
+
+    test('computeProgressSummary deduplicates retakes and sorts semesters chronologically', () {
+      final summary = ProgressScreen.computeProgressSummary(
+        rows: const [
+          {
+            'semester_name': '2nd Semester',
+            'course_code': 'CSE-1101',
+            'course_title': 'Intro to Programming',
+            'credit': 3.0,
+            'gpa': 4.0,
+            'letter_grade': 'A+',
+            'is_submitted': true,
+            'created_at': '2026-07-01T10:00:00Z',
+          },
+          {
+            'semester_name': '1st Semester',
+            'course_code': 'cse-1101',
+            'course_title': 'Intro to Programming',
+            'credit': 3.0,
+            'gpa': 0.0,
+            'letter_grade': 'F',
+            'is_submitted': true,
+            'created_at': '2026-01-15T10:00:00Z',
+          },
+          {
+            'semester_name': '1st Semester',
+            'course_code': 'MAT-1101',
+            'course_title': 'Calculus',
+            'credit': 3.0,
+            'gpa': 3.0,
+            'is_submitted': true,
+            'created_at': '2026-01-16T10:00:00Z',
+          },
+        ],
+        gradingScale: 'cgpa_4',
+      );
+
+      // Chronological order: 1st Semester before 2nd Semester
+      expect(summary.history.length, 2);
+      expect(summary.history[0].semester, '1st Semester');
+      expect(summary.history[1].semester, '2nd Semester');
+
+      // Missing letter_grade derived accurately as 'B' (not 'A')
+      final matCourse = summary.history[0].courses
+          .firstWhere((c) => c.code.toUpperCase() == 'MAT-1101');
+      expect(matCourse.grade, 'B');
+
+      // Retake deduplication: 2 unique courses × 3.0 Cr = 6.0 Cr (not 9.0 Cr)
+      expect(summary.gradedCredits, 6.0);
+      expect(summary.completedCredits, 6.0);
+      // Best GP for CSE-1101 (4.0) + MAT-1101 (3.0) => CGPA 3.50
+      expect(summary.cgpa, 3.50);
+    });
+  });
+
+  group('IdCardRequestScreen live status stepper UI', () {
+    testWidgets('renders connected timeline stepper and Earlier Requests cleanly at 360px', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const user = UserProfile(
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'Ruhan Dash',
+        email: 'ruhan@unicampus.edu',
+        role: UserRole.student,
+        department: 'Computer Science',
+        departmentCode: 'CSE',
+        campusId: 'CSE-26-1015',
+        avatarUrl: '',
+      );
+
+      final requests = [
+        const IdCardRequestItem(
+          id: 'IDC-2026-990001',
+          userId: '11111111-1111-4111-8111-111111111111',
+          academicId: 'CSE-26-1015',
+          fullName: 'Ruhan Dash',
+          role: 'student',
+          departmentCode: 'CSE',
+          departmentName: 'Computer Science',
+          requestType: 'reissue',
+          reason: 'Damaged / Broken',
+          feeAmount: 500,
+          paymentStatus: 'paid',
+          paymentMethod: 'Moneybag',
+          status: 'printing',
+          createdAt: '2026-12-19T10:00:00Z',
+          updatedAt: '2026-12-19T11:00:00Z',
+        ),
+        const IdCardRequestItem(
+          id: 'IDC-2026-100001',
+          userId: '11111111-1111-4111-8111-111111111111',
+          academicId: 'CSE-26-1015',
+          fullName: 'Ruhan Dash',
+          role: 'student',
+          departmentCode: 'CSE',
+          departmentName: 'Computer Science',
+          requestType: 'initial',
+          reason: 'First-Time Issuance',
+          feeAmount: 0,
+          paymentStatus: 'free',
+          status: 'ready_for_pickup',
+          createdAt: '2026-06-01T10:00:00Z',
+          updatedAt: '2026-06-05T11:00:00Z',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: IdCardRequestScreen(
+            userOverride: user,
+            initialRequestsOverride: requests,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('IDC-2026-990001'), findsOneWidget);
+      expect(find.text('PAID • BDT 500'), findsOneWidget);
+      expect(find.text('Current'), findsOneWidget);
+      expect(find.text('Printing'), findsOneWidget);
+      expect(find.text('Earlier Requests'), findsOneWidget);
+      expect(find.text('IDC-2026-100001'), findsOneWidget);
+      expect(find.text('READY FOR PICKUP'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

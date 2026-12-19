@@ -15,7 +15,14 @@ import {
   getMaintenanceLockdownReason,
   isMaintenanceLockdownActive,
 } from "@/lib/adminSettings";
-import { normalizePresenceStatus } from "@/lib/presenceStatus";
+import {
+  isPresenceActiveOnline,
+  normalizePresenceStatus,
+  PRESENCE_STATUS_CHANGED_EVENT,
+  readCachedPresenceStatus,
+  resolveEffectivePresenceStatus,
+  type PresenceStatus,
+} from "@/lib/presenceStatus";
 import { adminService } from "@/lib/services/adminService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import {
@@ -153,6 +160,10 @@ function profileToRoleLabel(p: Profile): string {
 
 class MessagesService {
   private realtimeUserId: string | null = null;
+  private presenceChannel: ReturnType<
+    NonNullable<ReturnType<typeof getSupabaseClient>>["channel"]
+  > | null = null;
+  private presenceListenerAttached = false;
   private onlineUserIds = new Set<string>();
   private messageReactionMaps = new Map<string, Record<string, string[]>>();
   private pendingPinByPeer = new Map<
@@ -216,17 +227,25 @@ class MessagesService {
     const cachedById = new Map((cached || []).map((c) => [c.id, c]));
     const liveConvs: Conversation[] = profiles.map((p) => {
       const existing = cachedById.get(p.id);
+      const realtimeOnline = this.onlineUserIds.has(p.id);
+      const effectivePresence = resolveEffectivePresenceStatus(
+        p.availability_status,
+        p.role,
+        realtimeOnline
+      );
+      const isOnline = isPresenceActiveOnline(
+        p.availability_status,
+        p.role,
+        realtimeOnline
+      );
       if (existing) {
         return {
           ...existing,
           name: p.full_name || existing.name,
           role: profileToRoleLabel(p),
           category: profileToCategory(p),
-          isOnline: this.onlineUserIds.has(p.id),
-          presenceStatus: normalizePresenceStatus(
-            p.availability_status,
-            p.role
-          ),
+          isOnline,
+          presenceStatus: effectivePresence,
           email: p.email || existing.email,
         };
       }
@@ -236,8 +255,8 @@ class MessagesService {
         role: profileToRoleLabel(p),
         category: profileToCategory(p),
         avatar: "",
-        isOnline: this.onlineUserIds.has(p.id),
-        presenceStatus: normalizePresenceStatus(p.availability_status, p.role),
+        isOnline,
+        presenceStatus: effectivePresence,
         lastActive: p.role === "teacher" ? "Faculty Portal" : "Campus Member",
         unreadCount: 0,
         lastMessage: "Start a direct conversation...",
@@ -344,14 +363,16 @@ class MessagesService {
 
       let conv = byId.get(peerId);
       if (!conv) {
+        const realtimeOnline = this.onlineUserIds.has(peerId);
         conv = {
           id: peerId,
           name: peerName || "Campus Member",
           role: "UniCampus Member",
           category: "peers",
           avatar: "",
-          isOnline: true,
-          lastActive: "Active",
+          isOnline: realtimeOnline,
+          presenceStatus: realtimeOnline ? "Active" : "Offline",
+          lastActive: realtimeOnline ? "Active" : "Offline",
           unreadCount: 0,
           lastMessage: row.body,
           lastTime: formatMessageTime(row.createdAt),
@@ -488,10 +509,39 @@ class MessagesService {
       )
       .subscribe();
 
+    if (this.presenceChannel) {
+      void client.removeChannel(this.presenceChannel);
+      this.presenceChannel = null;
+    }
+
     // Real-time presence channel shared with Mobile (`unicampus-presence`)
     const presenceChannel = client.channel("unicampus-presence", {
       config: { presence: { key: currentUser.id } },
     });
+    this.presenceChannel = presenceChannel;
+
+    if (!this.presenceListenerAttached) {
+      this.presenceListenerAttached = true;
+      window.addEventListener(PRESENCE_STATUS_CHANGED_EVENT, (ev: Event) => {
+        const custom = ev as CustomEvent<{
+          userId?: string | null;
+          status: PresenceStatus;
+        }>;
+        const ch = this.presenceChannel;
+        const activeUid = this.realtimeUserId;
+        if (!ch || !activeUid) return;
+        if (custom.detail?.userId && custom.detail.userId !== activeUid) return;
+        if (custom.detail?.status === "Offline") {
+          void ch.untrack();
+        } else {
+          void ch.track({
+            user_id: activeUid,
+            online_at: new Date().toISOString(),
+          });
+        }
+      });
+    }
+
     presenceChannel
       .on("presence", { event: "sync" }, () => {
         const state = presenceChannel.presenceState<{ user_id?: string }>();
@@ -503,16 +553,49 @@ class MessagesService {
           }
         }
         this.onlineUserIds = ids;
+        // Also refresh cached local conversations immediately so UI updates without waiting for a full profile fetch
         if (typeof window !== "undefined") {
+          const cached = this.readLocal(currentUser.id);
+          if (cached) {
+            const refreshed = cached.map((c) => {
+              const online = ids.has(c.id);
+              const nextStatus = online
+                ? c.presenceStatus && c.presenceStatus !== "Offline"
+                  ? c.presenceStatus
+                  : resolveEffectivePresenceStatus(
+                      "Active",
+                      c.category === "faculty"
+                        ? "teacher"
+                        : c.category === "office"
+                        ? "admin"
+                        : "student",
+                      true
+                    )
+                : "Offline";
+              return {
+                ...c,
+                isOnline: online && nextStatus !== "Offline",
+                presenceStatus: nextStatus,
+              };
+            });
+            this.writeLocal(currentUser.id, refreshed);
+          }
           window.dispatchEvent(new Event(MESSAGES_UPDATED_EVENT));
         }
       })
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
-          await presenceChannel.track({
-            user_id: currentUser.id,
-            online_at: new Date().toISOString(),
-          });
+          const myStatus = currentUser.availability_status
+            ? normalizePresenceStatus(currentUser.availability_status, currentUser.role)
+            : readCachedPresenceStatus(currentUser.role);
+          if (myStatus !== "Offline") {
+            await presenceChannel.track({
+              user_id: currentUser.id,
+              online_at: new Date().toISOString(),
+            });
+          } else {
+            await presenceChannel.untrack();
+          }
         }
       });
   }

@@ -5,7 +5,10 @@ import {
 } from "@/lib/payments/moneybag";
 import { checkRateLimit, getClientRateLimitKey } from "@/lib/scalability/rateLimiter";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
-import { settleVerifiedStudentPayment } from "@/lib/supabase/paymentSettlement";
+import {
+  settleVerifiedIdCardReissuePayment,
+  settleVerifiedStudentPayment,
+} from "@/lib/supabase/paymentSettlement";
 
 export async function GET(req: NextRequest) {
   return handleCallback(req);
@@ -186,6 +189,7 @@ async function handleCallback(req: NextRequest) {
     let transactionId = pickTxIdFromParams(searchParams);
     const expectedOrderId = searchParams.get("order_id")?.trim() || "";
     const invoiceUuid = searchParams.get("inv")?.trim() || "";
+    const idCardRequestId = searchParams.get("idc")?.trim() || "";
     const existingPaymentId = searchParams.get("pid")?.trim() || "";
     const studentProfileId = searchParams.get("uid")?.trim() || "";
     const invoiceNo = searchParams.get("no")?.trim() || "";
@@ -270,16 +274,25 @@ async function handleCallback(req: NextRequest) {
     let settled = false;
     if (isSupabaseConfigured() && process.env.SUPABASE_SERVICE_ROLE_KEY) {
       try {
-        await settleVerifiedStudentPayment({
-          transactionId: verified.transactionId,
-          gateway: "Moneybag",
-          amount: verified.amount,
-          invoiceUuid: invoiceUuid || null,
-          invoiceNo: invoiceNo || null,
-          existingPaymentId: existingPaymentId || null,
-          studentProfileId: studentProfileId || null,
-          studentId: studentId || null,
-        });
+        if (idCardRequestId) {
+          await settleVerifiedIdCardReissuePayment({
+            idCardRequestId,
+            transactionId: verified.transactionId,
+            amount: verified.amount,
+            gateway: "Moneybag",
+          });
+        } else {
+          await settleVerifiedStudentPayment({
+            transactionId: verified.transactionId,
+            gateway: "Moneybag",
+            amount: verified.amount,
+            invoiceUuid: invoiceUuid || null,
+            invoiceNo: invoiceNo || null,
+            existingPaymentId: existingPaymentId || null,
+            studentProfileId: studentProfileId || null,
+            studentId: studentId || null,
+          });
+        }
         settled = true;
       } catch (settleErr) {
         console.error(

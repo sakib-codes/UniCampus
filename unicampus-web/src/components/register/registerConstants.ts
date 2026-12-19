@@ -255,12 +255,77 @@ export function validateNidOrBirthCert(
 
 export function validateGpa5(value: string): boolean {
   const n = Number(value.trim());
-  return Number.isFinite(n) && n >= 0 && n <= 5.0;
+  return Number.isFinite(n) && n >= 1.0 && n <= 5.0;
 }
 
 export function validateCgpa4(value: string): boolean {
   const n = Number(value.trim());
-  return Number.isFinite(n) && n >= 0 && n <= 4.0;
+  return Number.isFinite(n) && n >= 1.0 && n <= 4.0;
+}
+
+export function validatePersonName(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length < 2) return false;
+  if (!/^[A-Za-z\u0980-\u09FF\s.\-']+$/.test(trimmed)) return false;
+  return (trimmed.match(/[A-Za-z\u0980-\u09FF]/g)?.length ?? 0) >= 2;
+}
+
+export function validateEmailFormat(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value.trim());
+}
+
+export function validateDateOfBirth(value: string, isTeacher: boolean): boolean {
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const parsed = new Date(`${trimmed}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return false;
+  const now = new Date();
+  if (parsed > now) return false;
+  let age = now.getFullYear() - parsed.getFullYear();
+  const m = now.getMonth() - parsed.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < parsed.getDate())) age -= 1;
+  return isTeacher ? age >= 18 && age <= 85 : age >= 5 && age <= 100;
+}
+
+export function validateAddress(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.length >= 5 &&
+    (trimmed.match(/[A-Za-z\u0980-\u09FF]/g)?.length ?? 0) >= 2
+  );
+}
+
+export function validatePassingYear(value: string): boolean {
+  const trimmed = value.trim();
+  const year = Number(trimmed);
+  const maxYear = new Date().getFullYear();
+  return /^\d{4}$/.test(trimmed) && year >= 1970 && year <= maxYear;
+}
+
+export function validateBoardRoll(value: string): boolean {
+  return /^\d{4,10}$/.test(value.trim());
+}
+
+export function validateBoardReg(value: string): boolean {
+  return /^\d{6,14}$/.test(value.trim());
+}
+
+export function validateTrxId(value: string): boolean {
+  return /^[A-Za-z0-9_-]{5,32}$/.test(value.trim());
+}
+
+export function validatePaymentAmount(value: string): boolean {
+  const n = Number(value.trim().replace(/,/g, ""));
+  return Number.isFinite(n) && n > 0 && n <= 1_000_000;
+}
+
+export function validateStrongPassword(value: string): boolean {
+  return (
+    value.length >= 8 &&
+    /[A-Z]/.test(value) &&
+    /[a-z]/.test(value) &&
+    /\d/.test(value)
+  );
 }
 
 export interface StudentRegistrationForm {

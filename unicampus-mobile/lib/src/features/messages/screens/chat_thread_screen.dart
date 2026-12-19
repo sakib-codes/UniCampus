@@ -9,6 +9,7 @@ import 'package:record/record.dart';
 
 import '../../../core/models/mock_data.dart';
 import '../../../core/models/presence_status.dart';
+import '../../../core/services/presence_realtime_service.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
@@ -1080,14 +1081,28 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
         titleSpacing: 0,
         title: Row(
           children: [
-            UcAvatar(
-              imageUrl: widget.conversation.avatar,
-              name: widget.conversation.peerName,
-              size: 36,
-              presenceStatus: PresenceStatus.fromRaw(
-                widget.conversation.peerPresenceStatus ??
-                    (widget.conversation.isOnline ? 'Active' : 'Offline'),
-              ),
+            ValueListenableBuilder<Set<String>>(
+              valueListenable: PresenceRealtimeService.instance.onlineUserIds,
+              builder: (context, onlineIds, _) {
+                final peerId = widget.conversation.peerId ?? widget.conversation.id;
+                final isLive = SupabaseService.instance.isLiveMode;
+                final effective = isLive
+                    ? PresenceStatus.resolveEffective(
+                        rawStatus: widget.conversation.peerPresenceStatus ??
+                            (widget.conversation.isOnline ? 'Active' : 'Offline'),
+                        isRealtimeOnline: onlineIds.contains(peerId),
+                      )
+                    : PresenceStatus.fromRaw(
+                        widget.conversation.peerPresenceStatus ??
+                            (widget.conversation.isOnline ? 'Active' : 'Offline'),
+                      );
+                return UcAvatar(
+                  imageUrl: widget.conversation.avatar,
+                  name: widget.conversation.peerName,
+                  size: 36,
+                  presenceStatus: effective,
+                );
+              },
             ),
             const SizedBox(width: AppSpacing.sm),
             Expanded(
@@ -1104,11 +1119,33 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                       color: colors.fg,
                     ),
                   ),
-                  Text(
-                    '${PresenceStatus.fromRaw(widget.conversation.peerPresenceStatus ?? (widget.conversation.isOnline ? 'Active' : 'Offline')).label} • ${widget.conversation.peerRole}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                  ValueListenableBuilder<Set<String>>(
+                    valueListenable: PresenceRealtimeService.instance.onlineUserIds,
+                    builder: (context, onlineIds, _) {
+                      final peerId =
+                          widget.conversation.peerId ?? widget.conversation.id;
+                      final isLive = SupabaseService.instance.isLiveMode;
+                      final effective = isLive
+                          ? PresenceStatus.resolveEffective(
+                              rawStatus: widget.conversation.peerPresenceStatus ??
+                                  (widget.conversation.isOnline
+                                      ? 'Active'
+                                      : 'Offline'),
+                              isRealtimeOnline: onlineIds.contains(peerId),
+                            )
+                          : PresenceStatus.fromRaw(
+                              widget.conversation.peerPresenceStatus ??
+                                  (widget.conversation.isOnline
+                                      ? 'Active'
+                                      : 'Offline'),
+                            );
+                      return Text(
+                        '${effective.label} • ${widget.conversation.peerRole}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                      );
+                    },
                   ),
                 ],
               ),
@@ -2429,12 +2466,31 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                         ),
                       ),
                       const SizedBox(height: 16),
-                      UcAvatar(
-                        imageUrl: widget.conversation.avatar,
-                        name: widget.conversation.peerName,
-                        size: 64,
-                        showOnlineDot: widget.conversation.isOnline,
-                        isOnline: widget.conversation.isOnline,
+                      ValueListenableBuilder<Set<String>>(
+                        valueListenable:
+                            PresenceRealtimeService.instance.onlineUserIds,
+                        builder: (context, onlineIds, _) {
+                          final peerId = widget.conversation.peerId ??
+                              widget.conversation.id;
+                          final isLive = SupabaseService.instance.isLiveMode;
+                          final isOnlineNow = isLive
+                              ? PresenceStatus.resolveEffective(
+                                  rawStatus:
+                                      widget.conversation.peerPresenceStatus ??
+                                          (widget.conversation.isOnline
+                                              ? 'Active'
+                                              : 'Offline'),
+                                  isRealtimeOnline: onlineIds.contains(peerId),
+                                ).isOnline
+                              : widget.conversation.isOnline;
+                          return UcAvatar(
+                            imageUrl: widget.conversation.avatar,
+                            name: widget.conversation.peerName,
+                            size: 64,
+                            showOnlineDot: isOnlineNow,
+                            isOnline: isOnlineNow,
+                          );
+                        },
                       ),
                       const SizedBox(height: 12),
                       Text(

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import '../services/supabase_service.dart';
 import 'advising_engine.dart';
 import 'bd_calendar.dart';
+import 'presence_status.dart';
 import 'schema_normalizer.dart';
 import 'user_role.dart';
 
@@ -328,8 +329,15 @@ class PeerStudent {
     this.email,
   });
 
-  factory PeerStudent.fromSupabase(UserProfile profile) {
-    final status = (profile.availabilityStatus ?? '').toLowerCase();
+  factory PeerStudent.fromSupabase(
+    UserProfile profile, {
+    bool isRealtimeOnline = false,
+  }) {
+    final effective = PresenceStatus.resolveEffective(
+      rawStatus: profile.availabilityStatus,
+      role: profile.role,
+      isRealtimeOnline: isRealtimeOnline,
+    );
     return PeerStudent(
       id: profile.id,
       name: profile.name,
@@ -337,7 +345,7 @@ class PeerStudent {
       department: profile.departmentCode ?? profile.department,
       batch: profile.semesterName ?? profile.batch ?? 'Enrolled',
       avatar: profile.avatarUrl,
-      isOnline: status == 'online' || status == 'available',
+      isOnline: effective.isOnline,
       note: profile.bio ?? '',
       email: profile.email.isNotEmpty ? profile.email : null,
     );
