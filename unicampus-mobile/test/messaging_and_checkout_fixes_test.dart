@@ -1029,6 +1029,53 @@ void main() {
       );
     });
 
+    test('isIncompleteOAuthSkeletonProfile flags bare trigger-created pending rows', () {
+      const skeleton = UserProfile(
+        id: '22222222-2222-4222-8222-222222222222',
+        name: 'New Google User',
+        email: 'newgoogle@gmail.com',
+        role: UserRole.student,
+        department: '',
+        campusId: '',
+        avatarUrl: '',
+        isApproved: false,
+        accountStatus: 'pending',
+      );
+      expect(AuthController.isIncompleteOAuthSkeletonProfile(skeleton), isTrue);
+
+      // Approved user is never treated as incomplete skeleton
+      expect(
+        AuthController.isIncompleteOAuthSkeletonProfile(
+          skeleton.copyWith(isApproved: true, accountStatus: 'active'),
+        ),
+        isFalse,
+      );
+
+      // Admin user is never treated as incomplete skeleton
+      expect(
+        AuthController.isIncompleteOAuthSkeletonProfile(
+          skeleton.copyWith(role: UserRole.admin),
+        ),
+        isFalse,
+      );
+
+      // Real submitted pending student (with departmentId or studentId/NID/address)
+      expect(
+        AuthController.isIncompleteOAuthSkeletonProfile(
+          skeleton.copyWith(
+            departmentId: '33333333-3333-4333-8333-333333333333',
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        AuthController.isIncompleteOAuthSkeletonProfile(
+          skeleton.copyWith(nidOrBirthCert: '1234567890'),
+        ),
+        isFalse,
+      );
+    });
+
     test('register allows empty password for OAuth while rejecting short non-empty password', () async {
       final auth = AuthController.instance;
       final ok = await auth.register(

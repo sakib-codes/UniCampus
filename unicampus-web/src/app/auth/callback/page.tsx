@@ -26,6 +26,31 @@ type CallbackViewState =
   | { kind: "rejected"; profile: Profile }
   | { kind: "suspended" };
 
+function isIncompleteOAuthSkeletonProfile(profile: Profile): boolean {
+  const status = profile.account_status || (profile.is_approved ? "active" : "pending");
+  if (profile.is_approved || status !== "pending" || profile.role === "admin") {
+    return false;
+  }
+  const hasText = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+  const hasObj = (v: unknown) =>
+    Boolean(v && typeof v === "object" && Object.keys(v as Record<string, unknown>).length > 0);
+  const hasArr = (v: unknown) => Array.isArray(v) && v.length > 0;
+
+  return (
+    !hasText(profile.department_id) &&
+    !hasText(profile.student_id) &&
+    !hasText(profile.teacher_code) &&
+    !hasText(profile.date_of_birth) &&
+    !hasText(profile.nid_or_birth_cert) &&
+    !hasText(profile.present_address) &&
+    !hasText(profile.father_name) &&
+    !hasArr(profile.board_exams) &&
+    !hasObj(profile.undergrad_dossier) &&
+    !hasObj(profile.teacher_qualifications) &&
+    !hasObj(profile.admission_payment)
+  );
+}
+
 export default function AuthCallbackPage() {
   const router = useRouter();
   const { loginWithSupabaseProfile } = useAdminAuth();
@@ -75,12 +100,12 @@ export default function AuthCallbackPage() {
           profile = profileByEmail as Profile | null;
         }
 
-        if (!profile) {
+        if (!profile || isIncompleteOAuthSkeletonProfile(profile)) {
           const meta = (user.user_metadata || {}) as Record<string, string | undefined>;
           setView({
             kind: "not_found",
-            email: (user.email || "").toLowerCase(),
-            name: meta.full_name || meta.name || "",
+            email: (profile?.email || user.email || "").toLowerCase(),
+            name: profile?.full_name || meta.full_name || meta.name || "",
           });
           return;
         }

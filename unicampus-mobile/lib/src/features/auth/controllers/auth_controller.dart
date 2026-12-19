@@ -166,14 +166,16 @@ class AuthController extends ChangeNotifier {
       var profile = await SupabaseService.instance.fetchProfile(authUser.id);
       profile ??= await _provisionMissingProfileFromMetadata(authUser);
 
-      if (profile == null ||
-          !profile.isApproved ||
-          profile.accountStatus != 'active') {
+      if (profile == null || isIncompleteOAuthSkeletonProfile(profile)) {
         await SupabaseService.instance.signOut();
         _isAuthenticated = false;
         _errorMessage = profile == null
-            ? 'Profile record not found.'
-            : 'Your account is pending administrator approval.';
+            ? 'Please complete your registration to continue.'
+            : 'Please complete your registration to continue.';
+      } else if (!profile.isApproved || profile.accountStatus != 'active') {
+        await SupabaseService.instance.signOut();
+        _isAuthenticated = false;
+        _errorMessage = 'Your account is pending administrator approval.';
       } else {
         _user = profile;
         _currentRole = profile.role;
@@ -297,11 +299,17 @@ class AuthController extends ChangeNotifier {
       var profile = await SupabaseService.instance.fetchProfile(authUser.id);
       profile ??= await _provisionMissingProfileFromMetadata(authUser);
 
-      if (profile == null) {
+      if (profile == null || isIncompleteOAuthSkeletonProfile(profile)) {
         final meta = authUser.userMetadata ?? const <String, dynamic>{};
-        _oauthUnregisteredEmail = (authUser.email ?? '').trim().toLowerCase();
+        _oauthUnregisteredEmail =
+            (profile?.email.isNotEmpty == true ? profile!.email : (authUser.email ?? ''))
+                .trim()
+                .toLowerCase();
         _oauthUnregisteredName =
-            (meta['full_name'] ?? meta['name'] ?? '').toString().trim();
+            (profile?.name.isNotEmpty == true
+                    ? profile!.name
+                    : (meta['full_name'] ?? meta['name'] ?? '').toString())
+                .trim();
         _pendingOrRejectedProfile = null;
         _isAuthenticated = false;
         _gateState = AuthGateState.notFound;
@@ -1003,6 +1011,45 @@ class AuthController extends ChangeNotifier {
   static bool hasRegistrationMetadata(Map<String, dynamic> meta) {
     final rawRole = (meta['role'] ?? '').toString().trim().toLowerCase();
     return rawRole == 'student' || rawRole == 'teacher' || rawRole == 'faculty';
+  }
+
+  /// Detects a bare skeleton `profiles` row created automatically by a Supabase
+  /// `auth.users` trigger on first Google OAuth login (zero submitted dossier
+  /// fields). Such users must be routed to `RegisterScreen` instead of
+  /// "Waiting for Approval".
+  @visibleForTesting
+  static bool isIncompleteOAuthSkeletonProfile(UserProfile profile) {
+    if (profile.isApproved ||
+        profile.accountStatus != 'pending' ||
+        profile.role == UserRole.admin) {
+      return false;
+    }
+    final hasDeptId = (profile.departmentId ?? '').trim().isNotEmpty;
+    final hasStudentId = (profile.studentId ?? '').trim().isNotEmpty;
+    final hasTeacherCode = (profile.teacherCode ?? '').trim().isNotEmpty;
+    final hasDesignation = (profile.designation ?? '').trim().isNotEmpty;
+    final hasDob = (profile.dateOfBirth ?? '').trim().isNotEmpty;
+    final hasNid = (profile.nidOrBirthCert ?? '').trim().isNotEmpty;
+    final hasAddress = (profile.presentAddress ?? '').trim().isNotEmpty;
+    final hasFather = (profile.fatherName ?? '').trim().isNotEmpty;
+    final hasBoardExams = profile.boardExams.isNotEmpty;
+    final hasUndergrad = profile.undergradDossier.isNotEmpty;
+    final hasTeacherQuals = profile.teacherQualifications.isNotEmpty;
+    final hasAdmPayment = profile.admissionPayment != null &&
+        profile.admissionPayment!.isNotEmpty;
+
+    return !hasDeptId &&
+        !hasStudentId &&
+        !hasTeacherCode &&
+        !hasDesignation &&
+        !hasDob &&
+        !hasNid &&
+        !hasAddress &&
+        !hasFather &&
+        !hasBoardExams &&
+        !hasUndergrad &&
+        !hasTeacherQuals &&
+        !hasAdmPayment;
   }
 
   Future<UserProfile?> _provisionMissingProfileFromMetadata(
