@@ -179,27 +179,110 @@ export async function settleVerifiedStudentPayment(
     throw new Error("Transaction ID is required for payment settlement.");
   }
 
-  // 1. Idempotency check on public.payments by transaction_id (status = 'Paid')
-  const { data: existingPaidRow, error: idempErr } = await adminClient
+  const nowIso = new Date().toISOString();
+
+  // Prepare identifiers for parallel initial lookups (steps 1–4)
+  let resolvedProfileId: string | null = isUuidValue(params.studentProfileId)
+    ? params.studentProfileId.trim()
+    : null;
+  let resolvedStudentId = params.studentId?.trim() || params.invoicePayload?.studentId?.trim() || null;
+  let resolvedStudentName =
+    params.studentName?.trim() || params.invoicePayload?.studentName?.trim() || "";
+  let resolvedDepartmentId: string | null = isUuidValue(params.invoicePayload?.departmentId)
+    ? params.invoicePayload!.departmentId!.trim()
+    : null;
+  let resolvedDepartmentName =
+    params.departmentName?.trim() || params.invoicePayload?.departmentName?.trim() || "";
+  let resolvedSemesterName =
+    params.semesterName?.trim() || params.invoicePayload?.semesterName?.trim() || "";
+
+  const targetInvoiceNo = params.invoiceNo?.trim() || params.invoicePayload?.invoiceNo?.trim() || "";
+  const directInvUuid = isUuidValue(params.invoiceUuid) ? params.invoiceUuid.trim() : null;
+
+  const idempotencyPromise = adminClient
     .from("payments")
     .select("*")
     .eq("transaction_id", cleanTranId)
     .eq("status", "Paid")
     .maybeSingle();
 
+  const profilePromise = resolvedProfileId
+    ? adminClient
+        .from("profiles")
+        .select(
+          "id, full_name, student_id, department_id, semester_id, departments:department_id(name), semesters:semester_id(name)"
+        )
+        .eq("id", resolvedProfileId)
+        .maybeSingle()
+    : resolvedStudentId
+      ? adminClient
+          .from("profiles")
+          .select(
+            "id, full_name, student_id, department_id, semester_id, departments:department_id(name), semesters:semester_id(name)"
+          )
+          .eq("student_id", resolvedStudentId)
+          .maybeSingle()
+      : Promise.resolve({ data: null });
+
+  const pendingPayPromise = isUuidValue(params.existingPaymentId)
+    ? adminClient
+        .from("payments")
+        .select("*")
+        .eq("id", params.existingPaymentId.trim())
+        .in("status", ["Pending", "Overdue"])
+        .maybeSingle()
+    : params.invoiceNo
+      ? adminClient
+          .from("payments")
+          .select("*")
+          .eq("receipt_number", params.invoiceNo.trim())
+          .in("status", ["Pending", "Overdue"])
+          .maybeSingle()
+      : Promise.resolve({ data: null });
+
+  const invoicePromise = directInvUuid
+    ? adminClient
+        .from("student_invoices")
+        .select("*")
+        .eq("id", directInvUuid)
+        .maybeSingle()
+    : targetInvoiceNo
+      ? adminClient
+          .from("student_invoices")
+          .select("*")
+          .eq("invoice_no", targetInvoiceNo)
+          .maybeSingle()
+      : Promise.resolve({ data: null });
+
+  const [
+    { data: existingPaidRow, error: idempErr },
+    { data: initialProf },
+    { data: initialPendingPay },
+    { data: initialInvoiceRow },
+  ] = await Promise.all([
+    idempotencyPromise,
+    profilePromise,
+    pendingPayPromise,
+    invoicePromise,
+  ]);
+
   if (idempErr) {
     throw idempErr;
   }
+
+  let invoiceRow: Record<string, unknown> | null = initialInvoiceRow
+    ? (initialInvoiceRow as Record<string, unknown>)
+    : null;
 
   if (existingPaidRow) {
     const mappedPaidTxn = mapPaymentRow(existingPaidRow as Record<string, unknown>);
     let linkedInvoice: SemesterInvoice | null = null;
     const lookupUuid = isUuidValue(mappedPaidTxn.invoice_id)
       ? mappedPaidTxn.invoice_id
-      : isUuidValue(params.invoiceUuid)
-        ? params.invoiceUuid
-        : null;
-    if (lookupUuid) {
+      : directInvUuid;
+    if (invoiceRow && (!lookupUuid || String(invoiceRow.id) === lookupUuid)) {
+      linkedInvoice = mapInvoiceRow(invoiceRow);
+    } else if (lookupUuid) {
       const { data: invRow } = await adminClient
         .from("student_invoices")
         .select("*")
@@ -222,78 +305,34 @@ export async function settleVerifiedStudentPayment(
     };
   }
 
-  const nowIso = new Date().toISOString();
-
-  // 2. Resolve student profile metadata when available
-  let resolvedProfileId: string | null = isUuidValue(params.studentProfileId)
-    ? params.studentProfileId.trim()
-    : null;
-  let resolvedStudentId = params.studentId?.trim() || params.invoicePayload?.studentId?.trim() || null;
-  let resolvedStudentName =
-    params.studentName?.trim() || params.invoicePayload?.studentName?.trim() || "";
-  let resolvedDepartmentId: string | null = isUuidValue(params.invoicePayload?.departmentId)
-    ? params.invoicePayload!.departmentId!.trim()
-    : null;
-  let resolvedDepartmentName =
-    params.departmentName?.trim() || params.invoicePayload?.departmentName?.trim() || "";
-  let resolvedSemesterName =
-    params.semesterName?.trim() || params.invoicePayload?.semesterName?.trim() || "";
-
-  if (resolvedProfileId) {
-    const { data: prof } = await adminClient
-      .from("profiles")
-      .select(
-        "id, full_name, student_id, department_id, semester_id, departments:department_id(name), semesters:semester_id(name)"
-      )
-      .eq("id", resolvedProfileId)
-      .maybeSingle();
-    if (prof) {
-      const deptObj = Array.isArray(prof.departments) ? prof.departments[0] : prof.departments;
-      const semObj = Array.isArray(prof.semesters) ? prof.semesters[0] : prof.semesters;
-      if (!resolvedStudentId && prof.student_id) resolvedStudentId = String(prof.student_id);
-      if (!resolvedStudentName && prof.full_name) resolvedStudentName = String(prof.full_name);
-      if (!resolvedDepartmentId && prof.department_id) resolvedDepartmentId = String(prof.department_id);
-      if (!resolvedDepartmentName && deptObj?.name) resolvedDepartmentName = String(deptObj.name);
-      if (!resolvedSemesterName && semObj?.name) resolvedSemesterName = String(semObj.name);
+  if (initialProf) {
+    const deptObj = Array.isArray(initialProf.departments)
+      ? initialProf.departments[0]
+      : initialProf.departments;
+    const semObj = Array.isArray(initialProf.semesters)
+      ? initialProf.semesters[0]
+      : initialProf.semesters;
+    if (!resolvedProfileId && initialProf.id) resolvedProfileId = String(initialProf.id);
+    if (!resolvedStudentId && initialProf.student_id) {
+      resolvedStudentId = String(initialProf.student_id);
     }
-  } else if (resolvedStudentId) {
-    const { data: prof } = await adminClient
-      .from("profiles")
-      .select(
-        "id, full_name, student_id, department_id, semester_id, departments:department_id(name), semesters:semester_id(name)"
-      )
-      .eq("student_id", resolvedStudentId)
-      .maybeSingle();
-    if (prof) {
-      const deptObj = Array.isArray(prof.departments) ? prof.departments[0] : prof.departments;
-      const semObj = Array.isArray(prof.semesters) ? prof.semesters[0] : prof.semesters;
-      resolvedProfileId = String(prof.id);
-      if (!resolvedStudentName && prof.full_name) resolvedStudentName = String(prof.full_name);
-      if (!resolvedDepartmentId && prof.department_id) resolvedDepartmentId = String(prof.department_id);
-      if (!resolvedDepartmentName && deptObj?.name) resolvedDepartmentName = String(deptObj.name);
-      if (!resolvedSemesterName && semObj?.name) resolvedSemesterName = String(semObj.name);
+    if (!resolvedStudentName && initialProf.full_name) {
+      resolvedStudentName = String(initialProf.full_name);
+    }
+    if (!resolvedDepartmentId && initialProf.department_id) {
+      resolvedDepartmentId = String(initialProf.department_id);
+    }
+    if (!resolvedDepartmentName && deptObj?.name) {
+      resolvedDepartmentName = String(deptObj.name);
+    }
+    if (!resolvedSemesterName && semObj?.name) {
+      resolvedSemesterName = String(semObj.name);
     }
   }
 
-  // 3. Resolve existing Pending/Overdue payment row if paying an Admin-issued fee/fine
-  let existingPendingPayment: Record<string, unknown> | null = null;
-  if (isUuidValue(params.existingPaymentId)) {
-    const { data: pRow } = await adminClient
-      .from("payments")
-      .select("*")
-      .eq("id", params.existingPaymentId.trim())
-      .in("status", ["Pending", "Overdue"])
-      .maybeSingle();
-    if (pRow) existingPendingPayment = pRow as Record<string, unknown>;
-  } else if (params.invoiceNo) {
-    const { data: pRow } = await adminClient
-      .from("payments")
-      .select("*")
-      .eq("receipt_number", params.invoiceNo.trim())
-      .in("status", ["Pending", "Overdue"])
-      .maybeSingle();
-    if (pRow) existingPendingPayment = pRow as Record<string, unknown>;
-  }
+  let existingPendingPayment: Record<string, unknown> | null = initialPendingPay
+    ? (initialPendingPay as Record<string, unknown>)
+    : null;
 
   if (existingPendingPayment) {
     if (!resolvedProfileId && isUuidValue(existingPendingPayment.user_id)) {
@@ -313,25 +352,21 @@ export async function settleVerifiedStudentPayment(
     }
   }
 
-  // 4. Resolve or upsert public.student_invoices row
-  let invoiceRow: Record<string, unknown> | null = null;
-  const invLookupUuid = isUuidValue(params.invoiceUuid)
-    ? params.invoiceUuid.trim()
-    : existingPendingPayment && isUuidValue(existingPendingPayment.invoice_id)
-      ? String(existingPendingPayment.invoice_id)
-      : null;
-
-  if (invLookupUuid) {
+  // Fallback invoice lookups if direct UUID/no lookup didn't hit
+  if (
+    !invoiceRow &&
+    existingPendingPayment &&
+    isUuidValue(existingPendingPayment.invoice_id)
+  ) {
     const { data } = await adminClient
       .from("student_invoices")
       .select("*")
-      .eq("id", invLookupUuid)
+      .eq("id", String(existingPendingPayment.invoice_id))
       .maybeSingle();
     if (data) invoiceRow = data as Record<string, unknown>;
   }
 
-  const targetInvoiceNo = params.invoiceNo?.trim() || params.invoicePayload?.invoiceNo?.trim() || "";
-  if (!invoiceRow && targetInvoiceNo) {
+  if (!invoiceRow && directInvUuid && targetInvoiceNo) {
     const { data } = await adminClient
       .from("student_invoices")
       .select("*")
@@ -588,17 +623,73 @@ export async function settleVerifiedStudentPayment(
     }
     updatedInvoice = mapInvoiceRow(invUpdated as Record<string, unknown>);
 
-    // If the invoice is now paid in full, mark any linked Pending/Overdue payments rows Paid
-    // without overwriting transaction_id (avoids unique constraint collisions across rows).
-    if (nextDue === 0) {
-      await adminClient
-        .from("payments")
-        .update({
-          status: "Paid",
-        })
-        .eq("invoice_id", resolvedInvoiceId)
-        .in("status", ["Pending", "Overdue"]);
+    // Run linked Pending/Overdue cleanup concurrently with open-balance checks for financial_hold
+    const markLinkedPaidPromise =
+      nextDue === 0
+        ? adminClient
+            .from("payments")
+            .update({
+              status: "Paid",
+            })
+            .eq("invoice_id", resolvedInvoiceId)
+            .in("status", ["Pending", "Overdue"])
+        : Promise.resolve(null);
+
+    if (resolvedProfileId) {
+      const [, { data: openInvoices }, { data: openPayments }] = await Promise.all([
+        markLinkedPaidPromise,
+        adminClient
+          .from("student_invoices")
+          .select("id, due_amount")
+          .eq("student_profile_id", resolvedProfileId)
+          .gt("due_amount", 0),
+        adminClient
+          .from("payments")
+          .select("id, amount")
+          .eq("user_id", resolvedProfileId)
+          .in("type", ["student_fee", "late_fine"])
+          .in("status", ["Pending", "Overdue"]),
+      ]);
+
+      const invoiceDueTotal = (openInvoices ?? []).reduce(
+        (sum, row) => sum + Number((row as { due_amount?: unknown }).due_amount || 0),
+        0
+      );
+      const paymentDueTotal = (openPayments ?? []).reduce(
+        (sum, row) => sum + Number((row as { amount?: unknown }).amount || 0),
+        0
+      );
+
+      let financialHoldCleared = false;
+      if (invoiceDueTotal <= 0 && paymentDueTotal <= 0) {
+        const { error: holdErr } = await adminClient
+          .from("profiles")
+          .update({
+            financial_hold: false,
+            hold_reason: null,
+          })
+          .eq("id", resolvedProfileId)
+          .eq("financial_hold", true);
+        if (!holdErr) {
+          financialHoldCleared = true;
+        }
+      }
+
+      return {
+        alreadySettled: false,
+        transaction: settledTxn,
+        invoice: updatedInvoice,
+        financialHoldCleared,
+      };
     }
+
+    await markLinkedPaidPromise;
+    return {
+      alreadySettled: false,
+      transaction: settledTxn,
+      invoice: updatedInvoice,
+      financialHoldCleared: false,
+    };
   }
 
   // 7. Clear profiles.financial_hold when total remaining due across student_invoices & open payments is 0

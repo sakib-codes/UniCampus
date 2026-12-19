@@ -120,9 +120,13 @@ class _MoneybagCheckoutScreenState extends State<MoneybagCheckoutScreen> {
   late final WebViewController _controller;
   double _progress = 0.0;
   bool _initialLoaded = false;
+  bool _verifyingCallback = false;
   bool _completed = false;
   String _currentHost = 'payment.moneybag.com.bd';
   String? _loadError;
+
+  bool _isCallbackUrl(String url) =>
+      url.contains('/api/payments/moneybag/callback');
 
   @override
   void initState() {
@@ -149,6 +153,13 @@ class _MoneybagCheckoutScreenState extends State<MoneybagCheckoutScreen> {
           },
           onPageStarted: (url) {
             if (_tryHandleReturnUrl(url)) return;
+            if (_isCallbackUrl(url) && !_verifyingCallback && mounted) {
+              setState(() {
+                _verifyingCallback = true;
+                _loadError = null;
+              });
+              return;
+            }
             final uri = Uri.tryParse(url);
             if (mounted) {
               setState(() {
@@ -180,6 +191,7 @@ class _MoneybagCheckoutScreenState extends State<MoneybagCheckoutScreen> {
             if (mounted) {
               setState(() {
                 _initialLoaded = true;
+                _verifyingCallback = false;
                 _loadError = error.description.isNotEmpty
                     ? error.description
                     : 'Unable to load Moneybag checkout. Check your connection and retry.';
@@ -189,6 +201,14 @@ class _MoneybagCheckoutScreenState extends State<MoneybagCheckoutScreen> {
           onNavigationRequest: (request) {
             if (_tryHandleReturnUrl(request.url)) {
               return NavigationDecision.prevent;
+            }
+            if (_isCallbackUrl(request.url) &&
+                !_verifyingCallback &&
+                mounted) {
+              setState(() {
+                _verifyingCallback = true;
+                _loadError = null;
+              });
             }
             return NavigationDecision.navigate;
           },
@@ -450,6 +470,50 @@ class _MoneybagCheckoutScreenState extends State<MoneybagCheckoutScreen> {
                   color: colors.canvas,
                   child: const Center(
                     child: UcLoadingIndicator(),
+                  ),
+                ),
+              if (_verifyingCallback && _loadError == null)
+                Container(
+                  color: colors.canvas,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppSpacing.xl),
+                      child: Container(
+                        width: double.infinity,
+                        constraints: const BoxConstraints(maxWidth: 320),
+                        padding: const EdgeInsets.all(AppSpacing.xl),
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          borderRadius: BorderRadius.circular(AppRadius.xl),
+                          border: Border.all(color: colors.line),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const UcLoadingIndicator(),
+                            const SizedBox(height: AppSpacing.md),
+                            Text(
+                              'Verifying Payment',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: colors.fg,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Confirming with Moneybag and updating your tuition ledger…',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: colors.fgMuted,
+                                height: 1.45,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                 ),
             ],

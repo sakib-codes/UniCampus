@@ -1180,9 +1180,7 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
             ? Icons.warning_amber_rounded
             : Icons.error_outline_rounded;
 
-    final hasActions = (isSuccess && _bannerInvoice != null) ||
-        isWarning ||
-        (!isSuccess && _bannerInvoice != null);
+    final hasActions = isWarning || (!isSuccess && _bannerInvoice != null);
 
     return Container(
       width: double.infinity,
@@ -1312,14 +1310,6 @@ class _StudentPaymentsScreenState extends State<StudentPaymentsScreen>
                 spacing: AppSpacing.sm,
                 runSpacing: AppSpacing.xs,
                 children: [
-                  if (isSuccess && _bannerInvoice != null)
-                    UcButton(
-                      label: 'View Receipt',
-                      variant: UcButtonVariant.secondary,
-                      height: 44,
-                      icon: const Icon(Icons.receipt_long_outlined, size: 16),
-                      onPressed: () => _openReceiptSheet(_bannerInvoice!),
-                    ),
                   if (isWarning)
                     UcButton(
                       label: 'Refresh Status',
