@@ -14,6 +14,7 @@ import {
 import { Switch } from "@/components/common/Switch";
 import {
   BANGLADESH_PROGRAM_SEED_TEMPLATES,
+  isSchoolOrHscTier,
   type AcademicProgram,
 } from "@/lib/academicPrograms";
 import { cn } from "@/components/ui";
@@ -37,7 +38,15 @@ function formatTermRangeBadge(program: AcademicProgram): string {
   return `${labels[0]} – ${labels[labels.length - 1]}`;
 }
 
-function getCreditModeBadge(mode: AcademicProgram["default_credit_mode"]) {
+function getCreditModeBadge(program: AcademicProgram) {
+  const mode = program.default_credit_mode;
+  if (isSchoolOrHscTier(program.tier_category) && mode === "closed") {
+    return {
+      label: "Fixed Syllabus",
+      icon: Lock,
+      className: "bg-surface-2 text-fg-muted border-line",
+    };
+  }
   if (mode === "open") {
     return {
       label: "Open Credit",
@@ -73,7 +82,7 @@ export const ProgramCard = React.memo(function ProgramCard({
   onConfigure,
   onSeedStarter,
 }: ProgramCardProps) {
-  const creditBadge = getCreditModeBadge(program.default_credit_mode);
+  const creditBadge = getCreditModeBadge(program);
   const CreditIcon = creditBadge.icon;
   const hasSeedTemplate = Boolean(
     BANGLADESH_PROGRAM_SEED_TEMPLATES[program.slug]

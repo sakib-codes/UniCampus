@@ -2,13 +2,22 @@
 
 import React, { useEffect, useState } from "react";
 import { Save, Check } from "lucide-react";
-import type {
-  AcademicProgram,
-  BillingModel,
-  CreditMode,
-  GradingScale,
-  PriorExamRequirement,
-  ProgramTermType,
+import {
+  getAllowedBillingModels,
+  getAllowedGradingScales,
+  getAllowedPriorExams,
+  getAllowedTermTypes,
+  getTermSequencePresets,
+  getTermTypeLabel,
+  isSchoolOrHscTier,
+  supportsBoardExamLabel,
+  validateTermLabels,
+  type AcademicProgram,
+  type BillingModel,
+  type CreditMode,
+  type GradingScale,
+  type PriorExamRequirement,
+  type ProgramTermType,
 } from "@/lib/academicPrograms";
 import { Button, Collapse, Modal, Select, cn } from "@/components/ui";
 
@@ -24,8 +33,22 @@ const PRIOR_EXAM_OPTIONS: { value: PriorExamRequirement; label: string }[] = [
   { value: "UNDERGRAD", label: "Undergraduate Degree" },
 ];
 
+const GRADING_SCALE_OPTIONS: { value: GradingScale; label: string }[] = [
+  { value: "gpa_5", label: "BD Board GPA 5.00 (CQ/MCQ/Practical)" },
+  { value: "cgpa_4", label: "UGC CGPA 4.00 (Credit Weighted)" },
+];
+
+const BILLING_MODEL_OPTIONS: { value: BillingModel; label: string }[] = [
+  { value: "monthly", label: "Monthly Tuition (School / HSC)" },
+  { value: "fixed_term", label: "Fixed Term Fee (Flat Semester)" },
+  { value: "per_credit", label: "Per-Credit Rate + Base Fee" },
+];
+
 const INPUT_CLASS =
   "w-full min-h-[44px] bg-surface-2 border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-xl px-3.5 py-2 text-xs text-fg placeholder:text-fg-muted";
+
+const NUMBER_INPUT_CLEAN =
+  "[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none";
 
 export function ProgramConfigModal({
   program,
@@ -52,21 +75,47 @@ export function ProgramConfigModal({
   useEffect(() => {
     if (!program) return;
     queueMicrotask(() => {
+      const nonCreditTier = isSchoolOrHscTier(program.tier_category);
+      const allowedScales = getAllowedGradingScales(program.tier_category);
+      const allowedBilling = getAllowedBillingModels(program.tier_category);
+      const allowedTerms = getAllowedTermTypes(program.tier_category);
+      const allowedExams = getAllowedPriorExams(program.tier_category);
+
       setName(program.name);
       setShortLabel(program.short_label);
-      setCreditMode(program.default_credit_mode);
+      setCreditMode(nonCreditTier ? "closed" : program.default_credit_mode);
       setMinCredits(String(program.min_credits ?? 0));
       setMaxCredits(String(program.max_credits ?? 0));
       setHonorMaxCredits(String(program.honor_max_credits ?? 0));
-      setGradingScale(program.grading_scale);
-      setBillingModel(program.billing_model);
+      setGradingScale(
+        allowedScales.includes(program.grading_scale)
+          ? program.grading_scale
+          : allowedScales[0]
+      );
+      setBillingModel(
+        allowedBilling.includes(program.billing_model)
+          ? program.billing_model
+          : allowedBilling[0]
+      );
       setDefaultTuition(String(program.default_tuition_amount ?? 0));
       setPerCreditRate(String(program.per_credit_rate ?? 0));
       setBaseTermFee(String(program.base_term_fee ?? 0));
-      setTermType(program.term_type);
+      setTermType(
+        allowedTerms.includes(program.term_type)
+          ? program.term_type
+          : allowedTerms[0]
+      );
       setTermLabelsInput(program.term_labels.join(", "));
-      setBoardExamName(program.board_exam_name ?? "");
-      setRequiredExams([...(program.required_prior_exams ?? [])]);
+      setBoardExamName(
+        supportsBoardExamLabel(program.tier_category)
+          ? (program.board_exam_name ?? "")
+          : ""
+      );
+      setRequiredExams(
+        (program.required_prior_exams ?? []).filter((e) =>
+          allowedExams.includes(e)
+        )
+      );
       setValidationError("");
     });
   }, [program]);
@@ -82,18 +131,45 @@ export function ProgramConfigModal({
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const tierCategory = program?.tier_category ?? "custom";
+  const nonCreditTier = isSchoolOrHscTier(tierCategory);
+  const allowedGradingScales = getAllowedGradingScales(tierCategory);
+  const allowedBillingModels = getAllowedBillingModels(tierCategory);
+  const allowedTermTypes = getAllowedTermTypes(tierCategory);
+  const allowedPriorExams = getAllowedPriorExams(tierCategory);
+  const showBoardExamField = supportsBoardExamLabel(tierCategory);
+  const termPresets = getTermSequencePresets(tierCategory, termType);
+  const normalizedCurrentTerms = parsedTerms.map((t) => t.toLowerCase()).join("|");
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!program) return;
-    const isCreditBased = creditMode !== "closed";
+    const effectiveCreditMode: CreditMode = nonCreditTier
+      ? "closed"
+      : creditMode;
+    const isCreditBased = effectiveCreditMode !== "closed";
     const minC = isCreditBased ? Math.max(0, Number(minCredits) || 0) : 0;
     const maxC = isCreditBased ? Math.max(0, Number(maxCredits) || 0) : 0;
     const honorC = isCreditBased ? Math.max(0, Number(honorMaxCredits) || 0) : 0;
 
-    if (isCreditBased && (minC > maxC || maxC > honorC)) {
+    if (isCreditBased && (maxC <= 0 || minC > maxC || maxC > honorC)) {
       setValidationError(
-        "Credit caps must satisfy Min Credits ≤ Max Credits ≤ Honor Max Credits."
+        "Credit caps must satisfy 0 ≤ Min Credits ≤ Max Credits ≤ Honor Max Credits, with Max Credits > 0."
       );
+      return;
+    }
+
+    const numericPerCredit = Math.max(0, Number(perCreditRate) || 0);
+    if (billingModel === "per_credit" && numericPerCredit <= 0) {
+      setValidationError(
+        "Per-Credit Rate must be greater than ৳0 for Per-Credit billing."
+      );
+      return;
+    }
+
+    const termValidation = validateTermLabels(termLabelsInput);
+    if (termValidation.error) {
+      setValidationError(termValidation.error);
       return;
     }
 
@@ -101,23 +177,24 @@ export function ProgramConfigModal({
     onSave(program.id, {
       name: name.trim() || program.name,
       short_label: shortLabel.trim() || program.short_label,
-      default_credit_mode: creditMode,
+      default_credit_mode: effectiveCreditMode,
       min_credits: minC,
       max_credits: maxC,
       honor_max_credits: honorC,
       grading_scale: gradingScale,
       billing_model: billingModel,
-      default_tuition_amount: Math.max(0, Number(defaultTuition) || 0),
-      per_credit_rate:
+      default_tuition_amount:
         billingModel === "per_credit"
-          ? Math.max(0, Number(perCreditRate) || 0)
-          : 0,
+          ? program.default_tuition_amount
+          : Math.max(0, Number(defaultTuition) || 0),
+      per_credit_rate: billingModel === "per_credit" ? numericPerCredit : 0,
       base_term_fee: Math.max(0, Number(baseTermFee) || 0),
       term_type: termType,
-      term_labels:
-        parsedTerms.length > 0 ? parsedTerms : program.term_labels,
-      board_exam_name: boardExamName.trim() || null,
-      required_prior_exams: requiredExams,
+      term_labels: termValidation.terms,
+      board_exam_name: showBoardExamField ? boardExamName.trim() || null : null,
+      required_prior_exams: requiredExams.filter((e) =>
+        allowedPriorExams.includes(e)
+      ),
     });
     onClose();
   };
@@ -128,7 +205,11 @@ export function ProgramConfigModal({
       onClose={onClose}
       size="lg"
       title={program ? `Configure ${program.short_label}` : "Configure Program"}
-      description="Define credit advising policy, grading scale, tuition billing model, term sequence, and registration prerequisites."
+      description={
+        nonCreditTier
+          ? "Configure grading scale, tuition billing rates, academic term sequence, and admission prerequisites."
+          : "Define credit advising policy, grading scale, tuition billing model, term sequence, and registration prerequisites."
+      }
       footer={
         <>
           <Button variant="ghost" size="sm" onClick={onClose}>
@@ -192,111 +273,129 @@ export function ProgramConfigModal({
             </div>
           </div>
 
-          {/* Credit Mode */}
-          <div className="space-y-2">
-            <div className="text-xs font-semibold text-fg-muted">
-              Default Credit Mode
+          {/* Credit Mode / Curriculum Model */}
+          {nonCreditTier ? (
+            <div className="rounded-xl bg-surface-2 border border-line px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <span className="font-semibold text-fg">Curriculum Model</span>
+              <span className="text-fg-muted font-medium">
+                Fixed National Curriculum (Non-Credit)
+              </span>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  {
-                    value: "closed",
-                    label: "Closed (Fixed)",
-                    sub: "Auto-enrolled syllabus",
-                  },
-                  {
-                    value: "hybrid",
-                    label: "Hybrid",
-                    sub: "Core locked + electives",
-                  },
-                  {
-                    value: "open",
-                    label: "Open Credit",
-                    sub: "Full course advising",
-                  },
-                ] as const
-              ).map((opt) => {
-                const active = creditMode === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setCreditMode(opt.value)}
-                    className={cn(
-                      "min-h-[56px] p-2.5 rounded-xl border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
-                      active
-                        ? "bg-brand-soft border-brand/50 text-fg"
-                        : "bg-surface-2 border-line text-fg-muted hover:text-fg"
-                    )}
-                  >
-                    <div className="text-xs font-semibold text-fg">
-                      {opt.label}
-                    </div>
-                    <div className="text-[11px] text-fg-muted mt-0.5">
-                      {opt.sub}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <Collapse open={creditMode !== "closed"} spacingClassName="pt-2">
-              <div className="grid grid-cols-3 gap-3 p-3.5 rounded-xl bg-surface-2 border border-line">
-                <div>
-                  <label
-                    htmlFor="prog-cfg-min-cr"
-                    className="block text-[11px] font-semibold text-fg-muted mb-1"
-                  >
-                    Min Credits
-                  </label>
-                  <input
-                    id="prog-cfg-min-cr"
-                    type="number"
-                    min="0"
-                    max="30"
-                    value={minCredits}
-                    onChange={(e) => setMinCredits(e.target.value)}
-                    className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="prog-cfg-max-cr"
-                    className="block text-[11px] font-semibold text-fg-muted mb-1"
-                  >
-                    Max Credits
-                  </label>
-                  <input
-                    id="prog-cfg-max-cr"
-                    type="number"
-                    min="0"
-                    max="36"
-                    value={maxCredits}
-                    onChange={(e) => setMaxCredits(e.target.value)}
-                    className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="prog-cfg-honor-cr"
-                    className="block text-[11px] font-semibold text-fg-muted mb-1"
-                  >
-                    Honor Max
-                  </label>
-                  <input
-                    id="prog-cfg-honor-cr"
-                    type="number"
-                    min="0"
-                    max="40"
-                    value={honorMaxCredits}
-                    onChange={(e) => setHonorMaxCredits(e.target.value)}
-                    className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
-                  />
-                </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-fg-muted">
+                Default Credit Mode
               </div>
-            </Collapse>
-          </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      value: "closed",
+                      label: "Closed (Fixed)",
+                      sub: "Auto-enrolled syllabus",
+                    },
+                    {
+                      value: "hybrid",
+                      label: "Hybrid",
+                      sub: "Core locked + electives",
+                    },
+                    {
+                      value: "open",
+                      label: "Open Credit",
+                      sub: "Full course advising",
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = creditMode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setCreditMode(opt.value)}
+                      className={cn(
+                        "min-h-[56px] p-2.5 rounded-xl border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                        active
+                          ? "bg-brand-soft border-brand/50 text-fg"
+                          : "bg-surface-2 border-line text-fg-muted hover:text-fg"
+                      )}
+                    >
+                      <div className="text-xs font-semibold text-fg">
+                        {opt.label}
+                      </div>
+                      <div className="text-[11px] text-fg-muted mt-0.5">
+                        {opt.sub}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <Collapse open={creditMode !== "closed"} spacingClassName="pt-2">
+                <div className="grid grid-cols-3 gap-3 p-3.5 rounded-xl bg-surface-2 border border-line">
+                  <div>
+                    <label
+                      htmlFor="prog-cfg-min-cr"
+                      className="block text-[11px] font-semibold text-fg-muted mb-1"
+                    >
+                      Min Credits
+                    </label>
+                    <input
+                      id="prog-cfg-min-cr"
+                      type="number"
+                      min="0"
+                      max="30"
+                      value={minCredits}
+                      onChange={(e) => setMinCredits(e.target.value)}
+                      className={cn(
+                        "w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg",
+                        NUMBER_INPUT_CLEAN
+                      )}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="prog-cfg-max-cr"
+                      className="block text-[11px] font-semibold text-fg-muted mb-1"
+                    >
+                      Max Credits
+                    </label>
+                    <input
+                      id="prog-cfg-max-cr"
+                      type="number"
+                      min="1"
+                      max="36"
+                      value={maxCredits}
+                      onChange={(e) => setMaxCredits(e.target.value)}
+                      className={cn(
+                        "w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg",
+                        NUMBER_INPUT_CLEAN
+                      )}
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="prog-cfg-honor-cr"
+                      className="block text-[11px] font-semibold text-fg-muted mb-1"
+                    >
+                      Honor Max
+                    </label>
+                    <input
+                      id="prog-cfg-honor-cr"
+                      type="number"
+                      min="1"
+                      max="40"
+                      value={honorMaxCredits}
+                      onChange={(e) => setHonorMaxCredits(e.target.value)}
+                      className={cn(
+                        "w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg",
+                        NUMBER_INPUT_CLEAN
+                      )}
+                    />
+                  </div>
+                </div>
+              </Collapse>
+            </div>
+          )}
 
           {/* Grading & Billing */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -312,10 +411,9 @@ export function ProgramConfigModal({
                 ariaLabel="Grading Scale"
                 value={gradingScale}
                 onChange={(v) => setGradingScale(v as GradingScale)}
-                options={[
-                  { value: "gpa_5", label: "BD Board GPA 5.00 (CQ/MCQ/Practical)" },
-                  { value: "cgpa_4", label: "UGC CGPA 4.00 (Credit Weighted)" },
-                ]}
+                options={GRADING_SCALE_OPTIONS.filter((opt) =>
+                  allowedGradingScales.includes(opt.value)
+                )}
                 size="md"
                 variant="surface2"
               />
@@ -333,44 +431,63 @@ export function ProgramConfigModal({
                 ariaLabel="Tuition Billing Model"
                 value={billingModel}
                 onChange={(v) => setBillingModel(v as BillingModel)}
-                options={[
-                  { value: "monthly", label: "Monthly Tuition (School / HSC)" },
-                  { value: "fixed_term", label: "Fixed Term Fee (Flat Semester)" },
-                  { value: "per_credit", label: "Per-Credit Rate + Base Fee" },
-                ]}
+                options={BILLING_MODEL_OPTIONS.filter((opt) =>
+                  allowedBillingModels.includes(opt.value)
+                )}
                 size="md"
                 variant="surface2"
               />
             </div>
           </div>
 
-          {/* Fee Amounts */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label
-                htmlFor="prog-cfg-tuition"
-                className="block text-xs font-semibold text-fg-muted mb-1.5"
-              >
-                {billingModel === "monthly"
-                  ? "Monthly Tuition (৳)"
-                  : "Default Term Tuition (৳)"}
-              </label>
-              <input
-                id="prog-cfg-tuition"
-                type="number"
-                min="0"
-                value={defaultTuition}
-                onChange={(e) => setDefaultTuition(e.target.value)}
-                className={cn(INPUT_CLASS, "font-mono tabular-nums")}
-              />
-            </div>
+          {/* Progressive Fee Amounts (zero disabled/irrelevant fields) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {billingModel === "per_credit" ? (
+              <div>
+                <label
+                  htmlFor="prog-cfg-credit-rate"
+                  className="block text-xs font-semibold text-fg-muted mb-1.5"
+                >
+                  Per-Credit Rate (৳)
+                </label>
+                <input
+                  id="prog-cfg-credit-rate"
+                  type="number"
+                  min="1"
+                  value={perCreditRate}
+                  onChange={(e) => setPerCreditRate(e.target.value)}
+                  className={cn(INPUT_CLASS, "font-mono tabular-nums", NUMBER_INPUT_CLEAN)}
+                />
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="prog-cfg-tuition"
+                  className="block text-xs font-semibold text-fg-muted mb-1.5"
+                >
+                  {billingModel === "monthly"
+                    ? "Monthly Tuition (৳)"
+                    : "Flat Term Tuition (৳)"}
+                </label>
+                <input
+                  id="prog-cfg-tuition"
+                  type="number"
+                  min="0"
+                  value={defaultTuition}
+                  onChange={(e) => setDefaultTuition(e.target.value)}
+                  className={cn(INPUT_CLASS, "font-mono tabular-nums", NUMBER_INPUT_CLEAN)}
+                />
+              </div>
+            )}
 
             <div>
               <label
                 htmlFor="prog-cfg-base-fee"
                 className="block text-xs font-semibold text-fg-muted mb-1.5"
               >
-                Base / Session Fee (৳)
+                {billingModel === "monthly"
+                  ? "Session / Admission Fee (৳)"
+                  : "Base / Session Fee (৳)"}
               </label>
               <input
                 id="prog-cfg-base-fee"
@@ -378,34 +495,18 @@ export function ProgramConfigModal({
                 min="0"
                 value={baseTermFee}
                 onChange={(e) => setBaseTermFee(e.target.value)}
-                className={cn(INPUT_CLASS, "font-mono tabular-nums")}
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="prog-cfg-credit-rate"
-                className="block text-xs font-semibold text-fg-muted mb-1.5"
-              >
-                Per-Credit Rate (৳)
-              </label>
-              <input
-                id="prog-cfg-credit-rate"
-                type="number"
-                min="0"
-                disabled={billingModel !== "per_credit"}
-                value={perCreditRate}
-                onChange={(e) => setPerCreditRate(e.target.value)}
-                className={cn(
-                  INPUT_CLASS,
-                  "font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-                )}
+                className={cn(INPUT_CLASS, "font-mono tabular-nums", NUMBER_INPUT_CLEAN)}
               />
             </div>
           </div>
 
-          {/* Term Labels & Board Exam */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Term Structure & Optional Board Exam Label */}
+          <div
+            className={cn(
+              "grid grid-cols-1 gap-3",
+              showBoardExamField && "sm:grid-cols-2"
+            )}
+          >
             <div>
               <label
                 htmlFor="prog-cfg-term-type"
@@ -417,33 +518,44 @@ export function ProgramConfigModal({
                 id="prog-cfg-term-type"
                 ariaLabel="Term Structure Type"
                 value={termType}
-                onChange={(v) => setTermType(v as ProgramTermType)}
-                options={[
-                  { value: "class", label: "Class (Play – Class 10)" },
-                  { value: "year", label: "Academic Year (HSC 1st/2nd)" },
-                  { value: "semester", label: "Semester (1st – 12th)" },
-                ]}
+                onChange={(v) => {
+                  const nextType = v as ProgramTermType;
+                  setTermType(nextType);
+                  const nextPresets = getTermSequencePresets(
+                    tierCategory,
+                    nextType
+                  );
+                  if (nextPresets.length > 0) {
+                    setTermLabelsInput(nextPresets[0].terms.join(", "));
+                  }
+                }}
+                options={allowedTermTypes.map((value) => ({
+                  value,
+                  label: getTermTypeLabel(value, tierCategory),
+                }))}
                 size="md"
                 variant="surface2"
               />
             </div>
 
-            <div className="sm:col-span-2">
-              <label
-                htmlFor="prog-cfg-board"
-                className="block text-xs font-semibold text-fg-muted mb-1.5"
-              >
-                Board / Milestone Exam Label (Optional)
-              </label>
-              <input
-                id="prog-cfg-board"
-                type="text"
-                placeholder="e.g. SSC, HSC, or leave blank"
-                value={boardExamName}
-                onChange={(e) => setBoardExamName(e.target.value)}
-                className={INPUT_CLASS}
-              />
-            </div>
+            {showBoardExamField && (
+              <div>
+                <label
+                  htmlFor="prog-cfg-board"
+                  className="block text-xs font-semibold text-fg-muted mb-1.5"
+                >
+                  Board / Milestone Exam Label (Optional)
+                </label>
+                <input
+                  id="prog-cfg-board"
+                  type="text"
+                  placeholder="e.g. SSC, HSC, or leave blank"
+                  value={boardExamName}
+                  onChange={(e) => setBoardExamName(e.target.value)}
+                  className={INPUT_CLASS}
+                />
+              </div>
+            )}
           </div>
 
           <div>
@@ -453,13 +565,39 @@ export function ProgramConfigModal({
             >
               Ordered Term Labels (Comma-separated)
             </label>
-            <input
+            {termPresets.length > 1 && (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {termPresets.map((preset) => {
+                  const active =
+                    normalizedCurrentTerms ===
+                    preset.terms.map((t) => t.toLowerCase()).join("|");
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        setTermLabelsInput(preset.terms.join(", "))
+                      }
+                      className={cn(
+                        "min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                        active
+                          ? "bg-brand-soft text-brand border-brand/40"
+                          : "bg-surface-2 text-fg-muted border-line hover:text-fg"
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <textarea
               id="prog-cfg-terms"
-              type="text"
+              rows={2}
               value={termLabelsInput}
               onChange={(e) => setTermLabelsInput(e.target.value)}
               placeholder="e.g. 1st Semester, 2nd Semester, 3rd Semester"
-              className={INPUT_CLASS}
+              className={cn(INPUT_CLASS, "min-h-[68px] py-2.5 resize-y leading-relaxed")}
             />
             {parsedTerms.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mt-2">
@@ -480,27 +618,37 @@ export function ProgramConfigModal({
             <div className="text-xs font-semibold text-fg-muted">
               Required Prior Board / Degree Credentials on Registration
             </div>
-            <div className="flex flex-wrap gap-2">
-              {PRIOR_EXAM_OPTIONS.map((opt) => {
-                const selected = requiredExams.includes(opt.value);
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => toggleExam(opt.value)}
-                    className={cn(
-                      "min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
-                      selected
-                        ? "bg-brand-soft text-brand border-brand/40"
-                        : "bg-surface-2 text-fg-muted border-line hover:text-fg"
-                    )}
-                  >
-                    {selected && <Check className="w-3.5 h-3.5" aria-hidden="true" />}
-                    <span>{opt.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {allowedPriorExams.length === 0 ? (
+              <p className="text-xs text-fg-muted">
+                No prior national board credentials required for this tier.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {PRIOR_EXAM_OPTIONS.filter((opt) =>
+                  allowedPriorExams.includes(opt.value)
+                ).map((opt) => {
+                  const selected = requiredExams.includes(opt.value);
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => toggleExam(opt.value)}
+                      className={cn(
+                        "min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                        selected
+                          ? "bg-brand-soft text-brand border-brand/40"
+                          : "bg-surface-2 text-fg-muted border-line hover:text-fg"
+                      )}
+                    >
+                      {selected && (
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </form>
       )}

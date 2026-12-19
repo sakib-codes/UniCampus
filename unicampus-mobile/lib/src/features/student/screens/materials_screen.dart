@@ -32,10 +32,11 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
   int _selectedTypeFilter = 0;
   List<String> _typeFilters = [
     'All Types',
+    'Syllabus',
+    'Slides',
+    'Lab Manual',
+    'Assignment',
     'PDF',
-    'SLIDES',
-    'ZIP',
-    'CODE',
   ];
 
   final TextEditingController _searchController = TextEditingController();
@@ -111,7 +112,9 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
         _courseFilters = ['All Courses', ...codes];
         _typeFilters = [
           'All Types',
-          ...(types.isEmpty ? ['PDF', 'Slides', 'Lab Manual'] : types),
+          ...(types.isEmpty
+              ? ['Syllabus', 'Slides', 'Lab Manual', 'PDF']
+              : types),
         ];
         _applyInitialFilters();
         if (_selectedCourseFilter < 0 ||
@@ -236,8 +239,8 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
         backgroundColor: colors.canvas,
         appBar: UcSubAppBar(
           title: AppLocale.pick(
-            'Course Materials & Vault',
-            'পাঠ্যসামগ্রী ও রিসোর্স',
+            'Course Materials',
+            'পাঠ্যসামগ্রী',
           ),
           actions: [
             UcAppBarAction(
@@ -263,14 +266,19 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Search Input
+                // Search Input (clean pill surface matching YouTube/Drive)
                 Padding(
-                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.md,
+                    AppSpacing.lg,
+                    AppSpacing.sm + 4,
+                  ),
                   child: Container(
                     height: 44,
                     decoration: BoxDecoration(
-                      color: colors.surface2,
-                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      color: colors.surface,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
                       border: Border.all(color: colors.line, width: 1.0),
                     ),
                     child: TextField(
@@ -278,12 +286,17 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                       onChanged: (val) => setState(() => _searchQuery = val),
                       style: TextStyle(fontSize: 14, color: colors.fg),
                       decoration: InputDecoration(
-                        hintText: 'Search slides, lab sheets, notes, code...',
-                        hintStyle: TextStyle(fontSize: 13, color: colors.fgMuted),
-                        prefixIcon: Icon(Icons.search, size: 20, color: colors.fgMuted),
+                        hintText: 'Search course materials...',
+                        hintStyle: TextStyle(fontSize: 13.5, color: colors.fgSubtle),
+                        prefixIcon: Icon(Icons.search_rounded, size: 20, color: colors.fgMuted),
                         suffixIcon: _searchQuery.isNotEmpty
                             ? IconButton(
-                                icon: const Icon(Icons.clear, size: 18),
+                                tooltip: 'Clear search',
+                                constraints: const BoxConstraints(
+                                  minWidth: 44,
+                                  minHeight: 44,
+                                ),
+                                icon: Icon(Icons.close_rounded, size: 18, color: colors.fgMuted),
                                 onPressed: () {
                                   _searchController.clear();
                                   setState(() => _searchQuery = '');
@@ -291,14 +304,17 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                               )
                             : null,
                         border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
                         contentPadding: const EdgeInsets.symmetric(vertical: 12),
                       ),
                     ),
                   ),
                 ),
 
-                // Course Filter Rail (flat hairline chips)
-                _buildFlatChipStrip(
+                // Level 1: Course Chips (high-contrast solid active state)
+                _buildCourseChipStrip(
                   colors,
                   items: _courseFilters,
                   selectedIndex: courseIdx,
@@ -306,10 +322,10 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                     setState(() => _selectedCourseFilter = idx);
                   },
                 ),
-                const SizedBox(height: AppSpacing.sm),
+                const SizedBox(height: AppSpacing.xs),
 
-                // File Type Filter Rail (flat hairline chips)
-                _buildFlatChipStrip(
+                // Level 2: Material Type Underline Tabs (distinct hierarchy)
+                _buildTypeTabStrip(
                   colors,
                   items: _typeFilters,
                   selectedIndex: typeIdx,
@@ -317,18 +333,52 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                     setState(() => _selectedTypeFilter = idx);
                   },
                 ),
-                const SizedBox(height: AppSpacing.md),
+                const SizedBox(height: AppSpacing.sm + 4),
 
-                // Resource count header
+                // Resource count + Clear filters row
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                  child: Text(
-                    '${filtered.length} Resources',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: colors.fgMuted,
-                    ),
+                  child: Row(
+                    children: [
+                      Text(
+                        '${filtered.length} ${filtered.length == 1 ? 'item' : 'items'}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: colors.fgSubtle,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (courseIdx != 0 ||
+                          typeIdx != 0 ||
+                          _searchQuery.isNotEmpty)
+                        InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () {
+                            AppHaptics.selection();
+                            _searchController.clear();
+                            setState(() {
+                              _searchQuery = '';
+                              _selectedCourseFilter = 0;
+                              _selectedTypeFilter = 0;
+                            });
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              'Clear filters',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: colors.brand,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: AppSpacing.sm),
@@ -353,27 +403,17 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                         ),
                       )
                     : filtered.isEmpty
-                    ? SliverToBoxAdapter(
-                        child: Padding(
-                          padding:
-                              const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-                          child: Center(
-                            child: Column(
-                              children: [
-                                Icon(Icons.folder_off_outlined,
-                                    size: 48, color: colors.fgMuted),
-                                const SizedBox(height: AppSpacing.md),
-                                Text(
-                                  'No course materials found',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.fgMuted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                    ? SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: _buildEmptyMaterialsState(
+                          colors,
+                          courseLabel: courseIdx > 0
+                              ? _courseFilters[courseIdx]
+                              : null,
+                          typeLabel: typeIdx > 0
+                              ? _typeFilters[typeIdx]
+                              : null,
+                          searchText: _searchQuery.trim(),
                         ),
                       )
                     : SliverList(
@@ -390,8 +430,10 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                         ),
                       ),
           ),
-          const SliverToBoxAdapter(
-            child: SizedBox(height: AppSpacing.xxl),
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: AppSpacing.xxl + MediaQuery.paddingOf(context).bottom,
+            ),
           ),
         ],
       ),
@@ -399,14 +441,117 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
     );
   }
 
-  Widget _buildFlatChipStrip(
+  Widget _buildEmptyMaterialsState(
+    AppColors colors, {
+    required String? courseLabel,
+    required String? typeLabel,
+    required String searchText,
+  }) {
+    final isSyllabus = typeLabel?.toLowerCase() == 'syllabus';
+    final hasActiveFilters =
+        courseLabel != null || typeLabel != null || searchText.isNotEmpty;
+
+    final String title;
+    final String subtitle;
+    if (searchText.isNotEmpty) {
+      title = 'No results for "$searchText"';
+      subtitle = 'Check the spelling or clear filters to browse all course files.';
+    } else if (courseLabel != null && typeLabel != null) {
+      title = isSyllabus
+          ? 'No syllabus for $courseLabel'
+          : 'No $typeLabel for $courseLabel';
+      subtitle = isSyllabus
+          ? 'Your instructor has not uploaded a syllabus file for this course yet.'
+          : 'No $typeLabel files have been shared for $courseLabel yet.';
+    } else if (typeLabel != null) {
+      title = isSyllabus ? 'No syllabus uploaded yet' : 'No $typeLabel files yet';
+      subtitle = 'Switch back to All Types to view slides, notes, and manuals.';
+    } else if (courseLabel != null) {
+      title = 'No materials for $courseLabel';
+      subtitle = 'Files uploaded by your instructor for this course will appear here.';
+    } else {
+      title = 'No materials uploaded yet';
+      subtitle = 'Lecture slides, lab manuals, and syllabi will show up here.';
+    }
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.xl,
+          vertical: AppSpacing.xxl,
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 280),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: colors.surface,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: colors.line, width: 1.0),
+                ),
+                child: Icon(
+                  isSyllabus
+                      ? Icons.menu_book_outlined
+                      : Icons.folder_open_outlined,
+                  size: 24,
+                  color: colors.fgMuted,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: colors.fg,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  color: colors.fgMuted,
+                  height: 1.45,
+                ),
+              ),
+              if (hasActiveFilters) ...[
+                const SizedBox(height: AppSpacing.lg),
+                UcButton(
+                  label: 'Show All Materials',
+                  variant: UcButtonVariant.primary,
+                  height: 44,
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() {
+                      _searchQuery = '';
+                      _selectedTypeFilter = 0;
+                      _selectedCourseFilter = 0;
+                    });
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCourseChipStrip(
     AppColors colors, {
     required List<String> items,
     required int selectedIndex,
     required ValueChanged<int> onSelected,
   }) {
     return SizedBox(
-      height: 36,
+      height: 44,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
@@ -414,33 +559,88 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
         separatorBuilder: (_, _) => const SizedBox(width: AppSpacing.sm),
         itemBuilder: (context, idx) {
           final isSelected = idx == selectedIndex;
-          return Material(
-            color: isSelected ? colors.brandSoft : colors.surface,
-            shape: StadiumBorder(
-              side: BorderSide(
-                color: isSelected
-                    ? colors.brand.withValues(alpha: 0.35)
-                    : colors.line,
+          return Center(
+            child: Material(
+              color: isSelected ? colors.fg : colors.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+                side: isSelected
+                    ? BorderSide.none
+                    : BorderSide(color: colors.line, width: 1.0),
               ),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () {
-                AppHaptics.selection();
-                onSelected(idx);
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Center(
-                  child: Text(
-                    items[idx],
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight:
-                          isSelected ? FontWeight.w600 : FontWeight.w500,
-                      color: isSelected ? colors.brand : colors.fgMuted,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () {
+                  AppHaptics.selection();
+                  onSelected(idx);
+                },
+                child: SizedBox(
+                  height: 36,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Center(
+                      child: Text(
+                        items[idx],
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight:
+                              isSelected ? FontWeight.w600 : FontWeight.w500,
+                          color:
+                              isSelected ? colors.canvas : colors.fgMuted,
+                        ),
+                      ),
                     ),
                   ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildTypeTabStrip(
+    AppColors colors, {
+    required List<String> items,
+    required int selectedIndex,
+    required ValueChanged<int> onSelected,
+  }) {
+    return Container(
+      height: 44,
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: colors.line, width: 1.0),
+        ),
+      ),
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 20),
+        itemBuilder: (context, idx) {
+          final isSelected = idx == selectedIndex;
+          return InkWell(
+            onTap: () {
+              AppHaptics.selection();
+              onSelected(idx);
+            },
+            child: Container(
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: isSelected ? colors.brand : Colors.transparent,
+                    width: 2.0,
+                  ),
+                ),
+              ),
+              child: Text(
+                items[idx],
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                  color: isSelected ? colors.fg : colors.fgMuted,
                 ),
               ),
             ),

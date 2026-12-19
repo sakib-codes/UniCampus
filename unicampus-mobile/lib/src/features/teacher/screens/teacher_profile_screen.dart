@@ -12,6 +12,7 @@ import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
 import '../../../widgets/common/uc_loading_indicator.dart';
+import '../../../widgets/common/uc_profile_registration_sections.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../auth/reset_password_screen.dart';
 import '../../student/screens/id_card_request_screen.dart';
@@ -879,6 +880,15 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
                                       (qual['experience_years'] ?? '')
                                           .toString()
                                           .trim();
+                                  final empType =
+                                      (qual['employment_type'] ?? '')
+                                          .toString()
+                                          .trim();
+                                  final ntrcaNo =
+                                      (user.verificationDocuments?['ntrca_or_index_no'] ??
+                                              '')
+                                          .toString()
+                                          .trim();
                                   final qualEntries =
                                       TeacherProfileScreen
                                           .extractEducationEntries(qual);
@@ -908,6 +918,11 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
                                               label: highestDegree,
                                               variant: UcBadgeVariant.brand,
                                             ),
+                                          if (empType.isNotEmpty)
+                                            UcBadge(
+                                              label: empType,
+                                              variant: UcBadgeVariant.neutral,
+                                            ),
                                           if (expYears.isNotEmpty)
                                             UcBadge(
                                               label: '$expYears yrs exp',
@@ -915,6 +930,17 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
                                             ),
                                         ],
                                       ),
+                                      if (ntrcaNo.isNotEmpty) ...[
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          'NTRCA / Index No.: $ntrcaNo',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontFamily: 'monospace',
+                                            color: colors.fgMuted,
+                                          ),
+                                        ),
+                                      ],
                                       const SizedBox(height: AppSpacing.xs),
                                       if (educationEntries.isEmpty)
                                         Text(
@@ -973,55 +999,10 @@ class _TeacherProfileScreenState extends State<TeacherProfileScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: AppSpacing.md),
 
-                        // 5. Personal & Identity Details
-                        UcCard(
-                          padding: const EdgeInsets.all(AppSpacing.md),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Personal & Emergency Details',
-                                style: AppTypography.sectionHeader(context),
-                              ),
-                              const SizedBox(height: AppSpacing.sm),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      'Blood Group',
-                                      style: AppTypography.metadata(context),
-                                    ),
-                                  ),
-                                  UcBadge(
-                                    label: user.bloodGroup ?? 'Not set',
-                                    variant: UcBadgeVariant.danger,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      'Emergency Phone',
-                                      style: AppTypography.metadata(context),
-                                    ),
-                                  ),
-                                  Text(
-                                    user.emergencyPhone ?? 'Not set',
-                                    style: AppTypography.monospace(
-                                      context,
-                                      fontSize: 12,
-                                      color: colors.fg,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
+                        // 5. Personal & Identity + Emergency & Address (Registration Dossier)
+                        UcPersonalIdentitySection(user: user),
+                        UcTeacherAddressEmergencySection(user: user),
                         const SizedBox(height: AppSpacing.md),
 
                         // 6. Courses Taught

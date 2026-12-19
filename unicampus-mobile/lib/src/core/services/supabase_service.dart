@@ -1560,6 +1560,43 @@ class SupabaseService {
     }
   }
 
+  Future<bool> editDirectMessage(
+    String messageId,
+    String newBody,
+  ) async {
+    final c = _requireClient();
+    final uid = currentUser?.id;
+    if (uid == null || uid.isEmpty) {
+      throw StateError('You must be signed in to edit a message.');
+    }
+    final cleanBody = newBody.trim();
+    if (cleanBody.isEmpty) {
+      throw ArgumentError('Message cannot be empty.');
+    }
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    try {
+      final rows = await c
+          .from('direct_messages')
+          .update({'body': cleanBody, 'edited_at': nowIso})
+          .eq('id', messageId)
+          .eq('sender_id', uid)
+          .select('id');
+      return rows.isNotEmpty;
+    } catch (e) {
+      final msg = e.toString().toLowerCase();
+      if (msg.contains('edited_at')) {
+        final rows = await c
+            .from('direct_messages')
+            .update({'body': cleanBody})
+            .eq('id', messageId)
+            .eq('sender_id', uid)
+            .select('id');
+        return rows.isNotEmpty;
+      }
+      rethrow;
+    }
+  }
+
   Future<void> deleteDirectMessage(
     String messageId, {
     String? attachmentUrl,

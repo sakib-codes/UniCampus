@@ -100,6 +100,17 @@ class UserProfile {
   final String? versionMedium;
   final String? boardExamCenter;
   final Map<String, dynamic> undergradDossier;
+  final String? dateOfBirth;
+  final String? gender;
+  final String? nationality;
+  final String? idDocumentType;
+  final String? nidOrBirthCert;
+  final String? fatherName;
+  final String? fatherPhone;
+  final String? motherName;
+  final String? motherPhone;
+  final String? permanentAddress;
+  final List<Map<String, dynamic>> boardExams;
 
   const UserProfile({
     required this.id,
@@ -158,6 +169,17 @@ class UserProfile {
     this.versionMedium,
     this.boardExamCenter,
     this.undergradDossier = const {},
+    this.dateOfBirth,
+    this.gender,
+    this.nationality,
+    this.idDocumentType,
+    this.nidOrBirthCert,
+    this.fatherName,
+    this.fatherPhone,
+    this.motherName,
+    this.motherPhone,
+    this.permanentAddress,
+    this.boardExams = const [],
   });
 
   UserProfile copyWith({
@@ -217,6 +239,17 @@ class UserProfile {
     String? versionMedium,
     String? boardExamCenter,
     Map<String, dynamic>? undergradDossier,
+    String? dateOfBirth,
+    String? gender,
+    String? nationality,
+    String? idDocumentType,
+    String? nidOrBirthCert,
+    String? fatherName,
+    String? fatherPhone,
+    String? motherName,
+    String? motherPhone,
+    String? permanentAddress,
+    List<Map<String, dynamic>>? boardExams,
   }) {
     return UserProfile(
       id: id ?? this.id,
@@ -278,6 +311,17 @@ class UserProfile {
       versionMedium: versionMedium ?? this.versionMedium,
       boardExamCenter: boardExamCenter ?? this.boardExamCenter,
       undergradDossier: undergradDossier ?? this.undergradDossier,
+      dateOfBirth: dateOfBirth ?? this.dateOfBirth,
+      gender: gender ?? this.gender,
+      nationality: nationality ?? this.nationality,
+      idDocumentType: idDocumentType ?? this.idDocumentType,
+      nidOrBirthCert: nidOrBirthCert ?? this.nidOrBirthCert,
+      fatherName: fatherName ?? this.fatherName,
+      fatherPhone: fatherPhone ?? this.fatherPhone,
+      motherName: motherName ?? this.motherName,
+      motherPhone: motherPhone ?? this.motherPhone,
+      permanentAddress: permanentAddress ?? this.permanentAddress,
+      boardExams: boardExams ?? this.boardExams,
     );
   }
 
@@ -388,7 +432,28 @@ class UserProfile {
       versionMedium: _nullableText(row['version_medium']),
       boardExamCenter: _nullableText(row['board_exam_center']),
       undergradDossier: _parseJsonMap(row['undergrad_dossier']),
+      dateOfBirth: _nullableText(row['date_of_birth']),
+      gender: _nullableText(row['gender']),
+      nationality: _nullableText(row['nationality']),
+      idDocumentType: _nullableText(row['id_document_type']),
+      nidOrBirthCert: _nullableText(row['nid_or_birth_cert']),
+      fatherName: _nullableText(row['father_name']),
+      fatherPhone: _nullableText(row['father_phone']),
+      motherName: _nullableText(row['mother_name']),
+      motherPhone: _nullableText(row['mother_phone']),
+      permanentAddress: _nullableText(row['permanent_address']),
+      boardExams: _parseJsonList(row['board_exams']),
     );
+  }
+
+  static List<Map<String, dynamic>> _parseJsonList(dynamic raw) {
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    }
+    return const [];
   }
 
   static Map<String, dynamic> _parseJsonMap(dynamic raw) {

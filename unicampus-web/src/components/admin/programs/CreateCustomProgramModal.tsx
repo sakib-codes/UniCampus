@@ -3,8 +3,11 @@
 import React, { useState } from "react";
 import { Plus, Check } from "lucide-react";
 import {
+  COLLEGE_TERMINOLOGY,
   SCHOOL_TERMINOLOGY,
   UNIVERSITY_TERMINOLOGY,
+  getTermSequencePresets,
+  validateTermLabels,
   type AcademicProgram,
   type BillingModel,
   type CreditMode,
@@ -25,6 +28,9 @@ interface CreateCustomProgramModalProps {
 
 const INPUT_CLASS =
   "w-full min-h-[44px] bg-surface-2 border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-xl px-3.5 py-2 text-xs text-fg placeholder:text-fg-muted";
+
+const NUMBER_INPUT_CLEAN =
+  "[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none";
 
 export function CreateCustomProgramModal({
   open,
@@ -79,10 +85,11 @@ export function CreateCustomProgramModal({
     e.preventDefault();
     if (!name.trim() || !shortLabel.trim()) return;
 
-    const terms = termLabelsInput
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
+    const termValidation = validateTermLabels(termLabelsInput);
+    if (termValidation.error) {
+      setValidationError(termValidation.error);
+      return;
+    }
 
     const slug = shortLabel
       .trim()
@@ -95,9 +102,17 @@ export function CreateCustomProgramModal({
     const maxC = isCreditBased ? Math.max(0, Number(maxCredits) || 0) : 0;
     const honorC = isCreditBased ? Math.max(0, Number(honorMaxCredits) || 0) : 0;
 
-    if (isCreditBased && (minC > maxC || maxC > honorC)) {
+    if (isCreditBased && (maxC <= 0 || minC > maxC || maxC > honorC)) {
       setValidationError(
-        "Credit caps must satisfy Min Credits ≤ Max Credits ≤ Honor Max Credits."
+        "Credit caps must satisfy 0 ≤ Min Credits ≤ Max Credits ≤ Honor Max Credits, with Max Credits > 0."
+      );
+      return;
+    }
+
+    const numericPerCredit = Math.max(0, Number(perCreditRate) || 0);
+    if (billingModel === "per_credit" && numericPerCredit <= 0) {
+      setValidationError(
+        "Per-Credit Rate must be greater than ৳0 for Per-Credit billing."
       );
       return;
     }
@@ -110,8 +125,7 @@ export function CreateCustomProgramModal({
       tier_category: "custom",
       is_enabled: isEnabled,
       term_type: termType,
-      term_labels:
-        terms.length > 0 ? terms : ["1st Semester", "2nd Semester"],
+      term_labels: termValidation.terms,
       default_credit_mode: creditMode,
       min_credits: minC,
       max_credits: maxC,
@@ -120,14 +134,18 @@ export function CreateCustomProgramModal({
       board_exam_name: null,
       required_prior_exams: requiredExams,
       billing_model: billingModel,
-      default_tuition_amount: Math.max(0, Number(defaultTuition) || 0),
-      per_credit_rate:
+      default_tuition_amount:
         billingModel === "per_credit"
-          ? Math.max(0, Number(perCreditRate) || 0)
-          : 0,
+          ? 0
+          : Math.max(0, Number(defaultTuition) || 0),
+      per_credit_rate: billingModel === "per_credit" ? numericPerCredit : 0,
       base_term_fee: Math.max(0, Number(baseTermFee) || 0),
       terminology:
-        termType === "class" ? SCHOOL_TERMINOLOGY : UNIVERSITY_TERMINOLOGY,
+        termType === "class"
+          ? SCHOOL_TERMINOLOGY
+          : termType === "year"
+            ? COLLEGE_TERMINOLOGY
+            : UNIVERSITY_TERMINOLOGY,
       sort_order: 20,
     });
 
@@ -221,7 +239,14 @@ export function CreateCustomProgramModal({
               id="custom-prog-term-type"
               ariaLabel="Term Type"
               value={termType}
-              onChange={(v) => setTermType(v as ProgramTermType)}
+              onChange={(v) => {
+                const nextType = v as ProgramTermType;
+                setTermType(nextType);
+                const nextPresets = getTermSequencePresets("custom", nextType);
+                if (nextPresets.length > 0) {
+                  setTermLabelsInput(nextPresets[0].terms.join(", "));
+                }
+              }}
               options={[
                 { value: "semester", label: "Semesters" },
                 { value: "class", label: "Classes" },
@@ -270,7 +295,10 @@ export function CreateCustomProgramModal({
                 max="30"
                 value={minCredits}
                 onChange={(e) => setMinCredits(e.target.value)}
-                className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
+                className={cn(
+                  "w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg",
+                  NUMBER_INPUT_CLEAN
+                )}
               />
             </div>
             <div>
@@ -287,7 +315,10 @@ export function CreateCustomProgramModal({
                 max="36"
                 value={maxCredits}
                 onChange={(e) => setMaxCredits(e.target.value)}
-                className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
+                className={cn(
+                  "w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg",
+                  NUMBER_INPUT_CLEAN
+                )}
               />
             </div>
             <div>
@@ -304,7 +335,10 @@ export function CreateCustomProgramModal({
                 max="40"
                 value={honorMaxCredits}
                 onChange={(e) => setHonorMaxCredits(e.target.value)}
-                className="w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg"
+                className={cn(
+                  "w-full min-h-[40px] bg-surface border border-line focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none rounded-lg px-3 py-1.5 text-xs font-mono tabular-nums text-fg",
+                  NUMBER_INPUT_CLEAN
+                )}
               />
             </div>
           </div>
@@ -317,17 +351,72 @@ export function CreateCustomProgramModal({
           >
             Term Labels (Comma-separated)
           </label>
-          <input
+          {(() => {
+            const presets = getTermSequencePresets("custom", termType);
+            const currentNorm = termLabelsInput
+              .split(",")
+              .map((t) => t.trim().toLowerCase())
+              .filter(Boolean)
+              .join("|");
+            if (presets.length <= 1) return null;
+            return (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {presets.map((preset) => {
+                  const active =
+                    currentNorm ===
+                    preset.terms.map((t) => t.toLowerCase()).join("|");
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        setTermLabelsInput(preset.terms.join(", "))
+                      }
+                      className={cn(
+                        "min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                        active
+                          ? "bg-brand-soft text-brand border-brand/40"
+                          : "bg-surface-2 text-fg-muted border-line hover:text-fg"
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })()}
+          <textarea
             id="custom-prog-terms"
-            type="text"
+            rows={2}
             required
             value={termLabelsInput}
             onChange={(e) => setTermLabelsInput(e.target.value)}
-            className={INPUT_CLASS}
+            placeholder="e.g. 1st Semester, 2nd Semester, 3rd Semester"
+            className={cn(INPUT_CLASS, "min-h-[68px] py-2.5 resize-y leading-relaxed")}
           />
+          {termLabelsInput
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean).length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {termLabelsInput
+                .split(",")
+                .map((t) => t.trim())
+                .filter(Boolean)
+                .map((term, idx) => (
+                  <span
+                    key={`${term}-${idx}`}
+                    className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-surface-2 text-fg-muted border border-line"
+                  >
+                    {term}
+                  </span>
+                ))}
+            </div>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label
               htmlFor="custom-prog-grading"
@@ -369,31 +458,54 @@ export function CreateCustomProgramModal({
               variant="surface2"
             />
           </div>
-          <div>
-            <label
-              htmlFor="custom-prog-tuition"
-              className="block text-xs font-semibold text-fg-muted mb-1.5"
-            >
-              {billingModel === "monthly" ? "Monthly Tuition (৳)" : "Default Tuition (৳)"}
-            </label>
-            <input
-              id="custom-prog-tuition"
-              type="number"
-              min="0"
-              value={defaultTuition}
-              onChange={(e) => setDefaultTuition(e.target.value)}
-              className={cn(INPUT_CLASS, "font-mono tabular-nums")}
-            />
-          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {billingModel === "per_credit" ? (
+            <div>
+              <label
+                htmlFor="custom-prog-credit-rate"
+                className="block text-xs font-semibold text-fg-muted mb-1.5"
+              >
+                Per-Credit Rate (৳)
+              </label>
+              <input
+                id="custom-prog-credit-rate"
+                type="number"
+                min="1"
+                value={perCreditRate}
+                onChange={(e) => setPerCreditRate(e.target.value)}
+                className={cn(INPUT_CLASS, "font-mono tabular-nums", NUMBER_INPUT_CLEAN)}
+              />
+            </div>
+          ) : (
+            <div>
+              <label
+                htmlFor="custom-prog-tuition"
+                className="block text-xs font-semibold text-fg-muted mb-1.5"
+              >
+                {billingModel === "monthly"
+                  ? "Monthly Tuition (৳)"
+                  : "Flat Term Tuition (৳)"}
+              </label>
+              <input
+                id="custom-prog-tuition"
+                type="number"
+                min="0"
+                value={defaultTuition}
+                onChange={(e) => setDefaultTuition(e.target.value)}
+                className={cn(INPUT_CLASS, "font-mono tabular-nums", NUMBER_INPUT_CLEAN)}
+              />
+            </div>
+          )}
           <div>
             <label
               htmlFor="custom-prog-base-fee"
               className="block text-xs font-semibold text-fg-muted mb-1.5"
             >
-              Base / Session Fee (৳)
+              {billingModel === "monthly"
+                ? "Session / Admission Fee (৳)"
+                : "Base / Session Fee (৳)"}
             </label>
             <input
               id="custom-prog-base-fee"
@@ -401,27 +513,7 @@ export function CreateCustomProgramModal({
               min="0"
               value={baseTermFee}
               onChange={(e) => setBaseTermFee(e.target.value)}
-              className={cn(INPUT_CLASS, "font-mono tabular-nums")}
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="custom-prog-credit-rate"
-              className="block text-xs font-semibold text-fg-muted mb-1.5"
-            >
-              Per-Credit Rate (৳)
-            </label>
-            <input
-              id="custom-prog-credit-rate"
-              type="number"
-              min="0"
-              disabled={billingModel !== "per_credit"}
-              value={perCreditRate}
-              onChange={(e) => setPerCreditRate(e.target.value)}
-              className={cn(
-                INPUT_CLASS,
-                "font-mono tabular-nums disabled:opacity-50 disabled:cursor-not-allowed"
-              )}
+              className={cn(INPUT_CLASS, "font-mono tabular-nums", NUMBER_INPUT_CLEAN)}
             />
           </div>
         </div>

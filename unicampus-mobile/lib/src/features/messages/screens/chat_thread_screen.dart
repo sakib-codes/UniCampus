@@ -21,6 +21,7 @@ import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../student/utils/external_link_helper.dart';
 import '../services/call_signaling_service.dart';
+import '../utils/call_log_format.dart';
 import '../widgets/voice_message_bubble.dart';
 
 class ChatThreadScreen extends StatefulWidget {
@@ -51,6 +52,43 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   String? _recordingFilePath;
   StreamSubscription<List<Map<String, dynamic>>>? _dmSub;
   final Set<String> _pendingDeletedIds = <String>{};
+  static const Duration _editWindow = Duration(minutes: 15);
+  ChatMessage? _editingMessage;
+  final Set<String> _editedMessageIds = <String>{};
+
+  bool _canEditMessage(ChatMessage msg) {
+    if (!msg.isMe) return false;
+    if (tryParseCallLog(msg.text) != null) return false;
+    if (_isAudioAttachment(msg)) return false;
+    if ((msg.attachmentUrl ?? '').trim().isNotEmpty) return false;
+    if (msg.text.trim().isEmpty) return false;
+    final created = msg.createdAt;
+    if (created != null &&
+        DateTime.now().difference(created.toLocal()) > _editWindow) {
+      return false;
+    }
+    return true;
+  }
+
+  void _startEditingMessage(ChatMessage msg) {
+    setState(() {
+      _editingMessage = msg;
+      _msgController.text = msg.text;
+      _msgController.selection = TextSelection.fromPosition(
+        TextPosition(offset: _msgController.text.length),
+      );
+      _hasComposerText = msg.text.trim().isNotEmpty;
+    });
+    _composerFocusNode.requestFocus();
+  }
+
+  void _cancelEditingMessage() {
+    setState(() {
+      _editingMessage = null;
+      _msgController.clear();
+      _hasComposerText = false;
+    });
+  }
 
   String get _myUid =>
       SupabaseService.instance.currentUser?.id ?? AuthController.instance.user.id;
@@ -249,6 +287,42 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   Future<void> _sendMessage() async {
     final text = _msgController.text.trim();
     if (text.isEmpty) return;
+
+    final editing = _editingMessage;
+    if (editing != null) {
+      _msgController.clear();
+      setState(() {
+        _editingMessage = null;
+        _hasComposerText = false;
+      });
+      if (text == editing.text.trim()) return;
+      final now = DateTime.now();
+      setState(() {
+        _editedMessageIds.add(editing.id);
+        final idx = _messages.indexWhere((m) => m.id == editing.id);
+        if (idx != -1) {
+          _messages[idx] = _messages[idx].copyWith(text: text, editedAt: now);
+        }
+      });
+      if (SupabaseService.instance.isLiveMode &&
+          SupabaseService.instance.client != null) {
+        try {
+          final ok = await SupabaseService.instance.editDirectMessage(
+            editing.id,
+            text,
+          );
+          if (!mounted) return;
+          if (!ok) {
+            _showChatSnackBar('Could not edit message on server.');
+          }
+        } catch (e) {
+          if (!mounted) return;
+          _showChatSnackBar('Could not edit message: $e');
+        }
+      }
+      return;
+    }
+
     _msgController.clear();
 
     if (SupabaseService.instance.isLiveMode &&
@@ -909,6 +983,23 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (_canEditMessage(msg)) ...[
+                          _buildSheetActionRow(
+                            colors: colors,
+                            icon: Icons.edit_outlined,
+                            label: 'Edit Message',
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              _startEditingMessage(msg);
+                            },
+                          ),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            indent: 48,
+                            color: colors.line,
+                          ),
+                        ],
                         _buildSheetActionRow(
                           colors: colors,
                           icon: msg.isPinned
@@ -1221,6 +1312,109 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                 msg.reaction!: ['peer']
               }
             : const <String, List<String>>{});
+
+    final callLog = tryParseCallLog(msg.text);
+    if (callLog != null) {
+      final isMissedOrDeclined = callLog.isMissed ||
+          callLog.isDeclined ||
+          (callLog.isCancelled && !isMe);
+      final accent = isMissedOrDeclined
+          ? colors.danger
+          : (callLog.isAnswered ? colors.success : colors.fgMuted);
+      final iconData = isMissedOrDeclined
+          ? Icons.phone_missed_rounded
+          : (callLog.isCancelled
+              ? Icons.call_end_rounded
+              : Icons.call_rounded);
+      final title = formatCallLogTitle(callLog, isMe: isMe);
+      final detail = callLog.isAnswered && callLog.durationSec > 0
+          ? '${formatCallDuration(callLog.durationSec)} · ${msg.timestamp}'
+          : (callLog.isMissed
+              ? 'No answer · ${msg.timestamp}'
+              : msg.timestamp);
+
+      return Align(
+        alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: AppSpacing.md),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.78,
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colors.line, width: 1.0),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(iconData, size: 18, color: accent),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colors.fgMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                tooltip: 'Call back',
+                constraints:
+                    const BoxConstraints(minWidth: 40, minHeight: 40),
+                padding: EdgeInsets.zero,
+                style: IconButton.styleFrom(
+                  backgroundColor: colors.surface2,
+                  side: BorderSide(color: colors.line),
+                ),
+                icon: Icon(
+                  Icons.call_outlined,
+                  size: 18,
+                  color: colors.brand,
+                ),
+                onPressed: () {
+                  CallSignalingService.instance.startCall(
+                    threadId: _threadId,
+                    peerId: _peerId,
+                    peerName: widget.conversation.peerName,
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     final attachmentUrl = msg.attachmentUrl?.trim() ?? '';
     final isRemoteImage = attachmentUrl.isNotEmpty &&
@@ -1559,6 +1753,17 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (msg.editedAt != null ||
+                    _editedMessageIds.contains(msg.id)) ...[
+                  Text(
+                    'Edited · ',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontStyle: FontStyle.italic,
+                      color: isMe ? Colors.white70 : colors.fgSubtle,
+                    ),
+                  ),
+                ],
                 Text(
                   msg.timestamp,
                   style: TextStyle(
@@ -1644,7 +1849,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
     return Container(
       padding: EdgeInsets.fromLTRB(
         AppSpacing.md,
-        AppSpacing.sm,
+        _editingMessage != null ? AppSpacing.xs : AppSpacing.sm,
         AppSpacing.md,
         bottomSafe,
       ),
@@ -1654,7 +1859,70 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
       ),
       child: _isRecordingVoice
           ? _buildRecordingBar(colors)
-          : Row(
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_editingMessage != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.fromLTRB(10, 4, 2, 4),
+                    decoration: BoxDecoration(
+                      color: colors.surface2,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border(
+                        left: BorderSide(color: colors.brand, width: 2.5),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.edit_outlined,
+                          size: 16,
+                          color: colors.brand,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Editing message',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.brand,
+                                ),
+                              ),
+                              Text(
+                                _editingMessage!.text,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.fgMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Cancel edit',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: colors.fgMuted,
+                          ),
+                          onPressed: _cancelEditingMessage,
+                        ),
+                      ],
+                    ),
+                  ),
+                Row(
               children: [
                 IconButton(
                   constraints:
@@ -1791,6 +2059,8 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                 ),
               ],
             ),
+            ],
+          ),
     );
   }
 

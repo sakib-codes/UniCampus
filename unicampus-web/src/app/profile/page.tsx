@@ -681,7 +681,15 @@ export default function ProfilePage() {
     currentUser?.present_address || profileData.presentAddress;
   const permanentAddress = currentUser?.permanent_address || null;
   const boardExams = currentUser?.board_exams || [];
+  const undergradDossier = currentUser?.undergrad_dossier || null;
+  const verificationDocs = currentUser?.verification_documents || null;
   const admissionPayment = currentUser?.admission_payment || null;
+  const hasUndergradDossier = Boolean(
+    undergradDossier?.degree || undergradDossier?.university
+  );
+  const hasPreviousSchool = Boolean(
+    verificationDocs?.previous_school || verificationDocs?.previous_class
+  );
 
   return (
     <div className="w-full space-y-6 pb-12">
@@ -931,18 +939,28 @@ export default function ProfilePage() {
             {fatherName && (
               <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                 <span className="text-fg-muted font-medium">Father&apos;s Name</span>
-                <span className="font-semibold text-fg">
+                <span className="font-semibold text-fg text-right">
                   {fatherName}
                   {fatherPhone ? <span className="text-fg-muted font-normal tabular-nums"> · {fatherPhone}</span> : null}
+                  {verificationDocs?.father_nid_no ? (
+                    <span className="block text-xs text-fg-muted font-mono font-normal">
+                      NID {verificationDocs.father_nid_no}
+                    </span>
+                  ) : null}
                 </span>
               </div>
             )}
             {motherName && (
               <div className="flex justify-between items-center gap-3 flex-wrap py-3">
                 <span className="text-fg-muted font-medium">Mother&apos;s Name</span>
-                <span className="font-semibold text-fg">
+                <span className="font-semibold text-fg text-right">
                   {motherName}
                   {motherPhone ? <span className="text-fg-muted font-normal tabular-nums"> · {motherPhone}</span> : null}
+                  {verificationDocs?.mother_nid_no ? (
+                    <span className="block text-xs text-fg-muted font-mono font-normal">
+                      NID {verificationDocs.mother_nid_no}
+                    </span>
+                  ) : null}
                 </span>
               </div>
             )}
@@ -1199,66 +1217,110 @@ export default function ProfilePage() {
           )}
         </div>
 
-        {/* Previous Board Examinations (JSC / SSC / HSC) — populated from registration dossier */}
-        {!isTeacher && !isAdmin && boardExams.length > 0 && (
+        {/* Prior Academic Credentials (Previous School / Board Exams / Undergraduate Record) */}
+        {!isTeacher && !isAdmin && (boardExams.length > 0 || hasUndergradDossier || hasPreviousSchool) && (
           <div className="md:col-span-2 rounded-2xl bg-surface border border-line p-6 space-y-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-line flex-wrap">
               <div className="flex items-center gap-2">
                 <GraduationCap className="w-4 h-4 text-brand" />
                 <h2 className="font-semibold text-base text-fg">
-                  Prior Board Examinations
+                  Prior Academic Credentials
                 </h2>
               </div>
               <Badge variant="neutral">Verified Registration Record</Badge>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-line text-fg-muted">
-                    <th className="py-2.5 pr-4 font-medium">Exam</th>
-                    <th className="py-2.5 px-3 font-medium">Board &amp; Institution</th>
-                    <th className="py-2.5 px-3 font-medium">Group</th>
-                    <th className="py-2.5 px-3 font-medium">Year</th>
-                    <th className="py-2.5 px-3 font-medium">Roll / Reg. No.</th>
-                    <th className="py-2.5 px-3 font-medium">Document</th>
-                    <th className="py-2.5 pl-3 font-medium text-right">GPA</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {boardExams.map((rec, idx) => (
-                    <tr key={`${rec.exam}-${idx}`}>
-                      <td className="py-3 pr-4 font-semibold text-fg whitespace-nowrap">{rec.exam}</td>
-                      <td className="py-3 px-3 text-fg">
-                        <div className="font-medium text-fg">{rec.board}</div>
-                        {rec.institution && (
-                          <div className="text-fg-muted truncate max-w-[200px]">{rec.institution}</div>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-fg-muted whitespace-nowrap">{rec.group || "—"}</td>
-                      <td className="py-3 px-3 text-fg tabular-nums whitespace-nowrap">{rec.passing_year}</td>
-                      <td className="py-3 px-3 font-mono text-fg-muted whitespace-nowrap">
-                        <div>{rec.roll_number || "—"}</div>
-                        {rec.registration_number && (
-                          <div className="text-fg-subtle">{rec.registration_number}</div>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-fg-muted">
-                        {rec.marksheet_filename ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-2 border border-line text-fg font-medium max-w-[160px] truncate">
-                            {rec.marksheet_filename}
-                          </span>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td className="py-3 pl-3 font-semibold text-brand tabular-nums text-right whitespace-nowrap">
-                        {rec.gpa}
-                      </td>
+            {hasPreviousSchool && (
+              <div className="flex justify-between items-center gap-3 flex-wrap py-2 border-b border-line text-xs">
+                <span className="text-fg-muted font-medium">
+                  Previous School
+                  {verificationDocs?.previous_class ? ` (${verificationDocs.previous_class})` : ""}
+                </span>
+                <span className="font-semibold text-fg">
+                  {verificationDocs?.previous_school || verificationDocs?.previous_class}
+                </span>
+              </div>
+            )}
+            {boardExams.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-line text-fg-muted">
+                      <th className="py-2.5 pr-4 font-medium">Exam</th>
+                      <th className="py-2.5 px-3 font-medium">Board &amp; Institution</th>
+                      <th className="py-2.5 px-3 font-medium">Group</th>
+                      <th className="py-2.5 px-3 font-medium">Year</th>
+                      <th className="py-2.5 px-3 font-medium">Roll / Reg. No.</th>
+                      <th className="py-2.5 px-3 font-medium">Document</th>
+                      <th className="py-2.5 pl-3 font-medium text-right">GPA</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {boardExams.map((rec, idx) => (
+                      <tr key={`${rec.exam}-${idx}`}>
+                        <td className="py-3 pr-4 font-semibold text-fg whitespace-nowrap">{rec.exam}</td>
+                        <td className="py-3 px-3 text-fg">
+                          <div className="font-medium text-fg">{rec.board}</div>
+                          {rec.institution && (
+                            <div className="text-fg-muted truncate max-w-[200px]">{rec.institution}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-fg-muted whitespace-nowrap">{rec.group || "—"}</td>
+                        <td className="py-3 px-3 text-fg tabular-nums whitespace-nowrap">{rec.passing_year}</td>
+                        <td className="py-3 px-3 font-mono text-fg-muted whitespace-nowrap">
+                          <div>{rec.roll_number || "—"}</div>
+                          {rec.registration_number && (
+                            <div className="text-fg-subtle">{rec.registration_number}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-fg-muted">
+                          {rec.marksheet_filename ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-2 border border-line text-fg font-medium max-w-[160px] truncate">
+                              {rec.marksheet_filename}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="py-3 pl-3 font-semibold text-brand tabular-nums text-right whitespace-nowrap">
+                          {rec.gpa}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {hasUndergradDossier && undergradDossier && (
+              <div className="pt-2 border-t border-line flex items-start justify-between gap-4 flex-wrap text-xs">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold text-fg">
+                      {undergradDossier.degree || "Undergraduate Record"}
+                    </span>
+                    {undergradDossier.passing_year && (
+                      <span className="text-fg-muted tabular-nums">
+                        {undergradDossier.passing_year}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-fg-muted">
+                    {[undergradDossier.university, undergradDossier.department]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </div>
+                  {undergradDossier.transcript_filename && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-surface-2 border border-line text-fg font-medium max-w-[240px] truncate">
+                      {undergradDossier.transcript_filename}
+                    </span>
+                  )}
+                </div>
+                {undergradDossier.cgpa && (
+                  <span className="font-semibold text-brand tabular-nums whitespace-nowrap">
+                    CGPA {undergradDossier.cgpa}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

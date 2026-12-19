@@ -778,3 +778,355 @@ export function resolveEffectiveAdvisingState(
     honorMaxCredits: 0,
   };
 }
+
+/**
+ * True for NCTB fixed-syllabus tiers (Primary, Secondary/SSC, Higher Secondary/HSC)
+ * that do not use university credit-based course advising.
+ */
+export function isSchoolOrHscTier(tierCategory: ProgramTierCategory): boolean {
+  return (
+    tierCategory === "primary" ||
+    tierCategory === "secondary" ||
+    tierCategory === "higher_secondary"
+  );
+}
+
+/** Allowed grading scales for a given academic tier. */
+export function getAllowedGradingScales(
+  tierCategory: ProgramTierCategory
+): GradingScale[] {
+  return isSchoolOrHscTier(tierCategory) ? ["gpa_5"] : ["cgpa_4", "gpa_5"];
+}
+
+/** Allowed tuition billing models for a given academic tier. */
+export function getAllowedBillingModels(
+  tierCategory: ProgramTierCategory
+): BillingModel[] {
+  return isSchoolOrHscTier(tierCategory)
+    ? ["monthly", "fixed_term"]
+    : ["fixed_term", "per_credit", "monthly"];
+}
+
+/** Allowed term structure types for a given academic tier. */
+export function getAllowedTermTypes(
+  tierCategory: ProgramTierCategory
+): ProgramTermType[] {
+  if (tierCategory === "primary" || tierCategory === "secondary") {
+    return ["class"];
+  }
+  if (tierCategory === "higher_secondary") {
+    return ["year"];
+  }
+  if (tierCategory === "undergraduate" || tierCategory === "postgraduate") {
+    return ["semester", "year"];
+  }
+  return ["semester", "year", "class"];
+}
+
+/** Allowed prerequisite board/degree credentials for registration on a tier. */
+export function getAllowedPriorExams(
+  tierCategory: ProgramTierCategory
+): PriorExamRequirement[] {
+  if (tierCategory === "primary" || tierCategory === "secondary") {
+    return [];
+  }
+  if (tierCategory === "higher_secondary") {
+    return ["SSC"];
+  }
+  if (tierCategory === "undergraduate") {
+    return ["SSC", "HSC"];
+  }
+  return ["SSC", "HSC", "UNDERGRAD"];
+}
+
+/** Whether a tier displays an optional board/milestone exam label (e.g. SSC, HSC). */
+export function supportsBoardExamLabel(
+  tierCategory: ProgramTierCategory
+): boolean {
+  return isSchoolOrHscTier(tierCategory) || tierCategory === "custom";
+}
+
+/** Validates a comma-separated term label string for non-empty, unique entries. */
+export function validateTermLabels(rawInput: string): {
+  terms: string[];
+  error: string | null;
+} {
+  const terms = rawInput
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (terms.length === 0) {
+    return {
+      terms: [],
+      error: "Enter at least one academic term label.",
+    };
+  }
+
+  const normalized = new Set(terms.map((t) => t.toLowerCase()));
+  if (normalized.size !== terms.length) {
+    return {
+      terms,
+      error: "Term labels must be unique (duplicate term detected).",
+    };
+  }
+
+  return { terms, error: null };
+}
+
+export interface TermSequencePreset {
+  id: string;
+  label: string;
+  termType: ProgramTermType;
+  terms: string[];
+}
+
+function buildOrdinalLabels(count: number, suffix: string): string[] {
+  return Array.from({ length: count }, (_, idx) => {
+    const n = idx + 1;
+    const mod100 = n % 100;
+    const ord =
+      mod100 >= 11 && mod100 <= 13
+        ? "th"
+        : n % 10 === 1
+          ? "st"
+          : n % 10 === 2
+            ? "nd"
+            : n % 10 === 3
+              ? "rd"
+              : "th";
+    return `${n}${ord} ${suffix}`;
+  });
+}
+
+/** Tier-aware display label for Term Structure Type dropdowns. */
+export function getTermTypeLabel(
+  termType: ProgramTermType,
+  tierCategory: ProgramTierCategory
+): string {
+  if (termType === "class") {
+    return "Class (Play – Class 10)";
+  }
+  if (termType === "year") {
+    if (tierCategory === "higher_secondary") {
+      return "Academic Year (HSC 1st – 2nd Year)";
+    }
+    if (tierCategory === "undergraduate") {
+      return "Academic Year (1st – 4th Year Honours)";
+    }
+    if (tierCategory === "postgraduate") {
+      return "Academic Year (1st – 2nd Year)";
+    }
+    return "Academic Year";
+  }
+  if (tierCategory === "undergraduate") {
+    return "Semester (Bi-Semester 8 / Trimester 12)";
+  }
+  if (tierCategory === "postgraduate") {
+    return "Semester (2 – 6 Semesters)";
+  }
+  return "Semester";
+}
+
+/** One-click Bangladesh academic term sequence presets per tier and term type. */
+export function getTermSequencePresets(
+  tierCategory: ProgramTierCategory,
+  termType: ProgramTermType
+): TermSequencePreset[] {
+  if (tierCategory === "undergraduate") {
+    if (termType === "semester") {
+      return [
+        {
+          id: "ug-8",
+          label: "8 Semesters (Bi-Semester)",
+          termType: "semester",
+          terms: buildOrdinalLabels(8, "Semester"),
+        },
+        {
+          id: "ug-12",
+          label: "12 Semesters (Trimester)",
+          termType: "semester",
+          terms: buildOrdinalLabels(12, "Semester"),
+        },
+        {
+          id: "ug-10",
+          label: "10 Semesters (5-Year)",
+          termType: "semester",
+          terms: buildOrdinalLabels(10, "Semester"),
+        },
+      ];
+    }
+    if (termType === "year") {
+      return [
+        {
+          id: "ug-y4",
+          label: "4 Years (Honours)",
+          termType: "year",
+          terms: buildOrdinalLabels(4, "Year"),
+        },
+        {
+          id: "ug-y3",
+          label: "3 Years (Degree Pass)",
+          termType: "year",
+          terms: buildOrdinalLabels(3, "Year"),
+        },
+        {
+          id: "ug-y5",
+          label: "5 Years (B.Arch / MBBS)",
+          termType: "year",
+          terms: buildOrdinalLabels(5, "Year"),
+        },
+      ];
+    }
+  }
+
+  if (tierCategory === "postgraduate") {
+    if (termType === "semester") {
+      return [
+        {
+          id: "pg-2",
+          label: "2 Semesters (1 Year)",
+          termType: "semester",
+          terms: buildOrdinalLabels(2, "Semester"),
+        },
+        {
+          id: "pg-3",
+          label: "3 Semesters (1.5 Years)",
+          termType: "semester",
+          terms: buildOrdinalLabels(3, "Semester"),
+        },
+        {
+          id: "pg-4",
+          label: "4 Semesters (2 Years)",
+          termType: "semester",
+          terms: buildOrdinalLabels(4, "Semester"),
+        },
+        {
+          id: "pg-6",
+          label: "6 Semesters (Trimester)",
+          termType: "semester",
+          terms: buildOrdinalLabels(6, "Semester"),
+        },
+      ];
+    }
+    if (termType === "year") {
+      return [
+        {
+          id: "pg-y1",
+          label: "1 Year (Masters Final)",
+          termType: "year",
+          terms: ["1st Year"],
+        },
+        {
+          id: "pg-y2",
+          label: "2 Years (Masters)",
+          termType: "year",
+          terms: buildOrdinalLabels(2, "Year"),
+        },
+      ];
+    }
+  }
+
+  if (tierCategory === "higher_secondary" && termType === "year") {
+    return [
+      {
+        id: "hsc-2",
+        label: "2 Years (HSC)",
+        termType: "year",
+        terms: ["HSC 1st Year", "HSC 2nd Year"],
+      },
+    ];
+  }
+
+  if (tierCategory === "primary" && termType === "class") {
+    return [
+      {
+        id: "pri-full",
+        label: "Play – Class 5",
+        termType: "class",
+        terms: [
+          "Play",
+          "Nursery",
+          "KG",
+          "Class 1",
+          "Class 2",
+          "Class 3",
+          "Class 4",
+          "Class 5",
+        ],
+      },
+      {
+        id: "pri-1-5",
+        label: "Class 1 – Class 5",
+        termType: "class",
+        terms: ["Class 1", "Class 2", "Class 3", "Class 4", "Class 5"],
+      },
+    ];
+  }
+
+  if (tierCategory === "secondary" && termType === "class") {
+    return [
+      {
+        id: "sec-6-10",
+        label: "Class 6 – Class 10",
+        termType: "class",
+        terms: ["Class 6", "Class 7", "Class 8", "Class 9", "Class 10"],
+      },
+    ];
+  }
+
+  if (termType === "semester") {
+    return [
+      {
+        id: "custom-s4",
+        label: "4 Semesters",
+        termType: "semester",
+        terms: buildOrdinalLabels(4, "Semester"),
+      },
+      {
+        id: "custom-s8",
+        label: "8 Semesters",
+        termType: "semester",
+        terms: buildOrdinalLabels(8, "Semester"),
+      },
+      {
+        id: "custom-s12",
+        label: "12 Semesters",
+        termType: "semester",
+        terms: buildOrdinalLabels(12, "Semester"),
+      },
+    ];
+  }
+
+  if (termType === "year") {
+    return [
+      {
+        id: "custom-y2",
+        label: "2 Years",
+        termType: "year",
+        terms: buildOrdinalLabels(2, "Year"),
+      },
+      {
+        id: "custom-y4",
+        label: "4 Years",
+        termType: "year",
+        terms: buildOrdinalLabels(4, "Year"),
+      },
+    ];
+  }
+
+  return [
+    {
+      id: "custom-c1-5",
+      label: "Class 1 – Class 5",
+      termType: "class",
+      terms: ["Class 1", "Class 2", "Class 3", "Class 4", "Class 5"],
+    },
+    {
+      id: "custom-c6-10",
+      label: "Class 6 – Class 10",
+      termType: "class",
+      terms: ["Class 6", "Class 7", "Class 8", "Class 9", "Class 10"],
+    },
+  ];
+}

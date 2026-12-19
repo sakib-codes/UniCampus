@@ -399,6 +399,31 @@ export default function MessagesPage() {
     });
   }, []);
 
+  const handleEditMessage = useCallback(
+    (messageId: string, newText: string) => {
+      if (isMaintenanceLocked) {
+        setToast({ open: true, tone: "danger", message: maintenanceReason });
+        return;
+      }
+      if (!activeConv) return;
+      const { conversations: updated, edited } = messagesService.editMessage(
+        currentUser,
+        isDemoMode,
+        activeConv.id,
+        messageId,
+        newText
+      );
+      if (!edited) return;
+      setConversations(updated);
+      setToast({
+        open: true,
+        tone: "success",
+        message: "Message edited.",
+      });
+    },
+    [activeConv, currentUser, isDemoMode, isMaintenanceLocked, maintenanceReason]
+  );
+
   const handleDeleteMessage = useCallback(
     (messageId: string) => {
       if (isMaintenanceLocked) {
@@ -704,7 +729,18 @@ export default function MessagesPage() {
           onReplyTo={setReplyingToMessage}
           onTogglePin={handleTogglePinMessage}
           onCopyMessage={handleCopyMessage}
+          onEditMessage={handleEditMessage}
           onDeleteMessage={handleDeleteMessage}
+          onStartCallBack={() => {
+            if (!activeConv || !currentUser?.id) return;
+            const threadId = [currentUser.id, activeConv.id].sort().join("__");
+            void callSignalingService.startCall({
+              threadId,
+              peerId: activeConv.id,
+              peerName: activeConv.nickname || activeConv.name,
+              withScreenShare: false,
+            });
+          }}
           onPlayVoice={setPlayingVoiceId}
           onOpenLightbox={setLightboxImage}
         />

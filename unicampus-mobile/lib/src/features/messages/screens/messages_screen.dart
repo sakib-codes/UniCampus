@@ -16,6 +16,7 @@ import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
 import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../utils/call_log_format.dart';
 import 'chat_thread_screen.dart';
 
 class MessagesScreen extends StatefulWidget {
@@ -125,11 +126,17 @@ class _MessagesScreenState extends State<MessagesScreen> {
           ? (profile.designation ?? '${profile.role.label} • ${profile.department}')
           : 'UniCampus Directory';
       final body = (latest['body'] ?? '').toString().trim();
+      final callLog = tryParseCallLog(body);
       final hasAttachment =
           (latest['attachment_url'] ?? '').toString().trim().isNotEmpty;
-      final lastMessage = body.isNotEmpty
-          ? body
-          : (hasAttachment ? '📎 Attachment' : 'Message');
+      final lastMessage = callLog != null
+          ? formatCallLogPreview(
+              callLog,
+              isMe: latest['sender_id'] == uid,
+            )
+          : body.isNotEmpty
+              ? body
+              : (hasAttachment ? '📎 Attachment' : 'Message');
       final unread = msgs
           .where((m) => m['recipient_id'] == uid && m['is_read'] != true)
           .length;

@@ -1,4 +1,8 @@
 import {
+  formatCallLogPreview,
+  parseCallLog,
+} from "@/components/messages/callLogFormat";
+import {
   INITIAL_STUDENT_CONVERSATIONS,
   INITIAL_TEACHER_CONVERSATIONS,
   type Conversation,
@@ -372,6 +376,8 @@ class MessagesService {
           text: row.body,
           status: nextStatus,
           reactions: uiReactions,
+          createdAt: row.createdAt,
+          editedAt: row.editedAt ?? conv.messages[existingIdx].editedAt,
           imageAttachment:
             parsedAttachment.imageAttachment ||
             conv.messages[existingIdx].imageAttachment,
@@ -396,6 +402,8 @@ class MessagesService {
           time: formatMessageTime(row.createdAt),
           status: nextStatus,
           reactions: uiReactions,
+          createdAt: row.createdAt,
+          editedAt: row.editedAt ?? null,
           imageAttachment: parsedAttachment.imageAttachment,
           fileAttachment: parsedAttachment.fileAttachment,
           audioAttachment: parsedAttachment.audioAttachment,
@@ -407,7 +415,10 @@ class MessagesService {
       if (row.isPinned) {
         conv.pinnedMessageId = row.id;
       }
-      conv.lastMessage = parsedAttachment.imageAttachment
+      const callLog = parseCallLog(row.body);
+      conv.lastMessage = callLog
+        ? formatCallLogPreview(callLog, isMe)
+        : parsedAttachment.imageAttachment
         ? "📷 Sent a photo"
         : parsedAttachment.isVoiceNote
         ? "🎤 Voice message"
@@ -822,6 +833,62 @@ class MessagesService {
     }
 
     return { conversations: updated, isNowPinned };
+  }
+
+  editMessage(
+    currentUser: Profile | null,
+    isDemoMode: boolean,
+    peerId: string,
+    messageId: string,
+    newText: string
+  ): { conversations: Conversation[]; edited: boolean } {
+    const cleanText = newText.trim();
+    if (!cleanText) {
+      return { conversations: this.getConversations(currentUser, isDemoMode), edited: false };
+    }
+    const convs = this.getConversations(currentUser, isDemoMode);
+    let edited = false;
+    const nowIso = new Date().toISOString();
+
+    const updated = convs.map((c) => {
+      if (c.id !== peerId) return c;
+      const messages = c.messages.map((m) => {
+        if (m.id !== messageId || m.sender !== "me") return m;
+        if (m.isVoiceNote || m.imageAttachment || m.fileAttachment) return m;
+        if (parseCallLog(m.text)) return m;
+        if (m.createdAt) {
+          const ageMs = Date.now() - Date.parse(m.createdAt);
+          if (Number.isFinite(ageMs) && ageMs > 15 * 60 * 1000) return m;
+        }
+        edited = true;
+        return { ...m, text: cleanText, editedAt: nowIso };
+      });
+      if (!edited) return c;
+      const last = messages[messages.length - 1];
+      return {
+        ...c,
+        messages,
+        lastMessage: last && last.id === messageId ? cleanText : c.lastMessage,
+      };
+    });
+
+    if (!edited) {
+      return { conversations: convs, edited: false };
+    }
+
+    this.saveConversations(currentUser, isDemoMode, updated);
+
+    if (
+      !isDemoMode &&
+      supabaseSyncBridge.isLive() &&
+      currentUser?.id &&
+      isUuid(peerId) &&
+      isUuid(messageId)
+    ) {
+      void supabaseSyncBridge.editDirectMessage(messageId, cleanText, currentUser.id);
+    }
+
+    return { conversations: updated, edited: true };
   }
 
   deleteMessage(

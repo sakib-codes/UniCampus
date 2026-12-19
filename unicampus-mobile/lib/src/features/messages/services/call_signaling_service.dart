@@ -14,6 +14,7 @@ import '../../../core/models/presence_status.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../utils/call_log_format.dart';
 import 'call_push_service.dart';
 import 'call_tones.dart';
 
@@ -75,12 +76,21 @@ class CallSignalingService extends ChangeNotifier {
   String? _error;
   IncomingCallInvite? _incomingInvite;
   bool _pendingAutoScreenShare = false;
+  DateTime? _connectedAt;
+  bool _hadScreenShare = false;
+  final Set<String> _loggedCallIds = <String>{};
 
   String? _currentUserId;
   String _currentUserName = 'UniCampus User';
+  late final String _deviceId = _generateUuid();
+  String? _remoteDeviceId;
+  final Set<String> _handledCallIds = <String>{};
   RealtimeChannel? _signalChannel;
   final Set<String> _processedSignalIds = <String>{};
   IncomingCallInvite? _pendingPushAcceptInvite;
+
+  @visibleForTesting
+  String get deviceIdForTest => _deviceId;
 
   RTCPeerConnection? _pc;
   MediaStream? _localAudioStream;
@@ -176,7 +186,7 @@ class CallSignalingService extends ChangeNotifier {
     _ringTimer = Timer(_ringTimeout, () {
       if (_callId != callId) return;
       if (_phase == CallPhase.ringingOut) {
-        unawaited(endCall(errorMessage: 'No answer.'));
+        unawaited(endCall(errorMessage: 'No answer.', logStatusOverride: 'missed'));
       } else if (_phase == CallPhase.ringingIn) {
         _cleanupCall('Missed call.');
       }
@@ -204,6 +214,7 @@ class CallSignalingService extends ChangeNotifier {
     _disconnectTimer = null;
     if (_phase == CallPhase.connected) return;
     _phase = CallPhase.connected;
+    _connectedAt ??= DateTime.now();
     _error = null;
     notifyListeners();
     if (_pendingAutoScreenShare && !_isIncoming) {
@@ -400,6 +411,10 @@ class CallSignalingService extends ChangeNotifier {
     final client = SupabaseService.instance.client;
     final senderId = _currentUserId ?? SupabaseService.instance.currentUser?.id;
     if (client == null || senderId == null || senderId.isEmpty) return;
+    final enrichedPayload = <String, dynamic>{
+      ...payload,
+      'deviceId': _deviceId,
+    };
     await client.from('call_signals').insert({
       'call_id': callId,
       'thread_id': threadId ?? _threadId ?? '',
@@ -407,9 +422,11 @@ class CallSignalingService extends ChangeNotifier {
       'sender_name': _currentUserName,
       'recipient_id': recipientId,
       'signal_type': signalType,
-      'payload': payload,
+      'payload': enrichedPayload,
     });
-    if (signalType == 'invite' || signalType == 'cancel') {
+    if (signalType == 'invite' ||
+        signalType == 'cancel' ||
+        signalType == 'call_handled') {
       unawaited(
         client.functions
             .invoke(
@@ -428,6 +445,25 @@ class CallSignalingService extends ChangeNotifier {
     }
   }
 
+  /// Silently dismisses a ringing incoming call (e.g. answered/declined on
+  /// another device or cancelled by the caller) without sending a `reject`.
+  void dismissIncomingCall(String callId) {
+    if (callId.isEmpty) return;
+    _handledCallIds.add(callId);
+    if (_callId == callId && _phase == CallPhase.ringingIn) {
+      _cleanupCall(null);
+    }
+  }
+
+  bool _isFromBoundRemoteDevice(String senderDeviceId) {
+    if (_remoteDeviceId == null ||
+        _remoteDeviceId!.isEmpty ||
+        senderDeviceId.isEmpty) {
+      return true;
+    }
+    return senderDeviceId == _remoteDeviceId;
+  }
+
   Future<void> _handleIncomingSignal(Map<String, dynamic> row) async {
     final senderId = (row['sender_id'] ?? '').toString();
     final callId = (row['call_id'] ?? '').toString();
@@ -437,11 +473,20 @@ class CallSignalingService extends ChangeNotifier {
     final payload = row['payload'] is Map
         ? Map<String, dynamic>.from(row['payload'] as Map)
         : const <String, dynamic>{};
+    final senderDeviceId = (payload['deviceId'] ?? '').toString();
 
-    if (_currentUserId == null || senderId == _currentUserId) return;
+    if (_currentUserId == null) return;
+    if (senderId == _currentUserId) {
+      if (signalType == 'call_handled') {
+        if (senderDeviceId.isNotEmpty && senderDeviceId == _deviceId) return;
+        dismissIncomingCall(callId);
+      }
+      return;
+    }
 
     switch (signalType) {
       case 'invite':
+        if (_handledCallIds.contains(callId)) return;
         final isDnd = PushNotificationService.instance.isDoNotDisturb ||
             PresenceStatus.fromRaw(AuthController.instance.user.availabilityStatus)
                 .isDnd;
@@ -477,6 +522,7 @@ class CallSignalingService extends ChangeNotifier {
         _threadId = invite.threadId;
         _peerId = invite.callerId;
         _peerName = invite.callerName;
+        _remoteDeviceId = senderDeviceId.isNotEmpty ? senderDeviceId : null;
         _isIncoming = true;
         _incomingInvite = invite;
         _error = null;
@@ -491,14 +537,16 @@ class CallSignalingService extends ChangeNotifier {
         return;
 
       case 'cancel':
+        _handledCallIds.add(callId);
         if (_phase == CallPhase.ringingIn && callId == _callId) {
-          _cleanupCall();
+          _cleanupCall(null);
         }
         return;
 
       case 'accept':
         if (callId != _callId || _isIncoming) return;
         if (_phase != CallPhase.ringingOut) return;
+        _remoteDeviceId = senderDeviceId.isNotEmpty ? senderDeviceId : null;
         _phase = CallPhase.connecting;
         notifyListeners();
         _startConnectTimeout(callId);
@@ -510,7 +558,9 @@ class CallSignalingService extends ChangeNotifier {
         return;
 
       case 'reject':
-        if (callId != _callId) return;
+        if (callId != _callId || _isIncoming || _phase != CallPhase.ringingOut) {
+          return;
+        }
         final reason = (payload['reason'] ?? '').toString();
         _cleanupCall(
           reason == 'dnd'
@@ -518,11 +568,17 @@ class CallSignalingService extends ChangeNotifier {
               : reason == 'busy'
                   ? 'User is currently on another call.'
                   : 'Call declined.',
+          logStatusOverride: reason == 'busy' ? 'missed' : 'declined',
         );
         return;
 
       case 'offer':
+        if (callId == _callId && _phase == CallPhase.ringingIn) {
+          dismissIncomingCall(callId);
+          return;
+        }
         if (callId != _callId || _pc == null) return;
+        if (!_isFromBoundRemoteDevice(senderDeviceId)) return;
         final sdp = (payload['sdp'] ?? '').toString();
         final type = (payload['type'] ?? 'offer').toString();
         if (sdp.isEmpty) return;
@@ -544,6 +600,7 @@ class CallSignalingService extends ChangeNotifier {
 
       case 'answer':
         if (callId != _callId || _pc == null) return;
+        if (!_isFromBoundRemoteDevice(senderDeviceId)) return;
         final sdp = (payload['sdp'] ?? '').toString();
         final type = (payload['type'] ?? 'answer').toString();
         if (sdp.isEmpty) return;
@@ -555,6 +612,7 @@ class CallSignalingService extends ChangeNotifier {
 
       case 'ice':
         if (callId != _callId || _pc == null) return;
+        if (!_isFromBoundRemoteDevice(senderDeviceId)) return;
         final candStr = (payload['candidate'] ?? '').toString();
         if (candStr.isEmpty) return;
         final candidate = RTCIceCandidate(
@@ -576,6 +634,7 @@ class CallSignalingService extends ChangeNotifier {
 
       case 'screen_state':
         if (callId != _callId) return;
+        if (!_isFromBoundRemoteDevice(senderDeviceId)) return;
         if (payload['sharing'] != true) {
           if (_renderersReady) {
             remoteScreenRenderer.srcObject = null;
@@ -587,7 +646,8 @@ class CallSignalingService extends ChangeNotifier {
 
       case 'hangup':
         if (callId != _callId) return;
-        _cleanupCall();
+        if (!_isFromBoundRemoteDevice(senderDeviceId)) return;
+        _cleanupCall(null);
         return;
     }
   }
@@ -733,6 +793,15 @@ class CallSignalingService extends ChangeNotifier {
         recipientId: invite.callerId,
         signalType: 'accept',
       );
+      unawaited(
+        _sendSignal(
+          callId: invite.callId,
+          threadId: invite.threadId,
+          recipientId: _currentUserId!,
+          signalType: 'call_handled',
+          payload: const {'action': 'accepted'},
+        ).catchError((_) {}),
+      );
     } catch (e) {
       _cleanupCall('Could not accept call: $e');
     }
@@ -743,6 +812,9 @@ class CallSignalingService extends ChangeNotifier {
     final activeCallId = invite?.callId ?? _callId;
     final targetPeer = invite?.callerId ?? _peerId;
     final activeThreadId = invite?.threadId ?? _threadId;
+    if (activeCallId != null && activeCallId.isNotEmpty) {
+      _handledCallIds.add(activeCallId);
+    }
     if (activeCallId != null &&
         activeCallId.isNotEmpty &&
         targetPeer != null &&
@@ -755,10 +827,58 @@ class CallSignalingService extends ChangeNotifier {
         payload: {'reason': reason},
       ).catchError((_) {});
     }
-    _cleanupCall();
+    if (activeCallId != null &&
+        activeCallId.isNotEmpty &&
+        _currentUserId != null &&
+        reason == 'declined') {
+      unawaited(
+        _sendSignal(
+          callId: activeCallId,
+          threadId: activeThreadId,
+          recipientId: _currentUserId!,
+          signalType: 'call_handled',
+          payload: const {'action': 'rejected'},
+        ).catchError((_) {}),
+      );
+    }
+    _cleanupCall(null);
   }
 
-  Future<void> endCall({String? errorMessage}) async {
+  /// Triggers the full-screen in-app incoming call UI when a foreground FCM
+  /// `call_invite` arrives before (or instead of) Supabase Realtime.
+  Future<void> handleForegroundPushInvite(IncomingCallInvite invite) async {
+    if (_handledCallIds.contains(invite.callId)) return;
+    final isDnd = PushNotificationService.instance.isDoNotDisturb ||
+        PresenceStatus.fromRaw(AuthController.instance.user.availabilityStatus)
+            .isDnd;
+    if (isDnd) {
+      await _sendSignal(
+        callId: invite.callId,
+        threadId: invite.threadId,
+        recipientId: invite.callerId,
+        signalType: 'reject',
+        payload: const {'reason': 'dnd'},
+      ).catchError((_) {});
+      return;
+    }
+    if (_phase != CallPhase.idle || _callId == invite.callId) return;
+    _phase = CallPhase.ringingIn;
+    _callId = invite.callId;
+    _threadId = invite.threadId;
+    _peerId = invite.callerId;
+    _peerName = invite.callerName;
+    _isIncoming = true;
+    _incomingInvite = invite;
+    _error = null;
+    _dismissKeyboard();
+    notifyListeners();
+    _startRingTimeout(invite.callId);
+  }
+
+  Future<void> endCall({
+    String? errorMessage,
+    String? logStatusOverride,
+  }) async {
     final activeId = _callId;
     final targetPeer = _peerId;
     if (activeId != null && targetPeer != null && _currentUserId != null) {
@@ -769,7 +889,7 @@ class CallSignalingService extends ChangeNotifier {
         signalType: signalType,
       ).catchError((_) {});
     }
-    _cleanupCall(errorMessage);
+    _cleanupCall(errorMessage, logStatusOverride: logStatusOverride);
   }
 
   void toggleMute() {
@@ -833,6 +953,7 @@ class CallSignalingService extends ChangeNotifier {
       localScreenRenderer.srcObject = stream;
       _screenSender = await _pc!.addTrack(videoTrack, stream);
       _isLocalScreenSharing = true;
+      _hadScreenShare = true;
       _error = null;
       notifyListeners();
 
@@ -1013,9 +1134,58 @@ class CallSignalingService extends ChangeNotifier {
     }
   }
 
-  void _cleanupCall([String? errorMessage]) {
+  void _cleanupCall(String? errorMessage, {String? logStatusOverride}) {
     final wasActive = _phase != CallPhase.idle && _phase != CallPhase.ended;
     final lastPeerName = _peerName;
+    final endedCallId = _callId;
+    final endedPeerId = _peerId;
+    final endedThreadId = _threadId;
+    final wasIncoming = _isIncoming;
+    final prevPhase = _phase;
+    final connectedAt = _connectedAt;
+    final hadScreenShare =
+        _hadScreenShare || _isLocalScreenSharing || _isRemoteScreenSharing;
+
+    if (!wasIncoming &&
+        _currentUserId != null &&
+        _currentUserId!.isNotEmpty &&
+        endedCallId != null &&
+        endedCallId.isNotEmpty &&
+        endedPeerId != null &&
+        endedPeerId.isNotEmpty &&
+        !_loggedCallIds.contains(endedCallId)) {
+      String? logStatus;
+      var durationSec = 0;
+      if (connectedAt != null) {
+        logStatus = 'answered';
+        durationSec = DateTime.now().difference(connectedAt).inSeconds;
+      } else if (logStatusOverride != null) {
+        logStatus = logStatusOverride;
+      } else if (prevPhase == CallPhase.ringingOut) {
+        logStatus = 'cancelled';
+      }
+      if (logStatus != null) {
+        _loggedCallIds.add(endedCallId);
+        unawaited(
+          SupabaseService.instance
+              .sendDirectMessage(
+                senderId: _currentUserId!,
+                senderName: _currentUserName,
+                recipientId: endedPeerId,
+                recipientName:
+                    lastPeerName.isNotEmpty ? lastPeerName : 'Campus Member',
+                body: encodeCallLog(
+                  status: logStatus,
+                  durationSec: durationSec,
+                  screenShare: hadScreenShare,
+                ),
+                threadId: endedThreadId,
+              )
+              .catchError((_) => <String, dynamic>{}),
+        );
+      }
+    }
+
     unawaited(_cancelIncomingCallNotification());
     unawaited(CallPushService.instance.endCallkitUi(_callId));
     unawaited(_stopScreenShareService());
@@ -1030,6 +1200,8 @@ class CallSignalingService extends ChangeNotifier {
     _endedTimer?.cancel();
     _endedTimer = null;
     _pendingAutoScreenShare = false;
+    _connectedAt = null;
+    _hadScreenShare = false;
     if (_localAudioStream != null) {
       for (final t in _localAudioStream!.getTracks()) {
         t.stop();
@@ -1058,6 +1230,7 @@ class CallSignalingService extends ChangeNotifier {
     _callId = null;
     _threadId = null;
     _peerId = null;
+    _remoteDeviceId = null;
     _isIncoming = false;
     _isMuted = false;
     _isSpeakerOn = false;
@@ -1084,5 +1257,65 @@ class CallSignalingService extends ChangeNotifier {
     _peerName = '';
     _error = errorMessage;
     notifyListeners();
+  }
+
+  @visibleForTesting
+  void seedStateForTest({
+    required String currentUserId,
+    required CallPhase phase,
+    String? callId,
+    String? threadId,
+    String? peerId,
+    String peerName = 'Peer',
+    String? remoteDeviceId,
+    bool isIncoming = false,
+    IncomingCallInvite? incomingInvite,
+  }) {
+    _currentUserId = currentUserId;
+    _phase = phase;
+    _callId = callId;
+    _threadId = threadId;
+    _peerId = peerId;
+    _peerName = peerName;
+    _remoteDeviceId = remoteDeviceId;
+    _isIncoming = isIncoming;
+    _incomingInvite = incomingInvite;
+    _error = null;
+  }
+
+  @visibleForTesting
+  Future<void> handleSignalForTest(Map<String, dynamic> row) =>
+      _handleIncomingSignal(row);
+
+  @visibleForTesting
+  void resetForTest() {
+    _ringTimer?.cancel();
+    _ringTimer = null;
+    _connectTimer?.cancel();
+    _connectTimer = null;
+    _disconnectTimer?.cancel();
+    _disconnectTimer = null;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _endedTimer?.cancel();
+    _endedTimer = null;
+    _phase = CallPhase.idle;
+    _callId = null;
+    _threadId = null;
+    _peerId = null;
+    _peerName = '';
+    _remoteDeviceId = null;
+    _isIncoming = false;
+    _isMuted = false;
+    _isSpeakerOn = false;
+    _isLocalScreenSharing = false;
+    _isRemoteScreenSharing = false;
+    _incomingInvite = null;
+    _error = null;
+    _currentUserId = null;
+    _handledCallIds.clear();
+    _processedSignalIds.clear();
+    _loggedCallIds.clear();
+    _pendingIce.clear();
   }
 }

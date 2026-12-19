@@ -166,7 +166,212 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
     }).length;
   }
 
-  String _creditModeLabel(String mode) {
+  bool _isSchoolOrHscTier(String tierCategory) {
+    return tierCategory == 'primary' ||
+        tierCategory == 'secondary' ||
+        tierCategory == 'higher_secondary';
+  }
+
+  List<String> _allowedBillingModels(String tierCategory) {
+    return _isSchoolOrHscTier(tierCategory)
+        ? const ['monthly', 'fixed_term']
+        : const ['fixed_term', 'per_credit', 'monthly'];
+  }
+
+  List<String> _allowedTermTypes(String tierCategory) {
+    if (tierCategory == 'primary' || tierCategory == 'secondary') {
+      return const ['class'];
+    }
+    if (tierCategory == 'higher_secondary') {
+      return const ['year'];
+    }
+    if (tierCategory == 'undergraduate' || tierCategory == 'postgraduate') {
+      return const ['semester', 'year'];
+    }
+    return const ['semester', 'year', 'class'];
+  }
+
+  List<String> _allowedPriorExams(String tierCategory) {
+    if (tierCategory == 'primary' || tierCategory == 'secondary') {
+      return const [];
+    }
+    if (tierCategory == 'higher_secondary') {
+      return const ['SSC'];
+    }
+    if (tierCategory == 'undergraduate') {
+      return const ['SSC', 'HSC'];
+    }
+    return const ['SSC', 'HSC', 'UNDERGRAD'];
+  }
+
+  bool _supportsBoardExamLabel(String tierCategory) {
+    return _isSchoolOrHscTier(tierCategory) || tierCategory == 'custom';
+  }
+
+  List<String> _buildOrdinalTerms(int count, String suffix) {
+    return List<String>.generate(count, (idx) {
+      final n = idx + 1;
+      final mod100 = n % 100;
+      final ord = (mod100 >= 11 && mod100 <= 13)
+          ? 'th'
+          : (n % 10 == 1
+              ? 'st'
+              : (n % 10 == 2 ? 'nd' : (n % 10 == 3 ? 'rd' : 'th')));
+      return '$n$ord $suffix';
+    });
+  }
+
+  String _termTypeLabel(String termType, String tierCategory) {
+    if (termType == 'class') return 'Class (Play – Class 10)';
+    if (termType == 'year') {
+      if (tierCategory == 'higher_secondary') {
+        return 'Academic Year (HSC 1st – 2nd Year)';
+      }
+      if (tierCategory == 'undergraduate') {
+        return 'Academic Year (1st – 4th Year Honours)';
+      }
+      if (tierCategory == 'postgraduate') {
+        return 'Academic Year (1st – 2nd Year)';
+      }
+      return 'Academic Year';
+    }
+    if (tierCategory == 'undergraduate') {
+      return 'Semester (Bi-Semester 8 / Trimester 12)';
+    }
+    if (tierCategory == 'postgraduate') {
+      return 'Semester (2 – 6 Semesters)';
+    }
+    return 'Semester';
+  }
+
+  List<({String label, List<String> terms})> _termPresetsFor(
+    String tierCategory,
+    String termType,
+  ) {
+    if (tierCategory == 'undergraduate') {
+      if (termType == 'semester') {
+        return [
+          (
+            label: '8 Semesters (Bi-Sem)',
+            terms: _buildOrdinalTerms(8, 'Semester'),
+          ),
+          (
+            label: '12 Semesters (Trimester)',
+            terms: _buildOrdinalTerms(12, 'Semester'),
+          ),
+          (
+            label: '10 Semesters (5-Year)',
+            terms: _buildOrdinalTerms(10, 'Semester'),
+          ),
+        ];
+      }
+      if (termType == 'year') {
+        return [
+          (label: '4 Years (Honours)', terms: _buildOrdinalTerms(4, 'Year')),
+          (label: '3 Years (Pass)', terms: _buildOrdinalTerms(3, 'Year')),
+          (label: '5 Years (B.Arch/MBBS)', terms: _buildOrdinalTerms(5, 'Year')),
+        ];
+      }
+    }
+    if (tierCategory == 'postgraduate') {
+      if (termType == 'semester') {
+        return [
+          (
+            label: '2 Semesters (1 Yr)',
+            terms: _buildOrdinalTerms(2, 'Semester'),
+          ),
+          (
+            label: '3 Semesters (1.5 Yr)',
+            terms: _buildOrdinalTerms(3, 'Semester'),
+          ),
+          (
+            label: '4 Semesters (2 Yr)',
+            terms: _buildOrdinalTerms(4, 'Semester'),
+          ),
+          (
+            label: '6 Semesters (Trimester)',
+            terms: _buildOrdinalTerms(6, 'Semester'),
+          ),
+        ];
+      }
+      if (termType == 'year') {
+        return [
+          (label: '1 Year (Final)', terms: const ['1st Year']),
+          (label: '2 Years (Masters)', terms: _buildOrdinalTerms(2, 'Year')),
+        ];
+      }
+    }
+    if (tierCategory == 'higher_secondary' && termType == 'year') {
+      return [
+        (label: '2 Years (HSC)', terms: const ['HSC 1st Year', 'HSC 2nd Year']),
+      ];
+    }
+    if (tierCategory == 'primary' && termType == 'class') {
+      return [
+        (
+          label: 'Play – Class 5',
+          terms: const [
+            'Play',
+            'Nursery',
+            'KG',
+            'Class 1',
+            'Class 2',
+            'Class 3',
+            'Class 4',
+            'Class 5',
+          ],
+        ),
+        (
+          label: 'Class 1 – Class 5',
+          terms: const ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5'],
+        ),
+      ];
+    }
+    if (tierCategory == 'secondary' && termType == 'class') {
+      return [
+        (
+          label: 'Class 6 – Class 10',
+          terms: const [
+            'Class 6',
+            'Class 7',
+            'Class 8',
+            'Class 9',
+            'Class 10',
+          ],
+        ),
+      ];
+    }
+    if (termType == 'semester') {
+      return [
+        (label: '4 Semesters', terms: _buildOrdinalTerms(4, 'Semester')),
+        (label: '8 Semesters', terms: _buildOrdinalTerms(8, 'Semester')),
+        (label: '12 Semesters', terms: _buildOrdinalTerms(12, 'Semester')),
+      ];
+    }
+    if (termType == 'year') {
+      return [
+        (label: '2 Years', terms: _buildOrdinalTerms(2, 'Year')),
+        (label: '4 Years', terms: _buildOrdinalTerms(4, 'Year')),
+      ];
+    }
+    return const [
+      (
+        label: 'Class 1 – Class 5',
+        terms: ['Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5'],
+      ),
+      (
+        label: 'Class 6 – Class 10',
+        terms: ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
+      ),
+    ];
+  }
+
+  String _creditModeLabel(String mode, {String? tierCategory}) {
+    if (tierCategory != null &&
+        _isSchoolOrHscTier(tierCategory) &&
+        mode == 'closed') {
+      return 'Fixed Syllabus';
+    }
     switch (mode) {
       case 'open':
         return 'Open Credit';
@@ -669,12 +874,31 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
       text: (existing?.honorMaxCredits ?? 21).toString(),
     );
 
-    var termType = existing?.termType ?? 'semester';
-    var creditMode = existing?.defaultCreditMode ?? 'hybrid';
-    var gradingScale = existing?.gradingScale ?? 'cgpa_4';
-    var billingModel = existing?.billingModel ?? 'fixed_term';
+    final tierCategory = existing?.tierCategory ?? 'custom';
+    final isNonCreditTier = _isSchoolOrHscTier(tierCategory);
+    final allowedTermTypes = _allowedTermTypes(tierCategory);
+    final allowedBillingModels = _allowedBillingModels(tierCategory);
+    final allowedPriorExams = _allowedPriorExams(tierCategory);
+    final showBoardExamField = _supportsBoardExamLabel(tierCategory);
+
+    var termType = existing?.termType ?? allowedTermTypes.first;
+    if (!allowedTermTypes.contains(termType)) {
+      termType = allowedTermTypes.first;
+    }
+    var creditMode = isNonCreditTier
+        ? 'closed'
+        : (existing?.defaultCreditMode ?? 'hybrid');
+    var gradingScale = isNonCreditTier
+        ? 'gpa_5'
+        : (existing?.gradingScale ?? 'cgpa_4');
+    var billingModel = existing?.billingModel ?? allowedBillingModels.first;
+    if (!allowedBillingModels.contains(billingModel)) {
+      billingModel = allowedBillingModels.first;
+    }
     var enableNow = existing?.isEnabled ?? true;
-    final priorExams = List<String>.from(existing?.requiredPriorExams ?? []);
+    final priorExams = List<String>.from(
+      (existing?.requiredPriorExams ?? []).where(allowedPriorExams.contains),
+    );
 
     pushFormScreen<void>(
       context,
@@ -742,75 +966,163 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                         initialValue: termType,
                         decoration:
                             const InputDecoration(labelText: 'Term Type'),
-                        items: const [
-                          DropdownMenuItem(value: 'class', child: Text('Class')),
-                          DropdownMenuItem(value: 'year', child: Text('Year')),
-                          DropdownMenuItem(
-                            value: 'semester',
-                            child: Text('Semester'),
-                          ),
-                        ],
+                        items: allowedTermTypes
+                            .map(
+                              (t) => DropdownMenuItem(
+                                value: t,
+                                child: Text(_termTypeLabel(t, tierCategory)),
+                              ),
+                            )
+                            .toList(),
                         onChanged: (v) {
-                          if (v != null) setSheetState(() => termType = v);
+                          if (v != null) {
+                            setSheetState(() {
+                              termType = v;
+                              final nextPresets =
+                                  _termPresetsFor(tierCategory, v);
+                              if (nextPresets.isNotEmpty) {
+                                termsCtrl.text =
+                                    nextPresets.first.terms.join(', ');
+                              }
+                            });
+                          }
+                        },
+                      ),
+                      Builder(
+                        builder: (_) {
+                          final presets =
+                              _termPresetsFor(tierCategory, termType);
+                          if (presets.length <= 1) {
+                            return const SizedBox.shrink();
+                          }
+                          final currentNorm = termsCtrl.text
+                              .split(',')
+                              .map((e) => e.trim().toLowerCase())
+                              .where((e) => e.isNotEmpty)
+                              .join('|');
+                          return Padding(
+                            padding: const EdgeInsets.only(top: AppSpacing.xs),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: presets.map((preset) {
+                                final isSelected = currentNorm ==
+                                    preset.terms
+                                        .map((e) => e.toLowerCase())
+                                        .join('|');
+                                return ChoiceChip(
+                                  label: Text(
+                                    preset.label,
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  selected: isSelected,
+                                  onSelected: (_) {
+                                    setSheetState(() {
+                                      termsCtrl.text =
+                                          preset.terms.join(', ');
+                                    });
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                          );
                         },
                       ),
                       const SizedBox(height: AppSpacing.sm),
-                      DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: creditMode,
-                        decoration:
-                            const InputDecoration(labelText: 'Credit Mode'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'closed',
-                            child: Text('Closed (Fixed)'),
+                      if (isNonCreditTier)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
                           ),
-                          DropdownMenuItem(
-                            value: 'hybrid',
-                            child: Text('Hybrid Credit'),
+                          decoration: BoxDecoration(
+                            color: colors.surface2,
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                            border: Border.all(color: colors.line),
                           ),
-                          DropdownMenuItem(
-                            value: 'open',
-                            child: Text('Open Credit'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setSheetState(() => creditMode = v);
-                        },
-                      ),
-                      if (creditMode != 'closed') ...[
-                        const SizedBox(height: AppSpacing.sm),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: minCreditCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Min Cr',
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Curriculum Model',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.fg,
                                 ),
                               ),
+                              Flexible(
+                                child: Text(
+                                  'Fixed National Curriculum',
+                                  textAlign: TextAlign.end,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.fgMuted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else ...[
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: creditMode,
+                          decoration:
+                              const InputDecoration(labelText: 'Credit Mode'),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'closed',
+                              child: Text('Closed (Fixed)'),
                             ),
-                            const SizedBox(width: AppSpacing.sm),
-                            Expanded(
-                              child: TextField(
-                                controller: maxCreditCtrl,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Max Cr',
-                                ),
-                              ),
+                            DropdownMenuItem(
+                              value: 'hybrid',
+                              child: Text('Hybrid Credit'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'open',
+                              child: Text('Open Credit'),
                             ),
                           ],
+                          onChanged: (v) {
+                            if (v != null) setSheetState(() => creditMode = v);
+                          },
                         ),
-                        const SizedBox(height: AppSpacing.sm),
-                        TextField(
-                          controller: honorCreditCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Honor Max Credits',
+                        if (creditMode != 'closed') ...[
+                          const SizedBox(height: AppSpacing.sm),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: minCreditCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Min Cr',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: TextField(
+                                  controller: maxCreditCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Max Cr',
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
+                          const SizedBox(height: AppSpacing.sm),
+                          TextField(
+                            controller: honorCreditCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Honor Max Credits',
+                            ),
+                          ),
+                        ],
                       ],
                       const SizedBox(height: AppSpacing.sm),
                       DropdownButtonFormField<String>(
@@ -818,16 +1130,23 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                         initialValue: gradingScale,
                         decoration:
                             const InputDecoration(labelText: 'Grading Scale'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'gpa_5',
-                            child: Text('BD Board GPA 5.00'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'cgpa_4',
-                            child: Text('UGC CGPA 4.00'),
-                          ),
-                        ],
+                        items: isNonCreditTier
+                            ? const [
+                                DropdownMenuItem(
+                                  value: 'gpa_5',
+                                  child: Text('BD Board GPA 5.00'),
+                                ),
+                              ]
+                            : const [
+                                DropdownMenuItem(
+                                  value: 'gpa_5',
+                                  child: Text('BD Board GPA 5.00'),
+                                ),
+                                DropdownMenuItem(
+                                  value: 'cgpa_4',
+                                  child: Text('UGC CGPA 4.00'),
+                                ),
+                              ],
                         onChanged: (v) {
                           if (v != null) setSheetState(() => gradingScale = v);
                         },
@@ -838,105 +1157,110 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                         initialValue: billingModel,
                         decoration:
                             const InputDecoration(labelText: 'Billing Model'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'monthly',
-                            child: Text('Monthly Tuition'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'fixed_term',
-                            child: Text('Fixed Term Fee'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'per_credit',
-                            child: Text('Per-Credit Fee'),
-                          ),
-                        ],
+                        items: allowedBillingModels
+                            .map(
+                              (m) => DropdownMenuItem(
+                                value: m,
+                                child: Text(_billingLabel(m)),
+                              ),
+                            )
+                            .toList(),
                         onChanged: (v) {
                           if (v != null) setSheetState(() => billingModel = v);
                         },
                       ),
-                      const SizedBox(height: AppSpacing.sm),
-                      TextField(
-                        controller: boardCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Board Exam Name (Optional)',
+                      if (showBoardExamField) ...[
+                        const SizedBox(height: AppSpacing.sm),
+                        TextField(
+                          controller: boardCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Board Exam Name (Optional)',
+                          ),
                         ),
-                      ),
+                      ],
                       const SizedBox(height: AppSpacing.sm),
                       Row(
                         children: [
-                          Expanded(
-                            child: TextField(
-                              controller: tuitionCtrl,
-                              keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: 'Default Tuition',
+                          if (billingModel == 'per_credit')
+                            Expanded(
+                              child: TextField(
+                                controller: perCreditCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Per-Credit Rate (BDT)',
+                                ),
+                              ),
+                            )
+                          else
+                            Expanded(
+                              child: TextField(
+                                controller: tuitionCtrl,
+                                keyboardType: TextInputType.number,
+                                decoration: InputDecoration(
+                                  labelText: billingModel == 'monthly'
+                                      ? 'Monthly Tuition (BDT)'
+                                      : 'Flat Term Tuition (BDT)',
+                                ),
                               ),
                             ),
-                          ),
                           const SizedBox(width: AppSpacing.sm),
                           Expanded(
                             child: TextField(
                               controller: baseFeeCtrl,
                               keyboardType: TextInputType.number,
-                              decoration: const InputDecoration(
-                                labelText: 'Base Term Fee',
+                              decoration: InputDecoration(
+                                labelText: billingModel == 'monthly'
+                                    ? 'Session Fee (BDT)'
+                                    : 'Base / Session Fee',
                               ),
                             ),
                           ),
                         ],
                       ),
-                      if (billingModel == 'per_credit') ...[
+                      if (allowedPriorExams.isNotEmpty) ...[
                         const SizedBox(height: AppSpacing.sm),
-                        TextField(
-                          controller: perCreditCtrl,
-                          keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(
-                            labelText: 'Per-Credit Rate (BDT)',
+                        Text(
+                          'Prior Exam Requirements',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: colors.fgMuted,
                           ),
                         ),
-                      ],
-                      const SizedBox(height: AppSpacing.sm),
-                      Text(
-                        'Prior Exam Requirements',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: colors.fgMuted,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: ['SSC', 'HSC', 'UNDERGRAD'].map((ex) {
-                          final selected = priorExams.contains(ex);
-                          return SizedBox(
-                            height: 44,
-                            child: FilterChip(
-                              label: Text(
-                                ex,
-                                style: const TextStyle(fontSize: 12),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: allowedPriorExams.map((ex) {
+                            final selected = priorExams.contains(ex);
+                            return SizedBox(
+                              height: 44,
+                              child: FilterChip(
+                                label: Text(
+                                  ex,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                selected: selected,
+                                onSelected: (val) {
+                                  setSheetState(() {
+                                    if (val) {
+                                      priorExams.add(ex);
+                                    } else {
+                                      priorExams.remove(ex);
+                                    }
+                                  });
+                                },
                               ),
-                              selected: selected,
-                              onSelected: (val) {
-                                setSheetState(() {
-                                  if (val) {
-                                    priorExams.add(ex);
-                                  } else {
-                                    priorExams.remove(ex);
-                                  }
-                                });
-                              },
-                            ),
-                          );
-                        }).toList(),
-                      ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
                       if (isCreate) ...[
                         const SizedBox(height: AppSpacing.sm),
                         SwitchListTile.adaptive(
                           contentPadding: EdgeInsets.zero,
+                          activeThumbColor: Colors.white,
+                          activeTrackColor: colors.brand,
                           title: const Text(
                             'Enable Program Immediately',
                             style: TextStyle(
@@ -969,8 +1293,29 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                               .map((e) => e.trim())
                               .where((e) => e.isNotEmpty)
                               .toList();
-                          final safeLabels =
-                              labels.isNotEmpty ? labels : ['Term 1', 'Term 2'];
+                          if (labels.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Enter at least one academic term label.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          final normalizedLabels =
+                              labels.map((e) => e.toLowerCase()).toSet();
+                          if (normalizedLabels.length != labels.length) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Term labels must be unique (duplicate term detected).',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          final safeLabels = labels;
                           final cleanShort = shortCtrl.text.trim().isEmpty
                               ? cleanName
                               : shortCtrl.text.trim();
@@ -1010,22 +1355,50 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                           final rawPerCr = GradingEngine.sanitizeFinite(
                             double.tryParse(perCreditCtrl.text.trim()) ?? 0,
                           );
-                          final perCr = rawPerCr < 0 ? 0.0 : rawPerCr;
-                          final rawMinCr = creditMode == 'closed'
+                          final perCr = billingModel == 'per_credit'
+                              ? (rawPerCr < 0 ? 0.0 : rawPerCr)
+                              : 0.0;
+                          if (billingModel == 'per_credit' && perCr <= 0) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Per-Credit Rate must be greater than 0 for Per-Credit billing.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          final effectiveCreditMode =
+                              isNonCreditTier ? 'closed' : creditMode;
+                          final rawMinCr = effectiveCreditMode == 'closed'
                               ? 0
                               : (int.tryParse(minCreditCtrl.text.trim()) ?? 9);
                           final minCr = rawMinCr < 0 ? 0 : rawMinCr;
-                          final rawMaxCr = creditMode == 'closed'
+                          final rawMaxCr = effectiveCreditMode == 'closed'
                               ? 0
                               : (int.tryParse(maxCreditCtrl.text.trim()) ?? 18);
-                          final maxCr = rawMaxCr < minCr ? minCr : rawMaxCr;
-                          final rawHonorCr = creditMode == 'closed'
+                          final rawHonorCr = effectiveCreditMode == 'closed'
                               ? 0
                               : (int.tryParse(honorCreditCtrl.text.trim()) ??
                                   21);
-                          final honorCr =
-                              rawHonorCr < maxCr ? maxCr : rawHonorCr;
-                          final board = boardCtrl.text.trim();
+                          if (effectiveCreditMode != 'closed' &&
+                              (rawMaxCr <= 0 ||
+                                  minCr > rawMaxCr ||
+                                  rawMaxCr > rawHonorCr)) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Credit caps must satisfy 0 ≤ Min ≤ Max ≤ Honor Max, with Max > 0.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          final maxCr = rawMaxCr < 0 ? 0 : rawMaxCr;
+                          final honorCr = rawHonorCr < 0 ? 0 : rawHonorCr;
+                          final board = showBoardExamField
+                              ? boardCtrl.text.trim()
+                              : '';
 
                           final nextItem = AcademicProgramItem(
                             id: existing?.id ??
@@ -1033,20 +1406,24 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                             slug: uniqueSlug,
                             name: cleanName,
                             shortLabel: cleanShort,
-                            tierCategory: existing?.tierCategory ?? 'custom',
+                            tierCategory: tierCategory,
                             isBuiltIn: existing?.isBuiltIn ?? false,
                             isEnabled: enableNow,
                             termType: termType,
                             termLabels: safeLabels,
-                            defaultCreditMode: creditMode,
+                            defaultCreditMode: effectiveCreditMode,
                             minCredits: minCr,
                             maxCredits: maxCr,
                             honorMaxCredits: honorCr,
                             gradingScale: gradingScale,
                             boardExamName: board.isEmpty ? null : board,
-                            requiredPriorExams: priorExams,
+                            requiredPriorExams: priorExams
+                                .where(allowedPriorExams.contains)
+                                .toList(),
                             billingModel: billingModel,
-                            defaultTuitionAmount: tuition,
+                            defaultTuitionAmount: billingModel == 'per_credit'
+                                ? (existing?.defaultTuitionAmount ?? 0.0)
+                                : tuition,
                             perCreditRate: perCr,
                             baseTermFee: baseFee,
                             terminology: termType == 'class'
@@ -1433,6 +1810,7 @@ class _AdminProgramsScreenState extends State<AdminProgramsScreen> {
                                   _MetaPill(
                                     text: _creditModeLabel(
                                       program.defaultCreditMode,
+                                      tierCategory: program.tierCategory,
                                     ),
                                     colors: colors,
                                   ),

@@ -170,6 +170,7 @@ Deno.serve(async (req: Request) => {
     callId: String(body.callId),
     threadId: String(body.threadId ?? ""),
     callerId: userData.user.id,
+    recipientId: String(body.recipientId),
     callerName: String(body.callerName || "UniCampus User"),
     withScreenShare: body.withScreenShare ? "true" : "false",
   };

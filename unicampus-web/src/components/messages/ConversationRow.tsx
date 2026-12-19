@@ -4,6 +4,7 @@ import React, { memo } from "react";
 import { Bell, BellOff } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { PresenceDot } from "@/components/ui/PresenceDot";
+import { formatCallLogPreview, parseCallLog } from "./callLogFormat";
 import { Conversation } from "./types";
 
 interface ConversationRowProps {
@@ -86,7 +87,12 @@ export const ConversationRow = memo(function ConversationRow({
                     : "text-fg-muted"
                 }`}
               >
-                {conv.lastMessage}
+                {(() => {
+                  const callLog = parseCallLog(conv.lastMessage);
+                  return callLog
+                    ? formatCallLogPreview(callLog, false)
+                    : conv.lastMessage;
+                })()}
               </p>
             )}
 

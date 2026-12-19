@@ -383,6 +383,8 @@ class ChatMessage {
   final String? attachmentUrl;
   final bool isPinned;
   final Map<String, List<String>> reactionsMap;
+  final DateTime? createdAt;
+  final DateTime? editedAt;
 
   const ChatMessage({
     required this.id,
@@ -395,6 +397,8 @@ class ChatMessage {
     this.attachmentUrl,
     this.isPinned = false,
     this.reactionsMap = const {},
+    this.createdAt,
+    this.editedAt,
   });
 
   ChatMessage copyWith({
@@ -409,6 +413,8 @@ class ChatMessage {
     String? attachmentUrl,
     bool? isPinned,
     Map<String, List<String>>? reactionsMap,
+    DateTime? createdAt,
+    DateTime? editedAt,
   }) {
     return ChatMessage(
       id: id ?? this.id,
@@ -421,6 +427,8 @@ class ChatMessage {
       attachmentUrl: attachmentUrl ?? this.attachmentUrl,
       isPinned: isPinned ?? this.isPinned,
       reactionsMap: reactionsMap ?? this.reactionsMap,
+      createdAt: createdAt ?? this.createdAt,
+      editedAt: editedAt ?? this.editedAt,
     );
   }
 
@@ -447,6 +455,8 @@ class ChatMessage {
           (rawAttachment != null && rawAttachment.isNotEmpty) ? rawAttachment : null,
       isPinned: row['is_pinned'] == true,
       reactionsMap: normalizedReactions,
+      createdAt: DateTime.tryParse((row['created_at'] ?? '').toString()),
+      editedAt: DateTime.tryParse((row['edited_at'] ?? '').toString()),
     );
   }
 }

@@ -18,7 +18,9 @@ interface MessageStreamProps {
   onReplyTo: (msg: MessageItem) => void;
   onTogglePin: (messageId: string) => void;
   onCopyMessage: (msg: MessageItem) => void;
+  onEditMessage?: (messageId: string, newText: string) => void;
   onDeleteMessage: (messageId: string) => void;
+  onStartCallBack?: () => void;
   onPlayVoice: (id: string | null) => void;
   onOpenLightbox: (imageUrl: string) => void;
 }
@@ -34,7 +36,9 @@ export const MessageStream = memo(function MessageStream({
   onReplyTo,
   onTogglePin,
   onCopyMessage,
+  onEditMessage,
   onDeleteMessage,
+  onStartCallBack,
   onPlayVoice,
   onOpenLightbox,
 }: MessageStreamProps) {
@@ -129,7 +133,9 @@ export const MessageStream = memo(function MessageStream({
                   onReplyTo={onReplyTo}
                   onTogglePin={onTogglePin}
                   onCopyMessage={onCopyMessage}
+                  onEditMessage={onEditMessage}
                   onDeleteMessage={onDeleteMessage}
+                  onStartCallBack={onStartCallBack}
                   onPlayVoice={onPlayVoice}
                   onOpenLightbox={onOpenLightbox}
                 />

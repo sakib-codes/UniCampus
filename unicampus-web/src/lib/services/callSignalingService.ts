@@ -6,8 +6,15 @@ import {
   readCachedPresenceStatus,
 } from "@/lib/presenceStatus";
 import { getSupabaseClient } from "@/lib/supabase/client";
-import { generateClientUuid } from "@/lib/supabase/syncBridge";
+import {
+  generateClientUuid,
+  supabaseSyncBridge,
+} from "@/lib/supabase/syncBridge";
 import { callTonePlayer } from "@/lib/services/callTones";
+import {
+  encodeCallLog,
+  type CallLogStatus,
+} from "@/components/messages/callLogFormat";
 
 export type CallPhase =
   | "idle"
@@ -115,6 +122,9 @@ class CallSignalingService {
 
   private currentUserId: string | null = null;
   private currentUserName = "UniCampus User";
+  private readonly deviceId = generateClientUuid();
+  private remoteDeviceId: string | null = null;
+  private handledCallIds = new Set<string>();
   private signalChannel: RealtimeChannel | null = null;
   private processedSignalIds = new Set<string>();
 
@@ -123,6 +133,9 @@ class CallSignalingService {
   private localScreenStream: MediaStream | null = null;
   private screenSender: RTCRtpSender | null = null;
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
+  private connectedAt: number | null = null;
+  private hadScreenShare = false;
+  private loggedCallIds = new Set<string>();
   private remoteAudioEl: HTMLAudioElement | null = null;
   private pendingAutoScreenShare = false;
   /** Serializes realtime signal handling so ICE never races the offer/answer. */
@@ -218,7 +231,7 @@ class CallSignalingService {
     this.ringTimer = setTimeout(() => {
       if (this.state.callId !== callId) return;
       if (this.state.phase === "ringing_out") {
-        void this.endCall("No answer.");
+        void this.endCall("No answer.", "missed");
       } else if (this.state.phase === "ringing_in") {
         this.cleanupCall("Missed call.");
       }
@@ -242,6 +255,9 @@ class CallSignalingService {
     this.clearTimer("connectTimer");
     this.clearTimer("disconnectTimer");
     if (this.state.phase === "connected") return;
+    if (this.connectedAt === null) {
+      this.connectedAt = Date.now();
+    }
     this.setState({ phase: "connected", error: null });
     if (this.pendingAutoScreenShare && !this.state.isIncoming) {
       this.pendingAutoScreenShare = false;
@@ -302,6 +318,10 @@ class CallSignalingService {
   }): Promise<void> {
     const client = getSupabaseClient();
     if (!client || !this.currentUserId) return;
+    const enrichedPayload: Record<string, unknown> = {
+      ...(params.payload ?? {}),
+      deviceId: this.deviceId,
+    };
     const { error } = await client.from("call_signals").insert({
       call_id: params.callId,
       thread_id: params.threadId ?? this.state.threadId ?? "",
@@ -309,12 +329,16 @@ class CallSignalingService {
       sender_name: this.currentUserName,
       recipient_id: params.recipientId,
       signal_type: params.signalType,
-      payload: params.payload ?? {},
+      payload: enrichedPayload,
     });
     if (error) {
       throw new Error(error.message || "Failed to send call signal.");
     }
-    if (params.signalType === "invite" || params.signalType === "cancel") {
+    if (
+      params.signalType === "invite" ||
+      params.signalType === "cancel" ||
+      params.signalType === "call_handled"
+    ) {
       void client.functions
         .invoke("send-call-push", {
           body: {
@@ -331,11 +355,33 @@ class CallSignalingService {
     }
   }
 
+  dismissIncomingCall(callId: string): void {
+    if (!callId) return;
+    this.handledCallIds.add(callId);
+    if (this.state.callId === callId && this.state.phase === "ringing_in") {
+      this.cleanupCall();
+    }
+  }
+
+  private isFromBoundRemoteDevice(senderDeviceId: string): boolean {
+    if (!this.remoteDeviceId || !senderDeviceId) return true;
+    return senderDeviceId === this.remoteDeviceId;
+  }
+
   private async handleIncomingSignal(row: CallSignalRow): Promise<void> {
-    if (!this.currentUserId || row.sender_id === this.currentUserId) return;
+    if (!this.currentUserId) return;
+    const senderDeviceId = String(row.payload?.deviceId || "");
+    if (row.sender_id === this.currentUserId) {
+      if (row.signal_type === "call_handled") {
+        if (senderDeviceId && senderDeviceId === this.deviceId) return;
+        this.dismissIncomingCall(row.call_id);
+      }
+      return;
+    }
 
     switch (row.signal_type) {
       case "invite": {
+        if (this.handledCallIds.has(row.call_id)) return;
         if (isDoNotDisturbStatus(readCachedPresenceStatus())) {
           void this.sendSignal({
             callId: row.call_id,
@@ -363,6 +409,7 @@ class CallSignalingService {
           callerName: row.sender_name || "Campus Member",
           withScreenShare: row.payload?.withScreenShare === true,
         };
+        this.remoteDeviceId = senderDeviceId || null;
         this.setState({
           phase: "ringing_in",
           callId: invite.callId,
@@ -378,6 +425,7 @@ class CallSignalingService {
       }
 
       case "cancel": {
+        this.handledCallIds.add(row.call_id);
         if (this.state.phase === "ringing_in" && row.call_id === this.state.callId) {
           this.cleanupCall();
         }
@@ -387,6 +435,7 @@ class CallSignalingService {
       case "accept": {
         if (row.call_id !== this.state.callId || this.state.isIncoming) return;
         if (this.state.phase !== "ringing_out") return;
+        this.remoteDeviceId = senderDeviceId || null;
         this.setState({ phase: "connecting" });
         this.startConnectTimeout(row.call_id);
         try {
@@ -398,20 +447,35 @@ class CallSignalingService {
       }
 
       case "reject": {
-        if (row.call_id !== this.state.callId) return;
+        if (
+          row.call_id !== this.state.callId ||
+          this.state.isIncoming ||
+          this.state.phase !== "ringing_out"
+        ) {
+          return;
+        }
         const reason = String(row.payload?.reason || "");
         this.cleanupCall(
           reason === "dnd"
             ? "User is on Do Not Disturb."
             : reason === "busy"
             ? "User is currently on another call."
-            : "Call declined."
+            : "Call declined.",
+          reason === "busy" ? "missed" : "declined"
         );
         return;
       }
 
       case "offer": {
+        if (
+          row.call_id === this.state.callId &&
+          this.state.phase === "ringing_in"
+        ) {
+          this.dismissIncomingCall(row.call_id);
+          return;
+        }
         if (row.call_id !== this.state.callId || !this.pc) return;
+        if (!this.isFromBoundRemoteDevice(senderDeviceId)) return;
         const sdp = String(row.payload?.sdp || "");
         const type = (row.payload?.type as RTCSdpType) || "offer";
         if (!sdp) return;
@@ -434,6 +498,7 @@ class CallSignalingService {
 
       case "answer": {
         if (row.call_id !== this.state.callId || !this.pc) return;
+        if (!this.isFromBoundRemoteDevice(senderDeviceId)) return;
         const sdp = String(row.payload?.sdp || "");
         const type = (row.payload?.type as RTCSdpType) || "answer";
         if (!sdp) return;
@@ -448,6 +513,7 @@ class CallSignalingService {
 
       case "ice": {
         if (row.call_id !== this.state.callId || !this.pc) return;
+        if (!this.isFromBoundRemoteDevice(senderDeviceId)) return;
         const candidate = String(row.payload?.candidate || "");
         if (!candidate) return;
         const init: RTCIceCandidateInit = {
@@ -468,6 +534,7 @@ class CallSignalingService {
 
       case "screen_state": {
         if (row.call_id !== this.state.callId) return;
+        if (!this.isFromBoundRemoteDevice(senderDeviceId)) return;
         if (row.payload?.sharing !== true) {
           this.setState({
             isRemoteScreenSharing: false,
@@ -479,6 +546,7 @@ class CallSignalingService {
 
       case "hangup": {
         if (row.call_id !== this.state.callId) return;
+        if (!this.isFromBoundRemoteDevice(senderDeviceId)) return;
         this.cleanupCall();
         return;
       }
@@ -556,6 +624,13 @@ class CallSignalingService {
         recipientId: invite.callerId,
         signalType: "accept",
       });
+      void this.sendSignal({
+        callId: invite.callId,
+        threadId: invite.threadId,
+        recipientId: this.currentUserId,
+        signalType: "call_handled",
+        payload: { action: "accepted" },
+      }).catch(() => {});
     } catch (err) {
       const msg =
         err instanceof Error
@@ -567,6 +642,9 @@ class CallSignalingService {
 
   async rejectIncomingCall(reason = "declined"): Promise<void> {
     const invite = this.state.incomingInvite;
+    if (invite?.callId) {
+      this.handledCallIds.add(invite.callId);
+    }
     if (invite && this.currentUserId) {
       await this.sendSignal({
         callId: invite.callId,
@@ -575,11 +653,23 @@ class CallSignalingService {
         signalType: "reject",
         payload: { reason },
       }).catch(() => {});
+      if (reason === "declined") {
+        void this.sendSignal({
+          callId: invite.callId,
+          threadId: invite.threadId,
+          recipientId: this.currentUserId,
+          signalType: "call_handled",
+          payload: { action: "rejected" },
+        }).catch(() => {});
+      }
     }
     this.cleanupCall();
   }
 
-  async endCall(errorMessage: string | null = null): Promise<void> {
+  async endCall(
+    errorMessage: string | null = null,
+    logStatusOverride?: CallLogStatus
+  ): Promise<void> {
     const { callId, peerId, phase } = this.state;
     if (callId && peerId && this.currentUserId) {
       const signalType = phase === "ringing_out" ? "cancel" : "hangup";
@@ -589,7 +679,7 @@ class CallSignalingService {
         signalType,
       }).catch(() => {});
     }
-    this.cleanupCall(errorMessage);
+    this.cleanupCall(errorMessage, logStatusOverride);
   }
 
   toggleMute(): void {
@@ -840,11 +930,65 @@ class CallSignalingService {
     }
   }
 
-  private cleanupCall(errorMessage: string | null = null): void {
+  private cleanupCall(
+    errorMessage: string | null = null,
+    logStatusOverride?: CallLogStatus
+  ): void {
     const wasActive =
       this.state.phase !== "idle" && this.state.phase !== "ended";
     const lastPeerName = this.state.peerName;
+    const endedCallId = this.state.callId;
+    const endedPeerId = this.state.peerId;
+    const endedThreadId = this.state.threadId;
+    const wasIncoming = this.state.isIncoming;
+    const prevPhase = this.state.phase;
+    const connectedAt = this.connectedAt;
+    const hadScreenShare =
+      this.hadScreenShare ||
+      this.state.isLocalScreenSharing ||
+      this.state.isRemoteScreenSharing;
+
+    if (
+      !wasIncoming &&
+      this.currentUserId &&
+      endedCallId &&
+      endedPeerId &&
+      endedThreadId &&
+      !this.loggedCallIds.has(endedCallId)
+    ) {
+      let logStatus: CallLogStatus | null = null;
+      let durationSec = 0;
+      if (connectedAt !== null) {
+        logStatus = "answered";
+        durationSec = Math.max(0, Math.round((Date.now() - connectedAt) / 1000));
+      } else if (logStatusOverride) {
+        logStatus = logStatusOverride;
+      } else if (prevPhase === "ringing_out") {
+        logStatus = "cancelled";
+      }
+      if (logStatus) {
+        this.loggedCallIds.add(endedCallId);
+        void supabaseSyncBridge
+          .sendDirectMessage({
+            threadId: endedThreadId,
+            senderId: this.currentUserId,
+            senderName: this.currentUserName,
+            recipientId: endedPeerId,
+            recipientName: lastPeerName || "Campus Member",
+            body: encodeCallLog({
+              status: logStatus,
+              durationSec,
+              screenShare: hadScreenShare,
+            }),
+          })
+          .catch(() => {});
+      }
+    }
+
+    this.connectedAt = null;
+    this.hadScreenShare = false;
     this.pendingAutoScreenShare = false;
+    this.remoteDeviceId = null;
     this.clearTimer("ringTimer");
     this.clearTimer("connectTimer");
     this.clearTimer("disconnectTimer");

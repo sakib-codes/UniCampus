@@ -432,6 +432,7 @@ export interface SyncDirectMessage {
   reactions: Record<string, string[]>;
   isPinned: boolean;
   createdAt: string;
+  editedAt?: string | null;
 }
 
 export interface SyncMfaStatus {
@@ -4831,6 +4832,7 @@ export const supabaseSyncBridge = {
           reactions: normalizeReactionsMap(row.reactions),
           isPinned: Boolean(row.is_pinned ?? false),
           createdAt: String(row.created_at || new Date().toISOString()),
+          editedAt: row.edited_at ? String(row.edited_at) : null,
         }));
       },
       () => []
@@ -4864,7 +4866,8 @@ export const supabaseSyncBridge = {
           body: payload.body,
           attachment_url: payload.attachmentUrl || null,
         });
-        if (!error && payload.senderId !== payload.recipientId) {
+        const isCallLog = payload.body.trim().startsWith("[UC_CALL_LOG]:");
+        if (!error && !isCallLog && payload.senderId !== payload.recipientId) {
           const trimmed = payload.body.trim();
           const preview =
             trimmed.length > 140 ? `${trimmed.slice(0, 137)}...` : trimmed;
@@ -4946,6 +4949,40 @@ export const supabaseSyncBridge = {
           .update({ is_pinned: nextPinned })
           .eq("id", messageId);
         return !error;
+      },
+      () => false
+    );
+  },
+
+  async editDirectMessage(
+    messageId: string,
+    newBody: string,
+    senderId: string
+  ): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(messageId) || !isUuid(senderId)) return false;
+    const cleanBody = newBody.trim();
+    if (!cleanBody) return false;
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const nowIso = new Date().toISOString();
+        const { data, error } = await client
+          .from("direct_messages")
+          .update({ body: cleanBody, edited_at: nowIso })
+          .eq("id", messageId)
+          .eq("sender_id", senderId)
+          .select("id");
+        if (!error) return Array.isArray(data) && data.length > 0;
+        if ((error.message || "").toLowerCase().includes("edited_at")) {
+          const retry = await client
+            .from("direct_messages")
+            .update({ body: cleanBody })
+            .eq("id", messageId)
+            .eq("sender_id", senderId)
+            .select("id");
+          return !retry.error && Array.isArray(retry.data) && retry.data.length > 0;
+        }
+        return false;
       },
       () => false
     );

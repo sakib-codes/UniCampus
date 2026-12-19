@@ -86,6 +86,11 @@ void main() {
         expect(find.text('No Active Attendance Session'), findsOneWidget);
 
         await scrollAndTap(tester, find.text('Course Syllabus'));
+        expect(find.text('Course Materials'), findsOneWidget);
+        expect(find.text('Syllabus'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
         await scrollAndTap(tester, find.text('Materials'));
         await scrollAndTap(tester, find.text('Full Schedule'));
         await scrollAndTap(tester, find.text('See All'));

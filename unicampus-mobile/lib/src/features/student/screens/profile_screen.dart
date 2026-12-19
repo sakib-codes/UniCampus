@@ -11,6 +11,7 @@ import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
+import '../../../widgets/common/uc_profile_registration_sections.dart';
 import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
@@ -469,13 +470,15 @@ class _ProfileScreenState extends State<ProfileScreen>
 
                     // Academic / Administrative Registry Information
                     _buildAcademicRegistryCard(colors, user),
-                    if (!isAdmin) ...[
-                      const SizedBox(height: AppSpacing.md),
-                      _buildAffiliationsCard(colors, user),
-                    ],
+                    UcPersonalIdentitySection(user: user),
+                    if (!isAdmin) UcParentsGuardianSection(user: user),
                     const SizedBox(height: AppSpacing.md),
                     _buildContactDetailsCard(context, colors, user),
                     if (!isAdmin) ...[
+                      UcPriorAcademicCredentialsSection(user: user),
+                      UcAdmissionPaymentSection(user: user),
+                      const SizedBox(height: AppSpacing.md),
+                      _buildAffiliationsCard(colors, user),
                       const SizedBox(height: AppSpacing.md),
                       _buildAcademicDocumentsCard(context, colors, user),
                     ],
@@ -624,6 +627,72 @@ class _ProfileScreenState extends State<ProfileScreen>
         ),
       );
     }
+    final items = <MapEntry<String, String>>[
+      MapEntry(
+        'Department',
+        (user.departmentCode?.isNotEmpty == true)
+            ? user.departmentCode!
+            : (user.department.isNotEmpty ? user.department : '—'),
+      ),
+      MapEntry(
+        AppLocale.pick('Class / Semester', 'শ্রেণি / সেমিস্টার'),
+        (user.semesterName?.isNotEmpty == true) ? user.semesterName! : '—',
+      ),
+      MapEntry(
+        'Section',
+        (user.sectionName?.isNotEmpty == true) ? user.sectionName! : '—',
+      ),
+      MapEntry(
+        'Session',
+        user.academicYear ?? user.batch ?? user.programName ?? '—',
+      ),
+      if (user.programName != null && user.programName!.trim().isNotEmpty)
+        MapEntry('Program', user.programName!.trim()),
+      if (user.shiftName != null && user.shiftName!.trim().isNotEmpty)
+        MapEntry('Shift', user.shiftName!.trim()),
+      if (user.versionMedium != null && user.versionMedium!.trim().isNotEmpty)
+        MapEntry('Version / Medium', user.versionMedium!.trim()),
+      if (user.classRoll != null && user.classRoll! > 0)
+        MapEntry('Class Roll', user.classRoll.toString()),
+      if (user.academicGroup != null && user.academicGroup!.trim().isNotEmpty)
+        MapEntry('Academic Group', user.academicGroup!.trim()),
+      MapEntry(
+        'Advisor',
+        (_liveAdvisorName != null && _liveAdvisorName!.trim().isNotEmpty)
+            ? _liveAdvisorName!
+            : '—',
+      ),
+      MapEntry(
+        'Status',
+        user.accountStatus.isNotEmpty ? user.accountStatus.toUpperCase() : '—',
+      ),
+    ];
+
+    final rows = <Widget>[];
+    for (int i = 0; i < items.length; i += 2) {
+      if (i > 0) rows.add(const SizedBox(height: AppSpacing.sm));
+      rows.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: _buildRegistryItem(items[i].key, items[i].value, colors),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: i + 1 < items.length
+                  ? _buildRegistryItem(
+                      items[i + 1].key,
+                      items[i + 1].value,
+                      colors,
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      );
+    }
+
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.lg),
       child: Column(
@@ -633,83 +702,13 @@ class _ProfileScreenState extends State<ProfileScreen>
             'Academic Registry',
             style: TextStyle(
               fontSize: 15,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.1,
               color: colors.fg,
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-          Row(
-            children: [
-              Expanded(
-                child: _buildRegistryItem(
-                  'Department',
-                  (user.departmentCode?.isNotEmpty == true)
-                      ? user.departmentCode!
-                      : (user.department.isNotEmpty ? user.department : '—'),
-                  colors,
-                ),
-              ),
-              Expanded(
-                child: _buildRegistryItem(
-                  AppLocale.pick('Class / Semester', 'শ্রেণি / সেমিস্টার'),
-                  (user.semesterName?.isNotEmpty == true)
-                      ? user.semesterName!
-                      : '—',
-                  colors,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Row(
-            children: [
-              Expanded(
-                child: _buildRegistryItem(
-                  'Section',
-                  (user.sectionName?.isNotEmpty == true)
-                      ? user.sectionName!
-                      : '—',
-                  colors,
-                ),
-              ),
-              Expanded(
-                child: _buildRegistryItem(
-                  'Session',
-                  user.programName ?? user.academicYear ?? user.batch ?? '—',
-                  colors,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Row(
-            children: [
-              Expanded(
-                child: _buildRegistryItem(
-                  'Advisor',
-                  (_liveAdvisorName != null && _liveAdvisorName!.trim().isNotEmpty)
-                      ? _liveAdvisorName!
-                      : '—',
-                  colors,
-                ),
-              ),
-              Expanded(
-                child: _buildRegistryItem(
-                  (user.academicGroup != null &&
-                          user.academicGroup!.trim().isNotEmpty)
-                      ? 'Academic Group'
-                      : 'Status',
-                  (user.academicGroup != null &&
-                          user.academicGroup!.trim().isNotEmpty)
-                      ? user.academicGroup!.trim()
-                      : (user.accountStatus.isNotEmpty
-                          ? user.accountStatus.toUpperCase()
-                          : '—'),
-                  colors,
-                ),
-              ),
-            ],
-          ),
+          ...rows,
         ],
       ),
     );
@@ -891,39 +890,83 @@ class _ProfileScreenState extends State<ProfileScreen>
 
   Widget _buildContactDetailsCard(
       BuildContext context, AppColors colors, UserProfile user) {
+    final presentAddress = user.presentAddress?.trim() ?? '';
+    final permanentAddress = user.permanentAddress?.trim() ?? '';
+
     return UcCard(
       padding: const EdgeInsets.all(AppSpacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Contact & Personal Details',
+            'Contact & Address',
             style: TextStyle(
               fontSize: 15,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.1,
               color: colors.fg,
             ),
           ),
-          const SizedBox(height: AppSpacing.md),
+          const SizedBox(height: AppSpacing.sm),
           _buildCopyableRow(
             context: context,
             label: 'Institutional Email',
             value: user.email.isNotEmpty ? user.email : 'Not provided',
+            verified: user.emailVerified,
             colors: colors,
           ),
-          const Divider(),
+          Divider(height: 1, color: colors.line),
           _buildCopyableRow(
             context: context,
             label: 'Mobile Phone',
             value: user.phone ?? 'Not provided',
+            verified: user.phoneVerified,
             colors: colors,
           ),
-          const Divider(),
+          Divider(height: 1, color: colors.line),
           _buildCopyableRow(
             context: context,
-            label: 'Guardian Phone',
+            label: 'Emergency Contact',
             value: user.emergencyPhone ?? 'Not provided',
             colors: colors,
+          ),
+          if (presentAddress.isNotEmpty) ...[
+            Divider(height: 1, color: colors.line),
+            _buildStackedAddressRow('Present Address', presentAddress, colors),
+          ],
+          if (permanentAddress.isNotEmpty) ...[
+            Divider(height: 1, color: colors.line),
+            _buildStackedAddressRow(
+              'Permanent Address',
+              permanentAddress,
+              colors,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStackedAddressRow(
+    String label,
+    String value,
+    AppColors colors,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: TextStyle(fontSize: 12, color: colors.fgMuted)),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+              height: 1.4,
+              color: colors.fg,
+            ),
           ),
         ],
       ),
@@ -1004,42 +1047,68 @@ class _ProfileScreenState extends State<ProfileScreen>
     required String label,
     required String value,
     required AppColors colors,
+    bool verified = false,
   }) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: TextStyle(fontSize: 12, color: colors.fgMuted)),
-              const SizedBox(height: 2),
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: colors.fg,
-                ),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                      ),
+                      if (verified) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          'Verified',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: colors.success,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      color: colors.fg,
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            IconButton(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              icon: Icon(Icons.copy_outlined, size: 16, color: colors.fgMuted),
+              tooltip: 'Copy $label',
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: value));
+                AppHaptics.light();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('$label copied to clipboard')),
+                );
+              },
+            ),
+          ],
         ),
-        const SizedBox(width: AppSpacing.sm),
-        IconButton(
-          icon: Icon(Icons.copy_outlined, size: 16, color: colors.brand),
-          tooltip: 'Copy $label',
-          onPressed: () {
-            Clipboard.setData(ClipboardData(text: value));
-            AppHaptics.light();
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('$label copied to clipboard')),
-            );
-          },
-        ),
-      ],
+      ),
     );
   }
 }

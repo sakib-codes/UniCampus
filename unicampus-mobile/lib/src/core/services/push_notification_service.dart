@@ -103,7 +103,8 @@ class PushNotificationService extends ChangeNotifier
       return false;
     }
     if (category.toLowerCase() == 'message' &&
-        _lifecycleState == AppLifecycleState.resumed) {
+        _lifecycleState == AppLifecycleState.resumed &&
+        isViewingMessaging) {
       return false;
     }
     return true;

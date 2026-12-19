@@ -9,6 +9,8 @@ import '../../../core/models/presence_status.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
+import '../../messages/services/call_push_service.dart';
+import '../../messages/services/call_signaling_service.dart';
 
 enum AuthGateState {
   authenticated,
@@ -902,7 +904,11 @@ class AuthController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    final activeUid = SupabaseService.instance.currentUser?.id ?? _user.id;
     try {
+      await CallPushService.instance.unregisterDeviceToken(activeUid);
+      CallSignalingService.instance.stopListeningForIncomingCalls();
+      await PushNotificationService.instance.stop();
       if (isLiveMode) {
         await SupabaseService.instance.signOut();
       } else {

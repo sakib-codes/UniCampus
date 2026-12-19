@@ -14,6 +14,7 @@ import '../../../widgets/common/uc_viewfinder_scanner.dart';
 import '../../../widgets/shell/adaptive_portal_shell.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../messages/screens/chat_thread_screen.dart';
+import '../../student/screens/materials_screen.dart';
 import '../../student/screens/notice_detail_screen.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
@@ -1161,9 +1162,14 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                   icon: const Icon(Icons.auto_stories_outlined, size: 18),
                   variant: UcButtonVariant.primary,
                   onPressed: () {
-                    if (widget.onNavigate != null) {
-                      widget.onNavigate!('/student/routine');
-                    }
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => MaterialsScreen(
+                          initialCourseCode: nextSlot?.courseCode,
+                          initialTypeFilter: 'Syllabus',
+                        ),
+                      ),
+                    );
                   },
                 ),
               ),
@@ -1173,7 +1179,15 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
                 icon: const Icon(Icons.folder_open, size: 18),
                 variant: UcButtonVariant.secondary,
                 onPressed: () {
-                  if (widget.onNavigate != null) {
+                  if (nextSlot != null && nextSlot.courseCode.isNotEmpty) {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => MaterialsScreen(
+                          initialCourseCode: nextSlot.courseCode,
+                        ),
+                      ),
+                    );
+                  } else if (widget.onNavigate != null) {
                     widget.onNavigate!('/materials');
                   }
                 },

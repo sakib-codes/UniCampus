@@ -3,9 +3,18 @@ import {
   BANGLADESH_PROGRAM_SEED_TEMPLATES,
   BUILT_IN_ACADEMIC_PROGRAMS,
   INSTITUTION_PRESETS,
+  getAllowedBillingModels,
+  getAllowedGradingScales,
+  getAllowedPriorExams,
+  getAllowedTermTypes,
+  getTermSequencePresets,
+  getTermTypeLabel,
+  isSchoolOrHscTier,
   resolveEffectiveAdvisingState,
   resolveEffectiveBillingModel,
   resolveEffectiveGradingScale,
+  supportsBoardExamLabel,
+  validateTermLabels,
   type AcademicProgram,
 } from "@/lib/academicPrograms";
 import type { Department, Subject } from "@/types/admin";
@@ -238,6 +247,81 @@ describe("academicPrograms", () => {
       expect(state.minCredits).toBe(0);
       expect(state.maxCredits).toBe(0);
       expect(state.honorMaxCredits).toBe(0);
+    });
+  });
+
+  describe("tier policy helpers & term validation", () => {
+    it("identifies non-credit NCTB tiers and restricts their allowed options", () => {
+      expect(isSchoolOrHscTier("primary")).toBe(true);
+      expect(isSchoolOrHscTier("secondary")).toBe(true);
+      expect(isSchoolOrHscTier("higher_secondary")).toBe(true);
+      expect(isSchoolOrHscTier("undergraduate")).toBe(false);
+      expect(isSchoolOrHscTier("postgraduate")).toBe(false);
+      expect(isSchoolOrHscTier("custom")).toBe(false);
+
+      expect(getAllowedGradingScales("higher_secondary")).toEqual(["gpa_5"]);
+      expect(getAllowedGradingScales("undergraduate")).toEqual(["cgpa_4", "gpa_5"]);
+
+      expect(getAllowedBillingModels("higher_secondary")).toEqual(["monthly", "fixed_term"]);
+      expect(getAllowedBillingModels("undergraduate")).toEqual([
+        "fixed_term",
+        "per_credit",
+        "monthly",
+      ]);
+
+      expect(getAllowedTermTypes("primary")).toEqual(["class"]);
+      expect(getAllowedTermTypes("secondary")).toEqual(["class"]);
+      expect(getAllowedTermTypes("higher_secondary")).toEqual(["year"]);
+      expect(getAllowedTermTypes("undergraduate")).toEqual(["semester", "year"]);
+      expect(getAllowedTermTypes("custom")).toEqual(["semester", "year", "class"]);
+
+      expect(getAllowedPriorExams("primary")).toEqual([]);
+      expect(getAllowedPriorExams("secondary")).toEqual([]);
+      expect(getAllowedPriorExams("higher_secondary")).toEqual(["SSC"]);
+      expect(getAllowedPriorExams("undergraduate")).toEqual(["SSC", "HSC"]);
+      expect(getAllowedPriorExams("postgraduate")).toEqual(["SSC", "HSC", "UNDERGRAD"]);
+
+      expect(supportsBoardExamLabel("higher_secondary")).toBe(true);
+      expect(supportsBoardExamLabel("undergraduate")).toBe(false);
+      expect(supportsBoardExamLabel("postgraduate")).toBe(false);
+      expect(supportsBoardExamLabel("custom")).toBe(true);
+    });
+
+    it("validates term labels for non-empty unique entries", () => {
+      expect(validateTermLabels(" , , ")).toEqual({
+        terms: [],
+        error: "Enter at least one academic term label.",
+      });
+
+      expect(validateTermLabels("HSC 1st Year, hsc 1st year")).toEqual({
+        terms: ["HSC 1st Year", "hsc 1st year"],
+        error: "Term labels must be unique (duplicate term detected).",
+      });
+
+      expect(validateTermLabels("HSC 1st Year, HSC 2nd Year")).toEqual({
+        terms: ["HSC 1st Year", "HSC 2nd Year"],
+        error: null,
+      });
+    });
+
+    it("provides tier-aware term type labels and BD term sequence presets", () => {
+      expect(getTermTypeLabel("year", "undergraduate")).not.toContain("HSC");
+      expect(getTermTypeLabel("year", "postgraduate")).not.toContain("HSC");
+      expect(getTermTypeLabel("year", "higher_secondary")).toContain("HSC");
+      expect(getTermTypeLabel("semester", "undergraduate")).toContain("8");
+      expect(getTermTypeLabel("semester", "undergraduate")).toContain("12");
+      expect(getTermTypeLabel("semester", "postgraduate")).toContain("2 – 6");
+
+      const ugSem = getTermSequencePresets("undergraduate", "semester");
+      expect(ugSem.map((p) => p.terms.length)).toEqual([8, 12, 10]);
+      expect(ugSem[0].terms[0]).toBe("1st Semester");
+      expect(ugSem[1].terms[11]).toBe("12th Semester");
+
+      const ugYear = getTermSequencePresets("undergraduate", "year");
+      expect(ugYear[0].terms).toEqual(["1st Year", "2nd Year", "3rd Year", "4th Year"]);
+
+      const pgSem = getTermSequencePresets("postgraduate", "semester");
+      expect(pgSem.map((p) => p.terms.length)).toEqual([2, 3, 4, 6]);
     });
   });
 });

@@ -3,18 +3,29 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
+  Check,
   CheckCheck,
   Copy,
   Download,
   FileText,
   Maximize2,
   Pause,
+  Pencil,
+  PhoneCall,
+  PhoneMissed,
+  PhoneOff,
   Pin,
   Play,
   Reply,
   Trash2,
+  X,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
+import {
+  formatCallDuration,
+  formatCallLogTitle,
+  parseCallLog,
+} from "./callLogFormat";
 import { renderEmojiText } from "./emojiText";
 import {
   EMOJI_REACTIONS_LIST,
@@ -161,7 +172,9 @@ interface MessageBubbleProps {
   onReplyTo: (msg: MessageItem) => void;
   onTogglePin: (messageId: string) => void;
   onCopyMessage: (msg: MessageItem) => void;
+  onEditMessage?: (messageId: string, newText: string) => void;
   onDeleteMessage?: (messageId: string) => void;
+  onStartCallBack?: () => void;
   onPlayVoice: (id: string | null) => void;
   onOpenLightbox: (imageUrl: string) => void;
 }
@@ -181,7 +194,9 @@ export const MessageBubble = memo(function MessageBubble({
   onReplyTo,
   onTogglePin,
   onCopyMessage,
+  onEditMessage,
   onDeleteMessage,
+  onStartCallBack,
   onPlayVoice,
   onOpenLightbox,
 }: MessageBubbleProps) {
@@ -190,6 +205,32 @@ export const MessageBubble = memo(function MessageBubble({
   const shouldReduceMotion = useReducedMotion();
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftText, setDraftText] = useState(msg.text);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const callLog = parseCallLog(msg.text);
+  const isWithinEditWindow =
+    !msg.createdAt || nowMs - Date.parse(msg.createdAt) <= 15 * 60 * 1000;
+  const canEdit =
+    Boolean(isMe && onEditMessage) &&
+    !callLog &&
+    !msg.isVoiceNote &&
+    !msg.imageAttachment &&
+    !msg.fileAttachment &&
+    !msg.isThumbsUp &&
+    msg.text.trim().length > 0 &&
+    isWithinEditWindow;
+
+  const commitEdit = useCallback(() => {
+    const clean = draftText.trim();
+    if (!clean || clean === msg.text.trim()) {
+      setIsEditing(false);
+      setDraftText(msg.text);
+      return;
+    }
+    onEditMessage?.(msg.id, clean);
+    setIsEditing(false);
+  }, [draftText, msg.id, msg.text, onEditMessage]);
 
   const clearLongPress = useCallback(() => {
     if (longPressTimerRef.current) {
@@ -214,6 +255,7 @@ export const MessageBubble = memo(function MessageBubble({
 
   const handleMouseEnter = useCallback(() => {
     clearHoverClose();
+    setNowMs(Date.now());
     onHoverReaction(msg.id);
   }, [clearHoverClose, msg.id, onHoverReaction]);
 
@@ -230,6 +272,59 @@ export const MessageBubble = memo(function MessageBubble({
       onHoverReaction(msg.id);
     }, 420);
   }, [clearLongPress, msg.id, onHoverReaction]);
+
+  if (callLog) {
+    const isMissedOrDeclined =
+      callLog.status === "missed" ||
+      callLog.status === "declined" ||
+      (callLog.status === "cancelled" && !isMe);
+    const title = formatCallLogTitle(callLog, isMe);
+    const detail =
+      callLog.status === "answered" && callLog.durationSec > 0
+        ? `${formatCallDuration(callLog.durationSec)} · ${msg.time}`
+        : callLog.status === "missed"
+        ? `No answer · ${msg.time}`
+        : msg.time;
+    return (
+      <div className={`flex items-end gap-2 ${isMe ? "justify-end" : "justify-start"}`}>
+        {!isMe && <Avatar name={senderName} size="sm" className="mb-1 shrink-0" />}
+        <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-surface border border-line max-w-xs">
+          <div
+            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+              isMissedOrDeclined
+                ? "bg-danger-light text-danger"
+                : callLog.status === "answered"
+                ? "bg-success-light text-success"
+                : "bg-surface-2 text-fg-muted"
+            }`}
+          >
+            {isMissedOrDeclined ? (
+              <PhoneMissed className="w-4 h-4" />
+            ) : callLog.status === "cancelled" ? (
+              <PhoneOff className="w-4 h-4" />
+            ) : (
+              <PhoneCall className="w-4 h-4" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-fg leading-tight truncate">{title}</p>
+            <p className="text-xs text-fg-muted mt-0.5 tabular-nums truncate">{detail}</p>
+          </div>
+          {onStartCallBack && (
+            <button
+              type="button"
+              onClick={onStartCallBack}
+              title="Call back"
+              aria-label="Call back"
+              className="w-9 h-9 min-w-[36px] min-h-[36px] rounded-full bg-surface-2 border border-line text-brand hover:bg-brand-soft flex items-center justify-center cursor-pointer transition-colors shrink-0"
+            >
+              <PhoneCall className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -338,6 +433,22 @@ export const MessageBubble = memo(function MessageBubble({
                   <Copy className="w-3.5 h-3.5" />
                 </button>
 
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftText(msg.text);
+                      setIsEditing(true);
+                      onHoverReaction(null);
+                    }}
+                    className="w-7 h-7 flex items-center justify-center hover:bg-surface-2 rounded-full text-fg-muted hover:text-brand transition-colors cursor-pointer"
+                    title="Edit message"
+                    aria-label="Edit message"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
                 {isMe && onDeleteMessage && (
                   <button
                     type="button"
@@ -438,16 +549,59 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
         ) : (msg.imageAttachment || msg.fileAttachment) &&
           (!msg.text || msg.text.trim().startsWith("📎")) ? null : (
-          /* Bubble Content: Regular Message Text */
-          <div
-            className={`px-4 py-2.5 text-sm leading-relaxed shadow-2xs font-normal ${
-              isMe
-                ? "bg-brand text-on-brand rounded-2xl rounded-br-[4px]"
-                : "bg-surface-2 text-fg rounded-2xl rounded-bl-[4px] border border-line"
-            }`}
-          >
-            {renderEmojiText(msg.text)}
-          </div>
+          /* Bubble Content: Regular Message Text or Inline Edit */
+          isEditing ? (
+            <div className="min-w-[220px] max-w-sm rounded-2xl bg-surface border border-brand/50 p-2.5 shadow-sm space-y-2">
+              <textarea
+                value={draftText}
+                autoFocus
+                rows={2}
+                onChange={(e) => setDraftText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    commitEdit();
+                  } else if (e.key === "Escape") {
+                    setIsEditing(false);
+                    setDraftText(msg.text);
+                  }
+                }}
+                aria-label="Edit message text"
+                className="w-full resize-none bg-surface-2 border border-line rounded-xl px-3 py-2 text-sm text-fg focus:outline-none focus:border-brand"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditing(false);
+                    setDraftText(msg.text);
+                  }}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-surface-2 border border-line text-xs font-semibold text-fg-muted hover:text-fg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={commitEdit}
+                  className="min-h-[32px] px-2.5 rounded-lg bg-brand text-on-brand text-xs font-semibold inline-flex items-center gap-1 cursor-pointer hover:opacity-90"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Save
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              className={`px-4 py-2.5 text-sm leading-relaxed shadow-2xs font-normal ${
+                isMe
+                  ? "bg-brand text-on-brand rounded-2xl rounded-br-[4px]"
+                  : "bg-surface-2 text-fg rounded-2xl rounded-bl-[4px] border border-line"
+              }`}
+            >
+              {renderEmojiText(msg.text)}
+            </div>
+          )
         )}
 
         {/* Attached Emoji Reactions Row (never overlaps timestamp) */}
@@ -476,6 +630,7 @@ export const MessageBubble = memo(function MessageBubble({
             isMe ? "justify-end" : "justify-start"
           }`}
         >
+          {msg.editedAt && <span className="italic">Edited ·</span>}
           <span>{msg.time}</span>
           {isMe && (
             <CheckCheck

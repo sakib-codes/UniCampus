@@ -27,7 +27,6 @@ import '../../features/admin/screens/admin_users_screen.dart';
 import '../../features/auth/controllers/auth_controller.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/messages/services/call_signaling_service.dart';
-import '../../features/messages/widgets/active_call_sheet.dart';
 import '../../features/dashboard/screens/student_dashboard_screen.dart';
 import '../../features/messages/screens/messages_screen.dart';
 import '../../features/student/screens/exam_admit_card_screen.dart';
@@ -1259,12 +1258,6 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell> {
               ],
             ),
           ),
-              Positioned.fill(
-                child: ListenableBuilder(
-                  listenable: CallSignalingService.instance,
-                  builder: (_, _) => const ActiveCallOverlay(),
-                ),
-              ),
             ],
           ),
           bottomNavigationBar: AnimatedSlide(

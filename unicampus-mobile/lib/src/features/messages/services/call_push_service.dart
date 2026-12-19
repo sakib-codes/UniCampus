@@ -6,6 +6,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_callkit_incoming/entities/entities.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
@@ -26,9 +27,43 @@ class CallPushService {
   CallPushService._();
   static final CallPushService instance = CallPushService._();
 
+  static const FlutterSecureStorage _storage = FlutterSecureStorage();
+  static const String _activePushUserKey = 'uc_active_push_user_id';
+
   bool _initialized = false;
   String? _registeredUserId;
   StreamSubscription<String>? _tokenRefreshSub;
+
+  /// Pure helper for testing & runtime cross-account push filtering.
+  @visibleForTesting
+  static bool isCallPushForActiveUser({
+    required Map<String, dynamic> data,
+    required String? activeUserId,
+  }) {
+    if (activeUserId == null || activeUserId.trim().isEmpty) return false;
+    final recipientId = (data['recipientId'] ?? '').toString().trim();
+    if (recipientId.isNotEmpty && recipientId != activeUserId.trim()) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Protects an already-accepted (`connecting`/`connected`) call on the
+  /// answering device from being torn down by its own `call_cancel` push.
+  @visibleForTesting
+  static bool shouldDismissOnCallCancel({
+    required String incomingCallId,
+    required String? activeCallId,
+    required CallPhase activePhase,
+  }) {
+    if (incomingCallId.isEmpty) return false;
+    if (activeCallId == incomingCallId &&
+        (activePhase == CallPhase.connecting ||
+            activePhase == CallPhase.connected)) {
+      return false;
+    }
+    return true;
+  }
 
   Future<void> initialize() async {
     if (_initialized || kIsWeb) return;
@@ -39,14 +74,46 @@ class CallPushService {
       await Firebase.initializeApp();
       FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
-      // Foreground FCM messages: Realtime usually delivers first, but cancel
-      // should still dismiss any visible CallKit UI.
+      // Foreground FCM messages: cancel dismisses CallKit, and invite acts as a
+      // reliable fallback if Supabase Realtime dropped while on another screen.
       FirebaseMessaging.onMessage.listen((msg) {
         final type = (msg.data['type'] ?? '').toString();
         if (type == 'call_cancel') {
           final cid = (msg.data['callId'] ?? '').toString();
-          if (cid.isNotEmpty) {
+          final signaling = CallSignalingService.instance;
+          if (shouldDismissOnCallCancel(
+            incomingCallId: cid,
+            activeCallId: signaling.callId,
+            activePhase: signaling.phase,
+          )) {
+            signaling.dismissIncomingCall(cid);
             unawaited(FlutterCallkitIncoming.endCall(cid));
+          }
+          return;
+        }
+        if (type == 'call_invite') {
+          if (!isCallPushForActiveUser(
+            data: msg.data,
+            activeUserId: _registeredUserId,
+          )) {
+            return;
+          }
+          final callId = (msg.data['callId'] ?? '').toString();
+          final callerId = (msg.data['callerId'] ?? '').toString();
+          if (callId.isEmpty || callerId.isEmpty) return;
+          if (CallSignalingService.instance.phase == CallPhase.idle) {
+            final invite = IncomingCallInvite(
+              callId: callId,
+              threadId: (msg.data['threadId'] ?? '').toString(),
+              callerId: callerId,
+              callerName:
+                  (msg.data['callerName'] ?? 'Campus Member').toString(),
+              withScreenShare: msg.data['withScreenShare'] == 'true' ||
+                  msg.data['withScreenShare'] == true,
+            );
+            unawaited(
+              CallSignalingService.instance.handleForegroundPushInvite(invite),
+            );
           }
         }
       });
@@ -76,7 +143,9 @@ class CallPushService {
     if (kIsWeb || userId.isEmpty) return;
     if (!(Platform.isAndroid || Platform.isIOS)) return;
     await initialize();
+    final previousUid = await _storage.read(key: _activePushUserKey);
     _registeredUserId = userId;
+    await _storage.write(key: _activePushUserKey, value: userId);
 
     try {
       final messaging = FirebaseMessaging.instance;
@@ -88,6 +157,11 @@ class CallPushService {
       // ignore: deprecated_member_use
       final token = await messaging.getToken();
       if (token != null && token.isNotEmpty) {
+        if (previousUid != null &&
+            previousUid.isNotEmpty &&
+            previousUid != userId) {
+          await _deactivateToken(previousUid, token);
+        }
         await _saveToken(userId, token);
       }
 
@@ -102,6 +176,39 @@ class CallPushService {
     } catch (_) {
       // Ignore if Google Play Services / Firebase is unavailable.
     }
+  }
+
+  Future<void> unregisterDeviceToken(String? userId) async {
+    await _tokenRefreshSub?.cancel();
+    _tokenRefreshSub = null;
+    _registeredUserId = null;
+    try {
+      await _storage.delete(key: _activePushUserKey);
+    } catch (_) {}
+    if (kIsWeb || userId == null || userId.isEmpty) return;
+    if (!(Platform.isAndroid || Platform.isIOS)) return;
+    try {
+      // ignore: deprecated_member_use
+      final token = await FirebaseMessaging.instance.getToken();
+      if (token != null && token.isNotEmpty) {
+        await _deactivateToken(userId, token);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _deactivateToken(String userId, String token) async {
+    final client = SupabaseService.instance.client;
+    if (client == null) return;
+    try {
+      await client
+          .from('push_subscriptions')
+          .update({
+            'is_active': false,
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('user_id', userId)
+          .eq('fcm_token', token);
+    } catch (_) {}
   }
 
   Future<void> _saveToken(String userId, String token) async {
@@ -225,12 +332,23 @@ class CallPushService {
 
     if (type == 'call_cancel') {
       try {
-        await FlutterCallkitIncoming.endCall(callId);
+        final active = await FlutterCallkitIncoming.activeCalls();
+        final isAcceptedHere = active.any(
+          (c) => c.id == callId && c.isAccepted,
+        );
+        if (!isAcceptedHere) {
+          await FlutterCallkitIncoming.endCall(callId);
+        }
       } catch (_) {}
       return;
     }
 
     if (type != 'call_invite') return;
+
+    final activeUid = await _storage.read(key: _activePushUserKey);
+    if (!isCallPushForActiveUser(data: data, activeUserId: activeUid)) {
+      return;
+    }
 
     final callerName = (data['callerName'] ?? 'Campus Member').toString();
     final withScreenShare = data['withScreenShare'] == 'true';

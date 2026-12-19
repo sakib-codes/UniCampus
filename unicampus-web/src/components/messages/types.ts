@@ -37,6 +37,8 @@ export interface MessageItem {
   audioAttachment?: string;
   imageAttachment?: string;
   fileAttachment?: FileAttachment;
+  createdAt?: string;
+  editedAt?: string | null;
 }
 
 export interface Conversation {
