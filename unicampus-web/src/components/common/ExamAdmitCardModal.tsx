@@ -119,15 +119,32 @@ export function ExamAdmitCardModal({
   const resolvedUnitLabel = unitLabel || instTerms.unitLabel;
   const resolvedCourseLabel = courseLabel || instTerms.courseLabel;
 
-  const deptSubjectsForAdvising = adminService.getSubjects(
-    (studentDept?.id || departmentId) || undefined
+  const targetDeptId = studentDept?.id || departmentId || undefined;
+  const allDeptSubjectsForAdvising = adminService.getSubjects(targetDeptId);
+  const deptSemestersForAdvising = targetDeptId
+    ? adminService.getSemesters(targetDeptId)
+    : [];
+  const targetSemMatch = deptSemestersForAdvising.find(
+    (sem) =>
+      String(sem.name).trim().toLowerCase() === semesterName.trim().toLowerCase()
   );
+  const semSubjectsForAdvising = targetSemMatch
+    ? allDeptSubjectsForAdvising.filter((s) => s.semester_id === targetSemMatch.id)
+    : [];
+  const deptSubjectsForAdvising =
+    semSubjectsForAdvising.length > 0
+      ? semSubjectsForAdvising
+      : allDeptSubjectsForAdvising;
   const effectiveAdvisingState = resolveEffectiveAdvisingState(
     studentProgram,
     studentDept,
     deptSubjectsForAdvising
   );
-  const advisingSubmission = advisingService.getStudentSubmission(studentId);
+  const resolvedProfileId = studentProfileId ?? currentUser?.id;
+  const advisingSubmission = advisingService.getStudentSubmission(
+    studentId,
+    resolvedProfileId
+  );
   const registrationVerified = effectiveAdvisingState.advisingEnabled
     ? advisingSubmission?.status === "approved"
     : true;
@@ -322,10 +339,14 @@ export function ExamAdmitCardModal({
                 }`}
               >
                 {registrationVerified
-                  ? "Verified Active"
+                  ? !effectiveAdvisingState.advisingEnabled
+                    ? "Auto-Enrolled (Closed Credit)"
+                    : "Verified Active"
                   : advisingSubmission?.status === "submitted"
-                  ? "Pending Approval"
-                  : "Advising Required"}
+                  ? "Pending Advisor Review"
+                  : advisingSubmission?.status === "revision_requested"
+                  ? "Revision Requested"
+                  : "Advising Not Submitted"}
               </div>
             </div>
           </div>

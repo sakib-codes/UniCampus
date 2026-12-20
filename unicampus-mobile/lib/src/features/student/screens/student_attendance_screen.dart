@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -83,6 +84,129 @@ class AttendanceCheckInHelper {
     }
 
     return null;
+  }
+
+  /// Validates whether a student is eligible to check in to a live attendance session.
+  /// Returns `null` when allowed, or a user-facing error message when rejected.
+  @visibleForTesting
+  static String? validateStudentSessionEligibility({
+    required Map<String, dynamic> session,
+    required UserProfile student,
+    List<Map<String, dynamic>> subjects = const [],
+    List<Map<String, dynamic>> advisingSubmissions = const [],
+    DateTime? now,
+  }) {
+    if (session['is_live'] != true) {
+      return 'This attendance session is no longer live.';
+    }
+
+    final rawExpires = session['expires_at'];
+    final expiresAtMs = rawExpires is int
+        ? rawExpires
+        : int.tryParse(rawExpires?.toString() ?? '') ?? 0;
+    final nowMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    if (expiresAtMs > 0 && expiresAtMs + 30000 < nowMs) {
+      return 'This attendance QR session has ended or expired.';
+    }
+
+    if (student.role != UserRole.student) {
+      return null;
+    }
+
+    final courseCodeNorm = AdvisingEngine.normalizeCourseCode(
+      (session['course_code'] ?? '').toString(),
+    );
+    if (courseCodeNorm.isEmpty) {
+      return 'Invalid course code on attendance session.';
+    }
+
+    final studentPid = student.id.trim();
+    final studentSid = (student.studentId ?? student.campusId).trim().toLowerCase();
+
+    // (a) Advising submission containing the course code
+    for (final sub in advisingSubmissions) {
+      final status = (sub['status'] ?? '').toString().trim().toLowerCase();
+      if (status != 'submitted' && status != 'approved') continue;
+      final subPid = (sub['student_profile_id'] ?? '').toString().trim();
+      final subSid = (sub['student_id'] ?? '').toString().trim().toLowerCase();
+      final matchesStudent =
+          (studentPid.isNotEmpty && subPid == studentPid) ||
+          (studentSid.isNotEmpty && subSid == studentSid);
+      if (!matchesStudent) continue;
+
+      final selected = sub['selected_courses'];
+      if (selected is List) {
+        for (final item in selected) {
+          String code = '';
+          if (item is String) {
+            code = item;
+          } else if (item is Map) {
+            code = (item['code'] ?? item['course_code'] ?? '').toString();
+          }
+          if (AdvisingEngine.normalizeCourseCode(code) == courseCodeNorm) {
+            return null;
+          }
+        }
+      }
+    }
+
+    // Defer to server RPC when local subjects catalog is unavailable (offline cold start)
+    if (subjects.isEmpty) {
+      return null;
+    }
+
+    final sessionDeptId = (session['department_id'] ?? '').toString().trim();
+    Map<String, dynamic>? matchedSubject;
+    for (final subj in subjects) {
+      final subjCode = AdvisingEngine.normalizeCourseCode(
+        (subj['code'] ?? subj['subject_code'] ?? '').toString(),
+      );
+      if (subjCode != courseCodeNorm) continue;
+      final subjDeptId = (subj['department_id'] ?? '').toString().trim();
+      if (sessionDeptId.isNotEmpty &&
+          subjDeptId.isNotEmpty &&
+          subjDeptId != sessionDeptId) {
+        continue;
+      }
+      matchedSubject = subj;
+      break;
+    }
+
+    if (matchedSubject == null) {
+      return 'You are not enrolled in this subject or section.';
+    }
+
+    final subjDeptId = (matchedSubject['department_id'] ?? '').toString().trim();
+    final subjSemId = (matchedSubject['semester_id'] ?? '').toString().trim();
+    final studentDeptId = (student.departmentId ?? '').trim();
+    final studentSemId = (student.semesterId ?? '').trim();
+    final sameDept =
+        studentDeptId.isNotEmpty &&
+        subjDeptId.isNotEmpty &&
+        studentDeptId == subjDeptId;
+    final sameSemester =
+        subjSemId.isEmpty || studentSemId.isEmpty || subjSemId == studentSemId;
+
+    final sessionSec = AdvisingEngine.deriveSectionSlug(
+      (session['section'] ?? '').toString(),
+    );
+    final studentSec = AdvisingEngine.deriveSectionSlug(
+      (student.sectionName ?? '').toString(),
+    );
+    final sameSection =
+        sessionSec.isEmpty ||
+        sessionSec == 'all' ||
+        sessionSec == 'gen' ||
+        sessionSec == 'general' ||
+        sessionSec == 'combined' ||
+        studentSec.isEmpty ||
+        studentSec == sessionSec;
+
+    if (sameDept && sameSemester && sameSection) {
+      return null;
+    }
+
+    return 'You are not enrolled in this subject or section.';
   }
 
   /// Opens the QR scanner modal and submits attendance via auto-resolved session.
@@ -219,6 +343,31 @@ class AttendanceCheckInHelper {
       );
       if (matchedSession != null) {
         resolvedSessionId = (matchedSession['id'] ?? '').toString().trim();
+        final student = AuthController.instance.user;
+        List<Map<String, dynamic>> subjList = const [];
+        List<Map<String, dynamic>> advList = const [];
+        try {
+          subjList = await supabase.fetchSubjects();
+        } catch (_) {}
+        try {
+          advList = await supabase.fetchAdvisingSubmissions(
+            departmentCode: student.departmentCode,
+          );
+        } catch (_) {}
+        final eligibilityErr = validateStudentSessionEligibility(
+          session: matchedSession,
+          student: student,
+          subjects: subjList,
+          advisingSubmissions: advList,
+        );
+        if (eligibilityErr != null) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(eligibilityErr)),
+            );
+          }
+          return false;
+        }
       } else if (resolvedSessionId.isEmpty && liveSessions.isNotEmpty) {
         resolvedSessionId = (liveSessions.first['id'] ?? '').toString().trim();
       }

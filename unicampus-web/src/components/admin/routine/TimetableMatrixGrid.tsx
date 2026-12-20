@@ -2,6 +2,7 @@
 
 import React from "react";
 import { AlertCircle, CheckCircle2, GripVertical, Plus } from "lucide-react";
+import type { CampusTimeSlot } from "@/lib/canonicalCampus";
 import { TIME_SLOTS, type RoomItem, type SlotData } from "./adminRoutineData";
 
 interface TimetableSlotCellProps {
@@ -139,6 +140,7 @@ const TimetableSlotCell = React.memo(function TimetableSlotCell({
 interface TimetableMatrixGridProps {
   rooms: RoomItem[];
   slots: SlotData[];
+  timeSlots?: CampusTimeSlot[];
   selectedDay: string;
   deptFilter: string;
   activeSlotId: string | null;
@@ -153,6 +155,7 @@ interface TimetableMatrixGridProps {
 export function TimetableMatrixGrid({
   rooms,
   slots,
+  timeSlots = TIME_SLOTS,
   selectedDay,
   activeSlotId,
   showUtilization,
@@ -162,7 +165,9 @@ export function TimetableMatrixGrid({
   onBreakClick,
   onAssignFreeSlot,
 }: TimetableMatrixGridProps) {
-  const nonBreakSlotsCount = Math.max(1, TIME_SLOTS.filter((t) => !t.isBreak).length);
+  const nonBreakSlotsCount = Math.max(1, timeSlots.filter((t) => !t.isBreak).length);
+  const gridTemplateColumns = `124px repeat(${timeSlots.length}, minmax(108px, 1fr))`;
+  const minGridWidth = 124 + timeSlots.length * 108;
   const safeWorkingDays = Math.max(1, workingDaysCount);
   const possibleUnitsPerRoom = nonBreakSlotsCount * safeWorkingDays;
   const totalOccupiedUnits = rooms.reduce((sum, room) => {
@@ -180,9 +185,12 @@ export function TimetableMatrixGrid({
   return (
     <div className="w-full lg:flex-1 min-w-0 bg-surface rounded-2xl border border-line overflow-hidden flex flex-col">
       <div className="overflow-x-auto w-full">
-        <div className="min-w-[736px]">
+        <div style={{ minWidth: `${minGridWidth}px` }}>
           {/* Matrix Header Row */}
-          <div className="grid grid-cols-[124px_repeat(6,minmax(102px,1fr))] bg-surface-2 border-b border-line">
+          <div
+            className="grid bg-surface-2 border-b border-line"
+            style={{ gridTemplateColumns }}
+          >
             <div className="sticky left-0 z-20 p-3 bg-surface-2 border-r border-line flex flex-col justify-center">
               <span className="font-sans text-xs font-semibold text-fg leading-tight">
                 Room
@@ -192,7 +200,7 @@ export function TimetableMatrixGrid({
               </span>
             </div>
 
-            {TIME_SLOTS.map((slot, idx) => (
+            {timeSlots.map((slot, idx) => (
               <div
                 key={idx}
                 className={`p-2.5 text-center border-r border-line/60 last:border-r-0 ${
@@ -237,12 +245,18 @@ export function TimetableMatrixGrid({
 
               const cells: React.ReactNode[] = [];
               let sIdx = 0;
-              while (sIdx < TIME_SLOTS.length) {
+              while (sIdx < timeSlots.length) {
                 const currentIdx = sIdx;
                 const cellSlots = roomSlots.filter((s) => s.slotIndex === currentIdx);
                 const span =
                   cellSlots.length > 0
-                    ? Math.max(...cellSlots.map((s) => s.slotSpan ?? 1))
+                    ? Math.max(
+                        1,
+                        Math.min(
+                          timeSlots.length - currentIdx,
+                          ...cellSlots.map((s) => s.slotSpan ?? 1)
+                        )
+                      )
                     : 1;
                 sIdx += span;
 
@@ -255,7 +269,7 @@ export function TimetableMatrixGrid({
                     span={span}
                     activeSlotId={activeSlotId}
                     conflictingSlotIds={conflictingSlotIds}
-                    isBreak={Boolean(TIME_SLOTS[currentIdx].isBreak)}
+                    isBreak={Boolean(timeSlots[currentIdx].isBreak)}
                     onSelectSlot={onSelectSlot}
                     onBreakClick={onBreakClick}
                     onAssignFreeSlot={onAssignFreeSlot}
@@ -266,7 +280,8 @@ export function TimetableMatrixGrid({
               return (
                 <div
                   key={room.id}
-                  className="grid grid-cols-[124px_repeat(6,minmax(102px,1fr))] border-b border-line/60 min-h-[104px] last:border-b-0"
+                  className="grid border-b border-line/60 min-h-[104px] last:border-b-0"
+                  style={{ gridTemplateColumns }}
                 >
                   {/* Sticky Room Y-Axis Meta */}
                   <div className="sticky left-0 z-10 p-3 bg-surface-2 border-r border-line flex flex-col justify-between">

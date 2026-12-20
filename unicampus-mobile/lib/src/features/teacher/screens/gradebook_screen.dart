@@ -38,6 +38,92 @@ class GradebookScreen extends StatefulWidget {
     return students.toList();
   }
 
+  /// Merges existing grade rows with live student profiles, deduplicating by
+  /// `student_profile_id` first (fallback normalized `student_id`).
+  /// When legacy grade rows exist under an old ID format for the same profile,
+  /// preserves the best row (published/submitted > higher total > latest update)
+  /// and always displays the student's current `profile.studentId`.
+  @visibleForTesting
+  static List<Map<String, dynamic>> mergeGradebookRows({
+    required List<UserProfile> students,
+    required List<Map<String, dynamic>> existingGrades,
+    required Map<String, dynamic> Function(UserProfile profile) buildBlankRow,
+  }) {
+    final liveByPid = <String, UserProfile>{};
+    final liveBySid = <String, UserProfile>{};
+    for (final p in students) {
+      final pid = p.id.trim();
+      final sid = (p.studentId ?? p.campusId).trim();
+      if (pid.isNotEmpty) liveByPid[pid] = p;
+      if (sid.isNotEmpty) liveBySid[sid.toLowerCase()] = p;
+    }
+
+    int scoreRow(Map<String, dynamic> r) {
+      final published = r['is_submitted'] == true || r['is_published'] == true;
+      final totalRaw = r['total'];
+      final total = totalRaw is num
+          ? totalRaw.toDouble()
+          : double.tryParse(totalRaw?.toString() ?? '') ?? 0.0;
+      return (published ? 100000 : 0) + (total * 100).round();
+    }
+
+    bool shouldReplace(Map<String, dynamic> current, Map<String, dynamic> candidate) {
+      final curScore = scoreRow(current);
+      final candScore = scoreRow(candidate);
+      if (candScore != curScore) return candScore > curScore;
+      final curTs = (current['updated_at'] ?? '').toString();
+      final candTs = (candidate['updated_at'] ?? '').toString();
+      return candTs.compareTo(curTs) > 0;
+    }
+
+    final bestByKey = <String, Map<String, dynamic>>{};
+    final order = <String>[];
+    final matchedProfileIds = <String>{};
+
+    for (final raw in existingGrades) {
+      final g = Map<String, dynamic>.from(raw);
+      final rawPid = (g['student_profile_id'] ?? '').toString().trim();
+      final rawSid = (g['student_id'] ?? '').toString().trim();
+      final liveProfile =
+          (rawPid.isNotEmpty ? liveByPid[rawPid] : null) ??
+          (rawSid.isNotEmpty ? liveBySid[rawSid.toLowerCase()] : null);
+
+      final resolvedPid = liveProfile?.id.trim() ?? rawPid;
+      final key = resolvedPid.isNotEmpty
+          ? 'p:$resolvedPid'
+          : (rawSid.isNotEmpty ? 's:${rawSid.toLowerCase()}' : '');
+      if (key.isEmpty) continue;
+
+      if (liveProfile != null) {
+        g['student_profile_id'] = liveProfile.id;
+        g['student_id'] = liveProfile.studentId ?? liveProfile.campusId;
+        g['student_name'] = liveProfile.name;
+        matchedProfileIds.add(liveProfile.id.trim());
+      }
+
+      if (!bestByKey.containsKey(key)) {
+        bestByKey[key] = g;
+        order.add(key);
+      } else if (shouldReplace(bestByKey[key]!, g)) {
+        bestByKey[key] = g;
+      }
+    }
+
+    final merged = <Map<String, dynamic>>[
+      for (final key in order) bestByKey[key]!,
+    ];
+
+    for (final p in students) {
+      final pid = p.id.trim();
+      final sid = (p.studentId ?? p.campusId).trim();
+      if (pid.isNotEmpty && matchedProfileIds.contains(pid)) continue;
+      if (sid.isNotEmpty && bestByKey.containsKey('s:${sid.toLowerCase()}')) continue;
+      merged.add(buildBlankRow(p));
+    }
+
+    return merged;
+  }
+
   static double _finiteOrZero(double val) => val.isFinite ? val : 0.0;
 
   @visibleForTesting
@@ -347,22 +433,15 @@ class _GradebookScreenState extends State<GradebookScreen> {
           ? (activeTermName.isNotEmpty ? activeTermName : 'Current Term')
           : 'Semester 1';
 
-      final merged = <Map<String, dynamic>>[];
-      final seenStudentIds = <String>{};
-      for (final g in existingGrades) {
-        final sid = (g['student_id'] ?? '').toString();
-        if (sid.isNotEmpty) seenStudentIds.add(sid);
-        merged.add(Map<String, dynamic>.from(g));
-      }
-
-      for (final p in GradebookScreen.filterDirectoryStudentsForGradebook(
+      final scopedStudents = GradebookScreen.filterDirectoryStudentsForGradebook(
         directory,
         user.departmentId,
-      )) {
-        final sid = p.studentId ?? p.campusId;
-        if (seenStudentIds.contains(sid)) continue;
-        merged.add({
-          'student_id': sid,
+      );
+      final merged = GradebookScreen.mergeGradebookRows(
+        students: scopedStudents,
+        existingGrades: existingGrades,
+        buildBlankRow: (p) => {
+          'student_id': p.studentId ?? p.campusId,
           'student_profile_id': p.id,
           'student_name': p.name,
           'department_id': (p.departmentId != null &&
@@ -399,8 +478,8 @@ class _GradebookScreenState extends State<GradebookScreen> {
           'gpa': 0.0,
           'letter_grade': 'F',
           'is_submitted': false,
-        });
-      }
+        },
+      );
 
       final isLocked =
           (policies.isNotEmpty && policies.first['is_locked'] == true) ||

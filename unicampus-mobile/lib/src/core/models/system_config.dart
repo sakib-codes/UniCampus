@@ -144,9 +144,71 @@ class AdminSystemSettingsData {
     ),
   ];
 
+  static const int defaultClassSlotDurationMinutes = 45;
+
+  static int clampClassSlotDuration(int minutes) => minutes.clamp(20, 180);
+
+  static int? parseTimeToMinutes(String raw) {
+    final trimmed = raw.trim().toUpperCase();
+    if (trimmed.isEmpty) return null;
+    final match = RegExp(r'^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$').firstMatch(trimmed);
+    if (match == null) return null;
+    var h = int.tryParse(match.group(1)!) ?? 0;
+    final m = int.tryParse(match.group(2)!) ?? 0;
+    final mer = match.group(3);
+    if (mer == 'PM' && h < 12) h += 12;
+    if (mer == 'AM' && h == 12) h = 0;
+    return h * 60 + m;
+  }
+
+  static String formatMinutesTo12Hour(int totalMinutes) {
+    final norm = ((totalMinutes % 1440) + 1440) % 1440;
+    final h24 = norm ~/ 60;
+    final m = norm % 60;
+    final mer = h24 >= 12 ? 'PM' : 'AM';
+    final h12 = h24 % 12 == 0 ? 12 : h24 % 12;
+    return '${h12.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')} $mer';
+  }
+
+  static String computeEndTimeFromStart(String startTime, int durationMinutes) {
+    final startMins = parseTimeToMinutes(startTime) ?? (8 * 60 + 30);
+    final safeDuration = durationMinutes < 10 ? defaultClassSlotDurationMinutes : durationMinutes;
+    return formatMinutesTo12Hour(startMins + safeDuration);
+  }
+
+  static List<Map<String, dynamic>> generateCampusTimeSlots(int slotMinutes) {
+    final duration = clampClassSlotDuration(slotMinutes);
+    const dayStart = 8 * 60 + 30; // 08:30 AM
+    const dayEnd = 17 * 60; // 05:00 PM
+    const middayTarget = 13 * 60; // 01:00 PM
+    final slots = <Map<String, dynamic>>[];
+
+    var cursor = dayStart;
+    var slotNumber = 1;
+    var breakInserted = false;
+    while (cursor + duration <= dayEnd && slots.length < 24) {
+      final end = cursor + duration;
+      final isBreak = !breakInserted && cursor >= middayTarget;
+      if (isBreak) {
+        breakInserted = true;
+      }
+      slots.add(<String, dynamic>{
+        'startTime': formatMinutesTo12Hour(cursor),
+        'endTime': formatMinutesTo12Hour(end),
+        'durationMinutes': duration,
+        'isBreak': isBreak,
+        'label': isBreak ? 'Recess' : 'Slot $slotNumber',
+      });
+      if (!isBreak) slotNumber += 1;
+      cursor = end;
+    }
+    return slots;
+  }
+
   final bool highDensityTable;
   final bool pushNotifications;
   final int sessionTimeoutMinutes;
+  final int classSlotDurationMinutes;
   final bool maintenanceMode;
   final String maintenanceReason;
   final List<String> weeklyHolidays;
@@ -165,6 +227,7 @@ class AdminSystemSettingsData {
     this.highDensityTable = false,
     this.pushNotifications = true,
     this.sessionTimeoutMinutes = 30,
+    this.classSlotDurationMinutes = defaultClassSlotDurationMinutes,
     this.maintenanceMode = false,
     this.maintenanceReason = '',
     this.weeklyHolidays = BdCalendar.defaultWeeklyHolidays,
@@ -222,6 +285,13 @@ class AdminSystemSettingsData {
         : int.tryParse(rawTimeout?.toString() ?? '') ?? 30;
     final clampedTimeout = parsedTimeout.clamp(5, 1440);
 
+    final rawSlot = row['class_slot_duration_minutes'];
+    final parsedSlot = rawSlot is int
+        ? rawSlot
+        : int.tryParse(rawSlot?.toString() ?? '') ??
+            defaultClassSlotDurationMinutes;
+    final clampedSlot = clampClassSlotDuration(parsedSlot);
+
     final rawHolidays = row['weekly_holidays'];
     final holidays = rawHolidays == null
         ? List<String>.from(BdCalendar.defaultWeeklyHolidays)
@@ -259,6 +329,7 @@ class AdminSystemSettingsData {
       highDensityTable: row['high_density_table'] == true,
       pushNotifications: row['push_notifications'] != false,
       sessionTimeoutMinutes: clampedTimeout,
+      classSlotDurationMinutes: clampedSlot,
       maintenanceMode: row['maintenance_mode'] == true,
       maintenanceReason: (row['maintenance_reason'] ?? '').toString(),
       weeklyHolidays: holidays,
@@ -284,6 +355,8 @@ class AdminSystemSettingsData {
         'high_density_table': highDensityTable,
         'push_notifications': pushNotifications,
         'session_timeout_minutes': sessionTimeoutMinutes.clamp(5, 1440),
+        'class_slot_duration_minutes':
+            clampClassSlotDuration(classSlotDurationMinutes),
         'maintenance_mode': maintenanceMode,
         'maintenance_reason': maintenanceReason.trim(),
         'weekly_holidays': BdCalendar.normalizeWeeklyHolidays(weeklyHolidays),
@@ -311,6 +384,7 @@ class AdminSystemSettingsData {
     bool? highDensityTable,
     bool? pushNotifications,
     int? sessionTimeoutMinutes,
+    int? classSlotDurationMinutes,
     bool? maintenanceMode,
     String? maintenanceReason,
     List<String>? weeklyHolidays,
@@ -330,6 +404,8 @@ class AdminSystemSettingsData {
       pushNotifications: pushNotifications ?? this.pushNotifications,
       sessionTimeoutMinutes:
           sessionTimeoutMinutes ?? this.sessionTimeoutMinutes,
+      classSlotDurationMinutes:
+          classSlotDurationMinutes ?? this.classSlotDurationMinutes,
       maintenanceMode: maintenanceMode ?? this.maintenanceMode,
       maintenanceReason: maintenanceReason ?? this.maintenanceReason,
       weeklyHolidays: weeklyHolidays ?? this.weeklyHolidays,

@@ -202,6 +202,7 @@ class _StudentAdvisingScreenState extends State<StudentAdvisingScreen> {
   double _creditLimit = 24.0;
   double _effectiveCgpa = 0.0;
   String _gradingScale = 'cgpa_4';
+  String? _resolvedDeptId;
   String? _resolvedDeptCode;
   String? _resolvedSemesterName;
   List<AdvisingCourse> _offerings = const [];
@@ -358,9 +359,11 @@ class _StudentAdvisingScreenState extends State<StudentAdvisingScreen> {
         gradingScale: gradingScale,
         examTerms: examTerms,
       );
-      final resolvedDeptCode = dept?['code']?.toString().trim() ??
-          user.departmentCode?.trim() ??
-          (user.department.trim().isNotEmpty ? user.department.trim() : null);
+      final resolvedDeptCode = (dept?['code']?.toString().trim() ??
+              user.departmentCode?.trim() ??
+              (user.department.trim().isNotEmpty ? user.department.trim() : null))
+          ?.toUpperCase();
+      _resolvedDeptId = dept?['id']?.toString();
       final resolvedSemName = user.semesterName ??
           (user.semesterId != null ? semNameById[user.semesterId!] : null);
 
@@ -854,12 +857,13 @@ class _StudentAdvisingScreenState extends State<StudentAdvisingScreen> {
         'student_profile_id': uid,
         'student_id': _user.studentId ?? _user.campusId,
         'student_name': _user.name,
-        'department_id': _user.departmentId,
-        'department_code': _resolvedDeptCode ??
-            _user.departmentCode ??
-            (_user.department.trim().isNotEmpty
-                ? _user.department.trim()
-                : 'GEN'),
+        'department_id': _resolvedDeptId ?? _user.departmentId,
+        'department_code': (_resolvedDeptCode ??
+                _user.departmentCode ??
+                (_user.department.trim().isNotEmpty
+                    ? _user.department.trim()
+                    : 'GEN'))
+            .toUpperCase(),
         'semester_name': _resolvedSemesterName ??
             _user.semesterName ??
             _user.batch ??

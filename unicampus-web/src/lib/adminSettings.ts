@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { formatAcademicTerm } from "@/lib/canonicalCampus";
+import {
+  DEFAULT_CLASS_SLOT_MINUTES,
+  clampClassSlotDuration,
+  formatAcademicTerm,
+} from "@/lib/canonicalCampus";
 import {
   DEFAULT_ACADEMIC_ID_FORMATS,
   normalizeAcademicIdFormats,
@@ -45,6 +49,7 @@ export interface AdminSettingsData {
   highDensityTable: boolean;
   pushNotifications: boolean;
   sessionTimeoutMinutes: number;
+  classSlotDurationMinutes: number;
   maintenanceMode: boolean;
   maintenanceReason: string;
   weeklyHolidays: WeekdayShort[];
@@ -63,6 +68,7 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettingsData = {
   highDensityTable: true,
   pushNotifications: true,
   sessionTimeoutMinutes: 45,
+  classSlotDurationMinutes: DEFAULT_CLASS_SLOT_MINUTES,
   maintenanceMode: false,
   maintenanceReason: "Scheduled term-end grade synchronization & maintenance",
   weeklyHolidays: ["Fri", "Sat"],
@@ -126,6 +132,11 @@ export function readAdminSettings(): AdminSettingsData {
           ? parsed.sessionTimeoutMinutes
           : DEFAULT_ADMIN_SETTINGS.sessionTimeoutMinutes
       ),
+      classSlotDurationMinutes: clampClassSlotDuration(
+        typeof parsed.classSlotDurationMinutes === "number"
+          ? parsed.classSlotDurationMinutes
+          : DEFAULT_ADMIN_SETTINGS.classSlotDurationMinutes
+      ),
       weeklyHolidays: normalizeWeeklyHolidays(parsed.weeklyHolidays),
       academicIdFormats: formats,
       activeStudentIdFormatId: normalizeActiveFormatId(
@@ -176,6 +187,7 @@ export function saveAdminSettings(
     ...DEFAULT_ADMIN_SETTINGS,
     ...settings,
     sessionTimeoutMinutes: clampSessionTimeout(settings.sessionTimeoutMinutes),
+    classSlotDurationMinutes: clampClassSlotDuration(settings.classSlotDurationMinutes),
     weeklyHolidays: normalizeWeeklyHolidays(settings.weeklyHolidays),
     academicIdFormats: formats,
     activeStudentIdFormatId: normalizeActiveFormatId(
@@ -243,6 +255,11 @@ export async function hydrateAdminSettingsFromSupabase(): Promise<AdminSettingsD
       local.institutionPreset ||
       DEFAULT_ADMIN_SETTINGS.institutionPreset,
     sessionTimeoutMinutes: clampSessionTimeout(remote.sessionTimeoutMinutes),
+    classSlotDurationMinutes: clampClassSlotDuration(
+      typeof remote.classSlotDurationMinutes === "number"
+        ? remote.classSlotDurationMinutes
+        : local.classSlotDurationMinutes
+    ),
     weeklyHolidays: normalizeWeeklyHolidays(remote.weeklyHolidays),
     academicIdFormats: formats,
     activeStudentIdFormatId: normalizeActiveFormatId(

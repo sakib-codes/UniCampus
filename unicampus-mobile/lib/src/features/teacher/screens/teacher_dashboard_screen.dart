@@ -485,61 +485,69 @@ class _TeacherDashboardScreenState extends State<TeacherDashboardScreen> {
   }
 
   Widget _buildQuickActionStrip(BuildContext context, AppColors colors) {
-    final actions = [
-      {'icon': Icons.qr_code_scanner, 'label': 'Attendance', 'route': '/teacher/attendance'},
-      {'icon': Icons.fact_check, 'label': 'Gradebook', 'route': '/teacher/grades'},
-      {'icon': Icons.assignment_outlined, 'label': 'Assignments', 'route': '/teacher/assignments'},
-      {'icon': Icons.playlist_add_check_outlined, 'label': 'Advising', 'route': '/teacher/advising'},
-      {'icon': Icons.account_balance_wallet_outlined, 'label': 'Payroll', 'route': '/teacher/payroll'},
-      {'icon': Icons.badge_outlined, 'label': 'Profile', 'route': '/teacher/profile'},
-      {'icon': Icons.campaign, 'label': 'Post Notice', 'route': '/teacher/notices'},
-      {'icon': Icons.upload_file, 'label': 'Upload Material', 'route': '/teacher/materials'},
-      {'icon': Icons.calendar_today, 'label': 'Routine', 'route': '/teacher/routine'},
-    ];
+    return ValueListenableBuilder<bool>(
+      valueListenable: SupabaseService.instance.advisingEnabledNotifier,
+      builder: (context, advisingEnabled, _) {
+        final showAdvising =
+            !SupabaseService.instance.isLiveMode || advisingEnabled;
+        final actions = [
+          {'icon': Icons.qr_code_scanner, 'label': 'Attendance', 'route': '/teacher/attendance'},
+          {'icon': Icons.fact_check, 'label': 'Gradebook', 'route': '/teacher/grades'},
+          {'icon': Icons.assignment_outlined, 'label': 'Assignments', 'route': '/teacher/assignments'},
+          if (showAdvising)
+            {'icon': Icons.playlist_add_check_outlined, 'label': 'Advising', 'route': '/teacher/advising'},
+          {'icon': Icons.account_balance_wallet_outlined, 'label': 'Payroll', 'route': '/teacher/payroll'},
+          {'icon': Icons.badge_outlined, 'label': 'Profile', 'route': '/teacher/profile'},
+          {'icon': Icons.campaign, 'label': 'Post Notice', 'route': '/teacher/notices'},
+          {'icon': Icons.upload_file, 'label': 'Upload Material', 'route': '/teacher/materials'},
+          {'icon': Icons.calendar_today, 'label': 'Routine', 'route': '/teacher/routine'},
+        ];
 
-    return SizedBox(
-      height: 44,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: actions.length,
-        separatorBuilder: (context, index) => const SizedBox(width: AppSpacing.sm),
-        itemBuilder: (context, index) {
-          final item = actions[index];
-          return Material(
-            color: colors.surface2,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              onTap: () {
-                widget.onNavigate?.call(item['route'] as String);
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
+        return SizedBox(
+          height: 44,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: actions.length,
+            separatorBuilder: (context, index) => const SizedBox(width: AppSpacing.sm),
+            itemBuilder: (context, index) {
+              final item = actions[index];
+              return Material(
+                color: colors.surface2,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                child: InkWell(
                   borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(color: colors.line, width: 1.0),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(item['icon'] as IconData, size: 16, color: colors.brand),
-                    const SizedBox(width: 6),
-                    Text(
-                      item['label'] as String,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: colors.fg,
-                      ),
+                  onTap: () {
+                    widget.onNavigate?.call(item['route'] as String);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      border: Border.all(color: colors.line, width: 1.0),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(item['icon'] as IconData, size: 16, color: colors.brand),
+                        const SizedBox(width: 6),
+                        Text(
+                          item['label'] as String,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: colors.fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          );
-        },
-      ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 

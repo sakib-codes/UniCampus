@@ -57,11 +57,16 @@ class _MoreSheetState extends State<MoreSheet> {
     final user = AuthController.instance.user;
     final isLive = SupabaseService.instance.isLiveMode;
 
-    return ValueListenableBuilder<String>(
-      valueListenable: AppLocale.localeNotifier,
-      builder: (context, _, _) => ValueListenableBuilder<Map<String, int>>(
-        valueListenable: AdaptivePortalShell.notificationBadges,
-        builder: (context, badges, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        AppLocale.localeNotifier,
+        AdaptivePortalShell.notificationBadges,
+        SupabaseService.instance.advisingEnabledNotifier,
+      ]),
+      builder: (context, _) {
+          final badges = AdaptivePortalShell.notificationBadges.value;
+          final advisingEnabled =
+              !isLive || SupabaseService.instance.advisingEnabledNotifier.value;
           final msgCount = badges['messages'] ?? 0;
           final pendingUsers = badges['pending_users'] ?? 0;
           final duePaymentsCount = badges['due_payments'] ?? 0;
@@ -76,6 +81,7 @@ class _MoreSheetState extends State<MoreSheet> {
             msgBadge: msgBadge,
             pendingBadge: pendingBadge,
             duePaymentsBadge: duePaymentsBadge,
+            advisingEnabled: advisingEnabled,
           );
 
         final listBody = ListView(
@@ -337,7 +343,6 @@ class _MoreSheetState extends State<MoreSheet> {
           ),
         );
       },
-    ),
     );
   }
 
@@ -347,6 +352,7 @@ class _MoreSheetState extends State<MoreSheet> {
     required String? msgBadge,
     required String? pendingBadge,
     required String? duePaymentsBadge,
+    required bool advisingEnabled,
   }) {
     if (role == UserRole.student) {
       return [
@@ -371,12 +377,13 @@ class _MoreSheetState extends State<MoreSheet> {
               subtitle: AppLocale.pick('Labs & submissions', 'ল্যাব ও জমা'),
               route: '/student/assignments',
             ),
-            _MoreItem(
-              icon: Icons.playlist_add_check_outlined,
-              title: AppLocale.pick('Course Advising', 'কোর্স অ্যাডভাইজিং'),
-              subtitle: AppLocale.pick('Registration & credit limits', 'নিবন্ধন ও ক্রেডিট সীমা'),
-              route: '/student/advising',
-            ),
+            if (advisingEnabled)
+              _MoreItem(
+                icon: Icons.playlist_add_check_outlined,
+                title: AppLocale.pick('Course Advising', 'কোর্স অ্যাডভাইজিং'),
+                subtitle: AppLocale.pick('Registration & credit limits', 'নিবন্ধন ও ক্রেডিট সীমা'),
+                route: '/student/advising',
+              ),
             _MoreItem(
               icon: Icons.qr_code_2_outlined,
               title: AppLocale.pick('Exam Admit Card', 'পরীক্ষার প্রবেশপত্র'),
@@ -452,28 +459,29 @@ class _MoreSheetState extends State<MoreSheet> {
 
     if (role == UserRole.teacher) {
       return [
-        const _MenuSection(
+        _MenuSection(
           title: 'Teaching',
           items: [
-            _MoreItem(
+            const _MoreItem(
               icon: Icons.assignment_outlined,
               title: 'Assignments',
               subtitle: 'Create & grade',
               route: '/teacher/assignments',
             ),
-            _MoreItem(
-              icon: Icons.playlist_add_check_outlined,
-              title: 'Advising Queue',
-              subtitle: 'Review course plans',
-              route: '/teacher/advising',
-            ),
-            _MoreItem(
+            if (advisingEnabled)
+              const _MoreItem(
+                icon: Icons.playlist_add_check_outlined,
+                title: 'Advising Queue',
+                subtitle: 'Review course plans',
+                route: '/teacher/advising',
+              ),
+            const _MoreItem(
               icon: Icons.upload_file_outlined,
               title: 'Upload Materials',
               subtitle: 'Manage slides & labs',
               route: '/teacher/materials',
             ),
-            _MoreItem(
+            const _MoreItem(
               icon: Icons.campaign_outlined,
               title: 'Faculty Notices',
               subtitle: 'Publish circulars',

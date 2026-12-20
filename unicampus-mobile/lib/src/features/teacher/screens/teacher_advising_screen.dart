@@ -25,6 +25,39 @@ class TeacherAdvisingScreen extends StatefulWidget {
     this.effectiveModeOverride,
   });
 
+  @visibleForTesting
+  static bool submissionMatchesFacultyScope({
+    required AdvisingSubmission sub,
+    required UserProfile faculty,
+    Map<String, dynamic>? facultyDept,
+  }) {
+    if (sub.status.trim().toLowerCase() == 'draft') return false;
+    if (faculty.role == UserRole.admin) return true;
+
+    final facultyDeptId =
+        (faculty.departmentId ?? facultyDept?['id']?.toString() ?? '').trim();
+    final subDeptId = (sub.departmentId ?? '').trim();
+    if (facultyDeptId.isNotEmpty &&
+        subDeptId.isNotEmpty &&
+        facultyDeptId == subDeptId) {
+      return true;
+    }
+
+    final facultyTokens = <String>{
+      for (final raw in [
+        faculty.departmentCode,
+        facultyDept?['code']?.toString(),
+        facultyDept?['name']?.toString(),
+        faculty.department,
+      ])
+        if (raw != null && raw.trim().isNotEmpty) raw.trim().toLowerCase(),
+    };
+    if (facultyDeptId.isEmpty && facultyTokens.isEmpty) return true;
+
+    final subCode = sub.departmentCode.trim().toLowerCase();
+    return subCode.isNotEmpty && facultyTokens.contains(subCode);
+  }
+
   static bool resolveIsStrictlyClosed({
     required List<Map<String, dynamic>> departments,
     required List<Map<String, dynamic>> programs,
@@ -299,9 +332,7 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
         supabase.fetchAcademicPrograms(activeOnly: false),
         supabase.fetchSubjects(),
         supabase.fetchClassRoutines(departmentName: _user.department),
-        supabase.fetchAdvisingSubmissions(
-          departmentCode: _user.departmentCode,
-        ),
+        supabase.fetchAdvisingSubmissions(),
         supabase.fetchExamTerms(),
       ]);
 
@@ -360,7 +391,16 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
                 facultyDepartmentCode: facultyDeptCode,
               ));
 
-      final parsedSubs = rawSubs.map(AdvisingSubmission.fromSupabase).toList();
+      final parsedSubs = rawSubs
+          .map(AdvisingSubmission.fromSupabase)
+          .where(
+            (s) => TeacherAdvisingScreen.submissionMatchesFacultyScope(
+              sub: s,
+              faculty: _user,
+              facultyDept: facultyDept,
+            ),
+          )
+          .toList();
       final builtOfferings = TeacherAdvisingScreen.buildOfferingsFromSupabase(
         facultySubjects,
         routines,
@@ -405,13 +445,15 @@ class _TeacherAdvisingScreenState extends State<TeacherAdvisingScreen> {
       _subStream?.cancel();
       _subStream = supabase.streamAdvisingSubmissions().listen((rows) async {
         if (!mounted) return;
-        final deptFilter = _user.departmentCode?.trim().toUpperCase();
         final next = rows
             .map(AdvisingSubmission.fromSupabase)
-            .where((s) =>
-                deptFilter == null ||
-                deptFilter.isEmpty ||
-                s.departmentCode.toUpperCase() == deptFilter)
+            .where(
+              (s) => TeacherAdvisingScreen.submissionMatchesFacultyScope(
+                sub: s,
+                faculty: _user,
+                facultyDept: facultyDept,
+              ),
+            )
             .toList();
         final missing = next
             .where((s) =>

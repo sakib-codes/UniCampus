@@ -372,7 +372,31 @@ export default function TeacherGradesPage() {
         }
         return true;
       });
-      const remoteMap = new Map(sectionRemoteGrades.map((g) => [g.studentId, g]));
+      const scoreRemoteGrade = (g: SyncStudentGradeRow) =>
+        (g.isSubmitted ? 100000 : 0) + Math.round((Number(g.total) || 0) * 100);
+      const pickBetterGrade = (
+        curr: SyncStudentGradeRow | undefined,
+        next: SyncStudentGradeRow
+      ) => {
+        if (!curr) return next;
+        const cScore = scoreRemoteGrade(curr);
+        const nScore = scoreRemoteGrade(next);
+        if (nScore !== cScore) return nScore > cScore ? next : curr;
+        return curr;
+      };
+      const remoteByProfileId = new Map<string, SyncStudentGradeRow>();
+      const remoteMap = new Map<string, SyncStudentGradeRow>();
+      for (const g of sectionRemoteGrades) {
+        if (g.studentProfileId) {
+          remoteByProfileId.set(
+            g.studentProfileId,
+            pickBetterGrade(remoteByProfileId.get(g.studentProfileId), g)
+          );
+        }
+        if (g.studentId) {
+          remoteMap.set(g.studentId, pickBetterGrade(remoteMap.get(g.studentId), g));
+        }
+      }
 
       const resolvedTermName = selectedSemester.includes("•")
         ? selectedSemester.split("•").pop()!.trim()
@@ -417,7 +441,7 @@ export default function TeacherGradesPage() {
 
       const deptStudents = approvedDeptStudents.filter((p) => {
         const sid = p.student_id || "";
-        if (remoteMap.has(sid)) return true;
+        if (remoteByProfileId.has(p.id) || remoteMap.has(sid)) return true;
         if (enrolledAdvisingIds.size > 0) {
           return Boolean(sid && enrolledAdvisingIds.has(sid.trim().toLowerCase()));
         }
@@ -431,7 +455,7 @@ export default function TeacherGradesPage() {
 
       const built: StudentMarkEntry[] = deptStudents.map((st, idx) => {
         const sid = st.student_id || `STU-${String(idx + 1).padStart(4, "0")}`;
-        const remote = remoteMap.get(sid);
+        const remote = remoteByProfileId.get(st.id) || remoteMap.get(sid);
         const local = localMap.get(sid);
         if (!isRemoteLive && local) return computeGradeEntry(local);
         if (remote) {

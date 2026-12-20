@@ -919,6 +919,48 @@ export async function submitStudentCheckIn(payload: CheckInPayload): Promise<{
       });
       if (matched?.dbSessionId) {
         targetKey = matched.dbSessionId;
+        const profiles = adminService.getProfiles();
+        const studentProfile = profiles.find(
+          (p) =>
+            (payload.studentId &&
+              p.student_id?.trim().toLowerCase() === payload.studentId.trim().toLowerCase()) ||
+            (payload.name && p.full_name.trim().toLowerCase() === payload.name.trim().toLowerCase())
+        );
+        const subjects = adminService.getSubjects();
+        if (studentProfile) {
+          const check = checkStudentSessionEnrollment({
+            student: {
+              id: studentProfile.id,
+              studentId: studentProfile.student_id,
+              departmentId: studentProfile.department_id,
+              semesterId: studentProfile.semester_id,
+              sectionName: studentProfile.section_name,
+              role: studentProfile.role,
+            },
+            session: {
+              courseCode: matched.session.courseCode,
+              section: matched.session.section,
+              departmentId: matched.session.departmentId,
+              isLive: matched.session.isLive,
+              expiresAt: matched.session.expiresAt,
+            },
+            subjects,
+            advisingSubmissions: advisingService.getSubmissions().map((sub) => ({
+              studentProfileId: sub.studentProfileId,
+              studentId: sub.studentId,
+              status: sub.status,
+              selectedCourses: (sub.items || []).map((item) => ({
+                code: item.courseCode,
+              })),
+            })),
+          });
+          if (!check.allowed) {
+            return {
+              success: false,
+              error: check.error || "You are not enrolled in this subject or section.",
+            };
+          }
+        }
       }
     } catch {
       // fall through to existing targetKey
@@ -1496,6 +1538,163 @@ export function resolveTeacherAssignedSlots(params: {
   }
 
   return slots;
+}
+
+export function isRoutineSlotLiveNow(
+  slot: {
+    day_of_week: number;
+    start_time?: string | null;
+    end_time?: string | null;
+  },
+  now: Date = new Date()
+): boolean {
+  if (slot.day_of_week !== now.getDay()) return false;
+  const start = parseSlotTimeMinutes(slot.start_time);
+  const end = parseSlotTimeMinutes(slot.end_time);
+  if (start === null || end === null || end <= start) return false;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  return nowMinutes >= start && nowMinutes <= end;
+}
+
+export function checkStudentSessionEnrollment(params: {
+  student: {
+    id?: string | null;
+    studentId?: string | null;
+    departmentId?: string | null;
+    semesterId?: string | null;
+    sectionName?: string | null;
+    role?: string | null;
+  };
+  session: {
+    courseCode: string;
+    section?: string | null;
+    departmentId?: string | null;
+    isLive?: boolean;
+    expiresAt?: number;
+  };
+  subjects?: ReadonlyArray<{
+    code: string;
+    department_id?: string | null;
+    semester_id?: string | null;
+  }>;
+  advisingSubmissions?: ReadonlyArray<{
+    studentProfileId?: string | null;
+    studentId?: string | null;
+    status?: string | null;
+    selectedCourses?: ReadonlyArray<string | { code?: string; course_code?: string }>;
+  }>;
+  nowMs?: number;
+}): { allowed: boolean; error?: string } {
+  const { student, session, subjects = [], advisingSubmissions = [] } = params;
+  const nowMs = params.nowMs ?? Date.now();
+
+  if (session.isLive === false) {
+    return {
+      allowed: false,
+      error: "This attendance session is no longer live.",
+    };
+  }
+  if (
+    typeof session.expiresAt === "number" &&
+    session.expiresAt > 0 &&
+    session.expiresAt + 30000 < nowMs
+  ) {
+    return {
+      allowed: false,
+      error: "This attendance QR session has ended or expired.",
+    };
+  }
+
+  const role = (student.role || "student").trim().toLowerCase();
+  if (role !== "student") return { allowed: true };
+
+  const normCourse = normalizeCourseCode(session.courseCode || "");
+  if (!normCourse) {
+    return { allowed: false, error: "Invalid course code on attendance session." };
+  }
+
+  const studentPid = (student.id || "").trim();
+  const studentSid = (student.studentId || "").trim().toLowerCase();
+
+  // (a) Check approved/submitted advising submissions containing this course
+  const enrolledByAdvising = advisingSubmissions.some((sub) => {
+    const status = (sub.status || "").trim().toLowerCase();
+    if (status !== "submitted" && status !== "approved") return false;
+    const matchesStudent =
+      (studentPid && sub.studentProfileId && sub.studentProfileId.trim() === studentPid) ||
+      (studentSid && sub.studentId && sub.studentId.trim().toLowerCase() === studentSid);
+    if (!matchesStudent) return false;
+    const courses = sub.selectedCourses || [];
+    return courses.some((c) => {
+      const code =
+        typeof c === "string"
+          ? c
+          : c?.code || c?.course_code || "";
+      return normalizeCourseCode(code) === normCourse;
+    });
+  });
+
+  if (enrolledByAdvising) return { allowed: true };
+
+  // Defer to server RPC if local subject catalog is empty (cold offline start)
+  if (subjects.length === 0) {
+    return { allowed: true };
+  }
+
+  // (b) Closed-credit curriculum match (department + semester + section when present)
+  const matchedSubject = subjects.find((subj) => {
+    if (normalizeCourseCode(subj.code || "") !== normCourse) return false;
+    if (
+      session.departmentId &&
+      subj.department_id &&
+      subj.department_id !== session.departmentId
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  if (!matchedSubject) {
+    return {
+      allowed: false,
+      error: "You are not enrolled in this subject or section.",
+    };
+  }
+
+  const sameDept =
+    Boolean(student.departmentId) &&
+    Boolean(matchedSubject.department_id) &&
+    student.departmentId === matchedSubject.department_id;
+  const sameSemester =
+    !matchedSubject.semester_id ||
+    !student.semesterId ||
+    matchedSubject.semester_id === student.semesterId;
+
+  const normalizeSecSlug = (val?: string | null) =>
+    (val || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^section\s+/i, "")
+      .replace(/[^a-z0-9]+/g, "");
+  const sessionSec = normalizeSecSlug(session.section);
+  const studentSec = normalizeSecSlug(student.sectionName);
+  const sameSection =
+    !sessionSec ||
+    sessionSec === "all" ||
+    sessionSec === "gen" ||
+    sessionSec === "general" ||
+    sessionSec === "combined" ||
+    !studentSec ||
+    studentSec === sessionSec;
+
+  if (sameDept && sameSemester && sameSection) {
+    return { allowed: true };
+  }
+
+  return {
+    allowed: false,
+    error: "You are not enrolled in this subject or section.",
+  };
 }
 
 export function pickLiveOrNextTeachingSlot(

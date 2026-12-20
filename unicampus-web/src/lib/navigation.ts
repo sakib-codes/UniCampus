@@ -546,7 +546,58 @@ export function hasAnyOpenOrHybridAdvising(
   return false;
 }
 
+/**
+ * Returns true if the teacher's own assigned department/program supports Open or Hybrid
+ * credit advising. Admins and Demo Mode fall back to institution-wide check.
+ */
+export function isTeacherDepartmentAdvisingEnabled(params: {
+  currentUser: {
+    role?: string | null;
+    department_id?: string | null;
+    department_name?: string | null;
+    program_id?: string | null;
+  } | null;
+  programs: readonly AcademicProgram[];
+  departments: readonly Department[];
+  subjects: readonly Subject[];
+  isDemoMode?: boolean;
+}): boolean {
+  const { currentUser, programs, departments, subjects, isDemoMode = false } = params;
+  if (isDemoMode || currentUser?.role === "admin") {
+    return hasAnyOpenOrHybridAdvising(programs, departments, subjects, isDemoMode);
+  }
+
+  const rawDeptId = (currentUser?.department_id || "").trim();
+  const rawDeptName = (currentUser?.department_name || "").trim().toLowerCase();
+  const dept = departments.find(
+    (d) =>
+      (rawDeptId && d.id === rawDeptId) ||
+      (rawDeptName &&
+        (d.code.trim().toLowerCase() === rawDeptName ||
+          d.name.trim().toLowerCase() === rawDeptName))
+  );
+
+  if (!dept) {
+    return hasAnyOpenOrHybridAdvising(programs, departments, subjects, isDemoMode);
+  }
+
+  const programPool = programs.length > 0 ? programs : BUILT_IN_ACADEMIC_PROGRAMS;
+  const targetProgId = currentUser?.program_id || dept.program_id;
+  const prog =
+    (targetProgId
+      ? programPool.find((p) => p.id === targetProgId || p.slug === targetProgId)
+      : undefined) ??
+    programPool.find((p) => p.slug === "undergraduate" && p.is_enabled) ??
+    programPool.find((p) => p.is_enabled) ??
+    null;
+
+  if (prog && !prog.is_enabled) return false;
+  const deptSubjects = subjects.filter((s) => s.department_id === dept.id);
+  return resolveEffectiveAdvisingState(prog, dept, deptSubjects).advisingEnabled;
+}
+
 export interface AdaptiveNavOptions {
+  studentAdvisingEnabled?: boolean;
   studentAdvisingLabel?: string;
   studentFacultyLabel?: string;
   teacherAdvisingEnabled?: boolean;
@@ -562,7 +613,11 @@ export function adaptPortalNavItems(
   options: AdaptiveNavOptions
 ): NavItem[] {
   if (role === "student") {
-    return items.map((item) => {
+    const filtered =
+      options.studentAdvisingEnabled === false
+        ? items.filter((item) => item.id !== "advising")
+        : items;
+    return filtered.map((item) => {
       if (item.id === "advising" && options.studentAdvisingLabel) {
         return { ...item, label: options.studentAdvisingLabel };
       }

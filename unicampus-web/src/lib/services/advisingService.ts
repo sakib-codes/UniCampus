@@ -19,6 +19,7 @@ export interface AdvisingSubmissionRecord {
   studentProfileId?: string | null;
   studentId: string;
   studentName: string;
+  departmentId?: string | null;
   departmentCode: string;
   semesterName: string;
   cgpa: number;
@@ -128,10 +129,21 @@ class AdvisingService {
   }
 
   getStudentSubmission(
-    studentId: string = supabaseSyncBridge.isLive() ? "" : CANONICAL_STUDENT.studentId
+    studentId: string = supabaseSyncBridge.isLive() ? "" : CANONICAL_STUDENT.studentId,
+    studentProfileId?: string | null
   ): AdvisingSubmissionRecord | null {
-    if (!studentId) return null;
-    return readSubmissions().find((s) => s.studentId === studentId) ?? null;
+    const cleanPid = (studentProfileId || "").trim();
+    const cleanSid = (studentId || "").trim().toLowerCase();
+    if (!cleanPid && !cleanSid) return null;
+    const all = readSubmissions();
+    if (cleanPid) {
+      const byPid = all.find(
+        (s) => s.studentProfileId && s.studentProfileId.trim() === cleanPid
+      );
+      if (byPid) return byPid;
+    }
+    if (!cleanSid) return null;
+    return all.find((s) => (s.studentId || "").trim().toLowerCase() === cleanSid) ?? null;
   }
 
   upsertStudentPlan(

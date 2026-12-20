@@ -939,15 +939,42 @@ class AdminService {
 
       if (supabaseSyncBridge.isLive()) {
         const results = await Promise.all(
-          syncTasks.map(({ id, updates }) =>
-            supabaseSyncBridge.updateProfileDetails(id, updates)
-          )
+          syncTasks.map(async ({ id, updates }) => {
+            const ok = await supabaseSyncBridge.updateProfileDetails(id, updates);
+            if (ok && role === 'student' && updates.student_id) {
+              const client = getSupabaseClient();
+              if (client) {
+                const cascadeTables = [
+                  'student_grades',
+                  'attendance_records',
+                  'promotion_history',
+                  'advising_submissions',
+                  'student_invoices',
+                  'absent_alerts',
+                ];
+                for (const table of cascadeTables) {
+                  try {
+                    await client
+                      .from(table)
+                      .update({ student_id: updates.student_id })
+                      .eq('student_profile_id', id);
+                  } catch {
+                    // Best-effort cascade per table
+                  }
+                }
+              }
+            }
+            return ok;
+          })
         );
         results.forEach((ok) => {
           if (ok) syncedCount += 1;
           else failedCount += 1;
         });
         supabaseSyncBridge.invalidate('profiles:');
+        if (role === 'student') {
+          supabaseSyncBridge.invalidate('grades:');
+        }
       } else {
         syncedCount = updatedCount;
       }

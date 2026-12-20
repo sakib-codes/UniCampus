@@ -12,10 +12,13 @@ import 'package:unicampus_mobile/src/features/auth/controllers/auth_controller.d
 import 'package:unicampus_mobile/src/features/guardian/screens/guardian_portal_screen.dart';
 import 'package:unicampus_mobile/src/features/messages/screens/chat_thread_screen.dart';
 import 'package:unicampus_mobile/src/features/messages/services/call_signaling_service.dart';
+import 'package:unicampus_mobile/src/features/student/screens/exam_admit_card_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/notice_detail_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/routine_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/student_attendance_screen.dart';
 import 'package:unicampus_mobile/src/features/teacher/screens/attendance_hub_screen.dart';
+import 'package:unicampus_mobile/src/features/teacher/screens/gradebook_screen.dart';
+import 'package:unicampus_mobile/src/features/teacher/screens/teacher_advising_screen.dart';
 
 Widget _wrap(Widget child) => MaterialApp(
       theme: AppTheme.lightTheme,
@@ -536,6 +539,319 @@ void main() {
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('RES-086: slot duration, strict QR & gradebook ID deduplication', () {
+    test('AdminSystemSettingsData generates 45m slots and 90m lab end time', () {
+      expect(AdminSystemSettingsData.defaultClassSlotDurationMinutes, 45);
+      final slots = AdminSystemSettingsData.generateCampusTimeSlots(45);
+      expect(slots.first['startTime'], '08:30 AM');
+      expect(slots.first['endTime'], '09:15 AM');
+      expect(slots.any((s) => s['isBreak'] == true), isTrue);
+      expect(
+        AdminSystemSettingsData.computeEndTimeFromStart('08:30 AM', 90),
+        '10:00 AM',
+      );
+    });
+
+    test('AttendanceHubScreen.isOptionLiveNow checks strict scheduled window', () {
+      final option = <String, dynamic>{
+        'dayOfWeek': 0, // Sunday
+        'startTime': '08:30 AM',
+        'endTime': '09:15 AM',
+      };
+      expect(
+        AttendanceHubScreen.isOptionLiveNow(option, now: DateTime(2026, 12, 20, 8, 29)),
+        isFalse,
+      );
+      expect(
+        AttendanceHubScreen.isOptionLiveNow(option, now: DateTime(2026, 12, 20, 8, 30)),
+        isTrue,
+      );
+      expect(
+        AttendanceHubScreen.isOptionLiveNow(option, now: DateTime(2026, 12, 20, 9, 15)),
+        isTrue,
+      );
+      expect(
+        AttendanceHubScreen.isOptionLiveNow(option, now: DateTime(2026, 12, 20, 9, 16)),
+        isFalse,
+      );
+    });
+
+    test('AttendanceCheckInHelper.validateStudentSessionEligibility blocks wrong course or expired session', () {
+      final now = DateTime(2026, 12, 20, 9, 0);
+      const student = UserProfile(
+        id: 'stu-eng-1',
+        name: 'Raisa Islam',
+        email: 'raisa@campus.edu',
+        avatarUrl: '',
+        role: UserRole.student,
+        campusId: 'ENGLIS-26-1001',
+        studentId: 'ENGLIS-26-1001',
+        department: 'English',
+        departmentId: 'dept-eng',
+        semesterId: 'sem-1',
+        sectionName: 'Section A',
+      );
+      final subjects = <Map<String, dynamic>>[
+        {'code': 'ENG-101', 'department_id': 'dept-eng', 'semester_id': 'sem-1'},
+        {'code': 'CSE-101', 'department_id': 'dept-cse', 'semester_id': 'sem-1'},
+      ];
+
+      expect(
+        AttendanceCheckInHelper.validateStudentSessionEligibility(
+          session: {
+            'is_live': true,
+            'course_code': 'ENG-101',
+            'department_id': 'dept-eng',
+            'section': 'Section A',
+            'expires_at': now.millisecondsSinceEpoch + 15000,
+          },
+          student: student,
+          subjects: subjects,
+          now: now,
+        ),
+        isNull,
+      );
+
+      expect(
+        AttendanceCheckInHelper.validateStudentSessionEligibility(
+          session: {
+            'is_live': true,
+            'course_code': 'CSE-101',
+            'department_id': 'dept-cse',
+            'section': 'Section A',
+            'expires_at': now.millisecondsSinceEpoch + 15000,
+          },
+          student: student,
+          subjects: subjects,
+          now: now,
+        ),
+        isNotNull,
+      );
+
+      expect(
+        AttendanceCheckInHelper.validateStudentSessionEligibility(
+          session: {
+            'is_live': true,
+            'course_code': 'ENG-101',
+            'department_id': 'dept-eng',
+            'section': 'Section A',
+            'expires_at': now.millisecondsSinceEpoch - 60000,
+          },
+          student: student,
+          subjects: subjects,
+          now: now,
+        ),
+        isNotNull,
+      );
+    });
+
+    test('GradebookScreen.mergeGradebookRows deduplicates reformatted student ID keeping marks and live ID', () {
+      const student = UserProfile(
+        id: 'profile-raisa',
+        name: 'Raisa Islam',
+        email: 'raisa@campus.edu',
+        avatarUrl: '',
+        role: UserRole.student,
+        campusId: 'ENGLIS-26-1001',
+        studentId: 'ENGLIS-26-1001',
+        department: 'English',
+        departmentId: 'dept-eng',
+      );
+      final merged = GradebookScreen.mergeGradebookRows(
+        students: const [student],
+        existingGrades: const [
+          {
+            'student_profile_id': 'profile-raisa',
+            'student_id': '26-ENGLI-1001',
+            'student_name': 'Raisa Islam',
+            'total': 80.0,
+            'is_submitted': true,
+          },
+          {
+            'student_profile_id': 'profile-raisa',
+            'student_id': 'ENGLIS-26-1001',
+            'student_name': 'Raisa Islam',
+            'total': 0.0,
+            'is_submitted': false,
+          },
+        ],
+        buildBlankRow: (p) => {
+          'student_profile_id': p.id,
+          'student_id': p.studentId ?? p.campusId,
+          'student_name': p.name,
+          'total': 0.0,
+          'is_submitted': false,
+        },
+      );
+
+      expect(merged.length, 1);
+      expect(merged.first['student_id'], 'ENGLIS-26-1001');
+      expect(merged.first['total'], 80.0);
+    });
+  });
+
+  group('RES-087: advising credit-mode gating, admit card & queue scope', () {
+    test('AdvisingEngine.isAdvisingEnabledForUser disables closed dept and enables open dept', () {
+      final programs = <Map<String, dynamic>>[
+        {
+          'id': 'prog-ug',
+          'slug': 'undergraduate',
+          'default_credit_mode': 'closed',
+          'is_enabled': true,
+        },
+      ];
+      final departments = <Map<String, dynamic>>[
+        {'id': 'dept-eng', 'code': 'ENGLIS', 'name': 'English literature', 'program_id': 'prog-ug', 'credit_mode': 'closed'},
+        {'id': 'dept-cse', 'code': 'CSE', 'name': 'Computer Science', 'program_id': 'prog-ug', 'credit_mode': 'open'},
+      ];
+      final subjects = <Map<String, dynamic>>[
+        {'department_id': 'dept-eng', 'semester_id': 'sem-1', 'code': 'ENG-101', 'credit_mode': 'closed'},
+        {'department_id': 'dept-cse', 'semester_id': 'sem-1', 'code': 'CSE-101', 'credit_mode': 'open'},
+      ];
+
+      const engStudent = UserProfile(
+        id: 'u-eng-stu',
+        name: 'Raisa Islam',
+        email: 'raisa@campus.edu',
+        avatarUrl: '',
+        role: UserRole.student,
+        campusId: 'ENGLIS-26-1001',
+        department: 'English literature',
+        departmentId: 'dept-eng',
+        departmentCode: 'ENGLIS',
+        semesterId: 'sem-1',
+      );
+      const engTeacher = UserProfile(
+        id: 'u-eng-tch',
+        name: 'Dr. Eng',
+        email: 'eng@campus.edu',
+        avatarUrl: '',
+        role: UserRole.teacher,
+        campusId: 'FAC-ENG-001',
+        department: 'English literature',
+        departmentId: 'dept-eng',
+        departmentCode: 'ENGLIS',
+      );
+      const cseTeacher = UserProfile(
+        id: 'u-cse-tch',
+        name: 'Dr. Cse',
+        email: 'cse@campus.edu',
+        avatarUrl: '',
+        role: UserRole.teacher,
+        campusId: 'FAC-CSE-001',
+        department: 'Computer Science',
+        departmentId: 'dept-cse',
+        departmentCode: 'CSE',
+      );
+
+      expect(
+        AdvisingEngine.isAdvisingEnabledForUser(
+          user: engStudent,
+          departments: departments,
+          programs: programs,
+          subjects: subjects,
+        ),
+        isFalse,
+      );
+      expect(
+        AdvisingEngine.isAdvisingEnabledForUser(
+          user: engTeacher,
+          departments: departments,
+          programs: programs,
+          subjects: subjects,
+        ),
+        isFalse,
+      );
+      expect(
+        AdvisingEngine.isAdvisingEnabledForUser(
+          user: cseTeacher,
+          departments: departments,
+          programs: programs,
+          subjects: subjects,
+        ),
+        isTrue,
+      );
+    });
+
+    test('ExamAdmitCardScreen.evaluateEligibility confirms closed mode even with stale draft', () {
+      final closedRes = ExamAdmitCardScreen.evaluateEligibility(
+        attendanceRows: const [],
+        approvedOrLatestSub: const {'status': 'draft'},
+        effectiveAdvisingMode: 'closed',
+      );
+      expect(closedRes.registrationConfirmed, isTrue);
+
+      final hybridRes = ExamAdmitCardScreen.evaluateEligibility(
+        attendanceRows: const [],
+        approvedOrLatestSub: null,
+        effectiveAdvisingMode: 'hybrid',
+      );
+      expect(hybridRes.registrationConfirmed, isFalse);
+
+      final openApprovedRes = ExamAdmitCardScreen.evaluateEligibility(
+        attendanceRows: const [],
+        approvedOrLatestSub: const {'status': 'approved'},
+        effectiveAdvisingMode: 'open',
+      );
+      expect(openApprovedRes.registrationConfirmed, isTrue);
+    });
+
+    test('TeacherAdvisingScreen.submissionMatchesFacultyScope matches by departmentId and excludes drafts', () {
+      const faculty = UserProfile(
+        id: 'fac-1',
+        name: 'Dr. Eng',
+        email: 'eng@campus.edu',
+        avatarUrl: '',
+        role: UserRole.teacher,
+        campusId: 'FAC-ENG-001',
+        department: 'English literature',
+        departmentId: 'dept-eng',
+        departmentCode: 'ENG',
+      );
+      final draftSub = const AdvisingSubmission(
+        id: 'sub-draft',
+        studentId: 'ENGLIS-26-1001',
+        studentName: 'Raisa Islam',
+        departmentId: 'dept-eng',
+        departmentCode: 'ENGLIS',
+        semesterName: '12th Semester',
+        cgpa: 3.5,
+        maxCredits: 18,
+        items: [],
+        status: 'draft',
+      );
+      final submittedSub = const AdvisingSubmission(
+        id: 'sub-sent',
+        studentId: 'ENGLIS-26-1001',
+        studentName: 'Raisa Islam',
+        departmentId: 'dept-eng',
+        departmentCode: 'ENGLIS',
+        semesterName: '12th Semester',
+        cgpa: 3.5,
+        maxCredits: 18,
+        items: [],
+        status: 'submitted',
+      );
+
+      expect(
+        TeacherAdvisingScreen.submissionMatchesFacultyScope(
+          sub: draftSub,
+          faculty: faculty,
+          facultyDept: const {'id': 'dept-eng', 'code': 'ENGLIS', 'name': 'English literature'},
+        ),
+        isFalse,
+      );
+      expect(
+        TeacherAdvisingScreen.submissionMatchesFacultyScope(
+          sub: submittedSub,
+          faculty: faculty,
+          facultyDept: const {'id': 'dept-eng', 'code': 'ENGLIS', 'name': 'English literature'},
+        ),
+        isTrue,
+      );
     });
   });
 }

@@ -20,7 +20,11 @@ import {
   type WeekdayShort,
 } from "@/lib/adminSettings";
 import { INSTITUTION_PRESETS } from "@/lib/academicPrograms";
-import { DEFAULT_ACADEMIC_YEAR, formatAcademicTerm } from "@/lib/canonicalCampus";
+import {
+  DEFAULT_ACADEMIC_YEAR,
+  clampClassSlotDuration,
+  formatAcademicTerm,
+} from "@/lib/canonicalCampus";
 import { adminService } from "@/lib/services/adminService";
 import {
   DIAGNOSTIC_SCHEMA_TABLES,
@@ -1051,6 +1055,72 @@ export default function AdminSettingsPage() {
                         <p className="text-xs text-fg-muted mt-1">
                           Administrators will be asked to re-authenticate after continuous inactivity (5–1440 minutes).
                         </p>
+                      </div>
+
+                      {/* Class Period Duration */}
+                      <div className="pt-4 border-t border-line space-y-3">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="admin-class-slot-duration"
+                            className="block text-sm font-medium text-fg"
+                          >
+                            Class Period Duration (Minutes)
+                          </label>
+                          <p className="text-xs text-fg-muted">
+                            Single theory class uses 1 slot; lab classes automatically span 2 consecutive slots.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {[30, 40, 45, 50, 60].map((mins) => {
+                            const active = settings.classSlotDurationMinutes === mins;
+                            return (
+                              <button
+                                key={mins}
+                                type="button"
+                                onClick={() =>
+                                  setSettings((prev) => ({
+                                    ...prev,
+                                    classSlotDurationMinutes: mins,
+                                  }))
+                                }
+                                className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
+                                  active
+                                    ? "bg-brand-soft border-brand text-brand"
+                                    : "bg-canvas border-line text-fg hover:border-brand/50"
+                                }`}
+                              >
+                                {mins}m
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <input
+                            id="admin-class-slot-duration"
+                            type="number"
+                            min={20}
+                            max={180}
+                            value={settings.classSlotDurationMinutes}
+                            onChange={(e) =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                classSlotDurationMinutes: Number(e.target.value),
+                              }))
+                            }
+                            onBlur={() =>
+                              setSettings((prev) => ({
+                                ...prev,
+                                classSlotDurationMinutes: clampClassSlotDuration(
+                                  prev.classSlotDurationMinutes
+                                ),
+                              }))
+                            }
+                            className="w-full sm:w-36 min-h-[44px] px-3 py-2 font-sans tabular-nums rounded-xl bg-canvas border border-line text-fg placeholder:text-fg-muted text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/15"
+                          />
+                          <p className="text-xs font-medium text-fg-muted tabular-nums">
+                            Single Theory Class: {clampClassSlotDuration(settings.classSlotDurationMinutes)} min • Lab Class (2 slots): {clampClassSlotDuration(settings.classSlotDurationMinutes) * 2} min
+                          </p>
+                        </div>
                       </div>
 
                       {/* Role Preview Control */}

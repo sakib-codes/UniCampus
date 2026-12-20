@@ -270,13 +270,97 @@ export const CANONICAL_ROSTER_NAMES: readonly string[] = [];
 
 export const CANONICAL_ROSTER: readonly { studentId: string; name: string }[] = [];
 
-export const CANONICAL_TIME_SLOTS = [
-  "08:30–10:00",
-  "10:15–11:45",
-  "11:45–01:00",
-  "01:00–02:30",
-  "02:45–04:45",
-] as const;
+export const DEFAULT_CLASS_SLOT_MINUTES = 45;
+
+export interface CampusTimeSlot {
+  label: string;
+  sub: string;
+  startTime: string;
+  endTime: string;
+  startMinutes: number;
+  endMinutes: number;
+  durationMinutes: number;
+  isBreak?: boolean;
+}
+
+export function clampClassSlotDuration(minutes: number): number {
+  if (!Number.isFinite(minutes)) return DEFAULT_CLASS_SLOT_MINUTES;
+  return Math.min(180, Math.max(20, Math.round(minutes)));
+}
+
+export function formatMinutesTo12Hour(totalMinutes: number): string {
+  const normalized = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(normalized / 60);
+  const mins = normalized % 60;
+  const mer = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, "0")}:${String(mins).padStart(2, "0")} ${mer}`;
+}
+
+function formatMinutesToCompact(totalMinutes: number): string {
+  const normalized = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const h24 = Math.floor(normalized / 60);
+  const mins = normalized % 60;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+}
+
+/**
+ * Generates campus schedule slots starting at 08:30 AM using the configured single-class duration.
+ * Includes a Midday Recess window starting at/after 01:00 PM.
+ * Theory classes span 1 slot (duration), Lab classes span 2 consecutive non-break slots (2 × duration).
+ */
+export function generateCampusTimeSlots(
+  slotDurationMinutes: number = DEFAULT_CLASS_SLOT_MINUTES
+): CampusTimeSlot[] {
+  const duration = clampClassSlotDuration(slotDurationMinutes);
+  const dayStart = 8 * 60 + 30; // 08:30 AM
+  const dayEnd = 17 * 60; // 05:00 PM
+  const middayTarget = 13 * 60; // 01:00 PM
+  const slots: CampusTimeSlot[] = [];
+
+  let cursor = dayStart;
+  let slotNumber = 1;
+  let breakInserted = false;
+
+  while (cursor + duration <= dayEnd && slots.length < 24) {
+    if (!breakInserted && cursor >= middayTarget) {
+      const breakEnd = cursor + duration;
+      slots.push({
+        label: `${formatMinutesToCompact(cursor)}–${formatMinutesToCompact(breakEnd)}`,
+        sub: `Recess • ${duration}m`,
+        startTime: formatMinutesTo12Hour(cursor),
+        endTime: formatMinutesTo12Hour(breakEnd),
+        startMinutes: cursor,
+        endMinutes: breakEnd,
+        durationMinutes: duration,
+        isBreak: true,
+      });
+      cursor = breakEnd;
+      breakInserted = true;
+      continue;
+    }
+
+    const end = cursor + duration;
+    slots.push({
+      label: `${formatMinutesToCompact(cursor)}–${formatMinutesToCompact(end)}`,
+      sub: `Slot ${slotNumber} • ${duration}m`,
+      startTime: formatMinutesTo12Hour(cursor),
+      endTime: formatMinutesTo12Hour(end),
+      startMinutes: cursor,
+      endMinutes: end,
+      durationMinutes: duration,
+    });
+    slotNumber += 1;
+    cursor = end;
+  }
+
+  return slots;
+}
+
+export const CANONICAL_TIME_SLOTS: readonly string[] = generateCampusTimeSlots(
+  DEFAULT_CLASS_SLOT_MINUTES
+).map((s) => s.label);
 
 export const GRADE_WEIGHTS = {
   attendance: 10,

@@ -130,6 +130,7 @@ class AdvisingSubmission {
   final String studentProfileId;
   final String studentId;
   final String studentName;
+  final String? departmentId;
   final String departmentCode;
   final String semesterName;
   final double cgpa;
@@ -146,6 +147,7 @@ class AdvisingSubmission {
     this.studentProfileId = '',
     required this.studentId,
     required this.studentName,
+    this.departmentId,
     required this.departmentCode,
     required this.semesterName,
     required this.cgpa,
@@ -160,6 +162,7 @@ class AdvisingSubmission {
 
   AdvisingSubmission copyWith({
     String? id,
+    String? departmentId,
     List<SelectedRegistrationItem>? items,
     String? status,
     String? submittedAt,
@@ -173,6 +176,7 @@ class AdvisingSubmission {
       studentProfileId: studentProfileId,
       studentId: studentId,
       studentName: studentName,
+      departmentId: departmentId ?? this.departmentId,
       departmentCode: departmentCode,
       semesterName: semesterName,
       cgpa: cgpa,
@@ -205,6 +209,7 @@ class AdvisingSubmission {
     final rawCgpa = row['cgpa'];
     final rawMaxCr = row['max_credits'] ?? row['maxCredits'];
 
+    final rawDeptId = row['department_id']?.toString().trim();
     final rawDeptCode = (row['department_code'] ?? '').toString().trim();
     final rawSemName = (row['semester_name'] ?? '').toString().trim();
 
@@ -213,6 +218,7 @@ class AdvisingSubmission {
       studentProfileId: (row['student_profile_id'] ?? '').toString(),
       studentId: (row['student_id'] ?? '').toString(),
       studentName: (row['student_name'] ?? 'Student').toString(),
+      departmentId: (rawDeptId != null && rawDeptId.isNotEmpty) ? rawDeptId : null,
       departmentCode: rawDeptCode.isEmpty ? 'GEN' : rawDeptCode,
       semesterName: rawSemName.isEmpty ? 'Current Term' : rawSemName,
       cgpa: rawCgpa is num
@@ -622,6 +628,101 @@ class AdvisingEngine {
       maxCredits: 0,
       honorMaxCredits: 0,
     );
+  }
+
+  static bool isAdvisingEnabledForUser({
+    required UserProfile user,
+    required List<Map<String, dynamic>> departments,
+    required List<Map<String, dynamic>> programs,
+    required List<Map<String, dynamic>> subjects,
+    List<Map<String, dynamic>> semesters = const [],
+  }) {
+    if (user.role == UserRole.admin) {
+      for (final d in departments) {
+        final prog = resolveStudentProgram(programs, department: d);
+        if (prog != null && prog['is_enabled'] == false) continue;
+        final deptId = d['id']?.toString();
+        final deptSubjects = subjects
+            .where((s) => deptId != null && s['department_id']?.toString() == deptId)
+            .toList();
+        if (resolveEffectiveAdvisingState(
+          program: prog,
+          department: d,
+          termSubjects: deptSubjects,
+        ).advisingEnabled) {
+          return true;
+        }
+      }
+      return departments.isEmpty;
+    }
+
+    final rawDeptId = (user.departmentId ?? '').trim();
+    final rawDeptCode = (user.departmentCode ?? '').trim().toLowerCase();
+    final rawDeptName = user.department.trim().toLowerCase();
+    Map<String, dynamic>? dept;
+    for (final d in departments) {
+      final dId = (d['id'] ?? '').toString().trim();
+      final dCode = (d['code'] ?? '').toString().trim().toLowerCase();
+      final dName = (d['name'] ?? '').toString().trim().toLowerCase();
+      if ((rawDeptId.isNotEmpty && dId == rawDeptId) ||
+          (rawDeptCode.isNotEmpty && dCode == rawDeptCode) ||
+          (rawDeptName.isNotEmpty &&
+              (dName == rawDeptName || dCode == rawDeptName))) {
+        dept = d;
+        break;
+      }
+    }
+
+    final prog = resolveStudentProgram(
+      programs,
+      userProgramId: user.programId,
+      department: dept,
+    );
+    if (prog != null && prog['is_enabled'] == false) return false;
+
+    final deptId = (dept?['id'] ?? user.departmentId ?? '').toString().trim();
+    final deptSubjects = deptId.isNotEmpty
+        ? subjects
+            .where((s) => (s['department_id'] ?? '').toString().trim() == deptId)
+            .toList()
+        : subjects;
+
+    List<Map<String, dynamic>> scopedSubjects = deptSubjects;
+    if (user.role == UserRole.student && deptSubjects.isNotEmpty) {
+      final semNameById = <String, String>{
+        for (final s in semesters)
+          if (s['id'] != null && s['name'] != null)
+            s['id'].toString(): s['name'].toString(),
+      };
+      final targetSemId = (user.semesterId ?? '').trim();
+      final targetSemName = (user.semesterName ??
+              (targetSemId.isNotEmpty ? semNameById[targetSemId] : null) ??
+              '')
+          .trim()
+          .toLowerCase();
+      final semMatches = deptSubjects.where((s) {
+        final sid = (s['semester_id'] ?? '').toString().trim();
+        if (targetSemId.isNotEmpty && sid == targetSemId) return true;
+        final sName =
+            ((sid.isNotEmpty ? semNameById[sid] : null) ??
+                    (s['semester_name'] ?? '').toString())
+                .trim()
+                .toLowerCase();
+        if (targetSemName.isEmpty || sName.isEmpty) return false;
+        return sName == targetSemName ||
+            sName.startsWith(targetSemName) ||
+            targetSemName.startsWith(sName);
+      }).toList();
+      if (semMatches.isNotEmpty) {
+        scopedSubjects = semMatches;
+      }
+    }
+
+    return resolveEffectiveAdvisingState(
+      program: prog,
+      department: dept,
+      termSubjects: scopedSubjects,
+    ).advisingEnabled;
   }
 
   static bool hasAdvisingHold(UserProfile user) =>

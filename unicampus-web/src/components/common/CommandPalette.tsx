@@ -21,7 +21,7 @@ import {
   getInstitutionBranding,
   getStudentNavLabels,
 } from "@/lib/programTerminology";
-import { hasAnyOpenOrHybridAdvising } from "@/lib/navigation";
+import { isTeacherDepartmentAdvisingEnabled } from "@/lib/navigation";
 import {
   Search,
   Home,
@@ -147,12 +147,13 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         advisingEnabled: studentAdvisingEnabled,
       });
 
-      const teacherAdvisingEnabled = hasAnyOpenOrHybridAdvising(
+      const teacherAdvisingEnabled = isTeacherDepartmentAdvisingEnabled({
+        currentUser,
         programs,
         departments,
         subjects,
-        isDemoMode
-      );
+        isDemoMode,
+      });
 
       return {
         branding,
@@ -630,6 +631,9 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       return false;
     }
     if (isAdmin && (cmd.category === "Faculty" || cmd.studentOnly)) {
+      return false;
+    }
+    if (isStudent && !adaptiveMeta.studentAdvisingEnabled && cmd.id === "nav-advising") {
       return false;
     }
     if (isDeptAdmin && cmd.superAdminOnly) {

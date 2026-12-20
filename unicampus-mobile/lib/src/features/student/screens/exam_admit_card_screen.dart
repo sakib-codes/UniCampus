@@ -13,6 +13,7 @@ import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
+import 'student_advising_screen.dart';
 import 'student_payments_screen.dart';
 
 class _AdmitCourseEntry {
@@ -69,9 +70,10 @@ class ExamAdmitCardScreen extends StatefulWidget {
     bool? registrationConfirmedOverride,
   }) {
     final registrationConfirmed = registrationConfirmedOverride ??
-        (approvedOrLatestSub != null
-            ? approvedOrLatestSub['status'] == 'approved'
-            : effectiveAdvisingMode == 'closed');
+        (effectiveAdvisingMode == 'closed'
+            ? true
+            : (approvedOrLatestSub != null &&
+                approvedOrLatestSub['status'] == 'approved'));
 
     if (minAttendanceOverride != null) {
       return (
@@ -144,6 +146,8 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
 
   double _totalDue = 0.0;
   bool _registrationConfirmed = true;
+  String _effectiveAdvisingMode = 'closed';
+  String? _advisingSubmissionStatus;
   bool _hasRecordedAttendance = false;
   bool _overallAttendanceMet = false;
   List<_AdmitCourseEntry> _courses = const [];
@@ -205,6 +209,7 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
         supabase.fetchAttendanceSessions(),
         supabase.fetchDepartments(),
         supabase.fetchAcademicPrograms(activeOnly: false),
+        supabase.fetchSemesters(),
       ]);
       await supabase.fetchSystemSettings().catchError((_) => null);
       if (!mounted) return;
@@ -232,6 +237,36 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
       final sessionRows = results[6];
       final departments = results[7];
       final programs = results[8];
+      final semesters = results[9];
+
+      final semNameById = <String, String>{
+        for (final s in semesters)
+          if (s['id'] != null && s['name'] != null)
+            s['id'].toString(): s['name'].toString(),
+      };
+      final targetSemId = (user.semesterId ?? '').trim();
+      final targetSemName = (user.semesterName ??
+              (targetSemId.isNotEmpty ? semNameById[targetSemId] : null) ??
+              '')
+          .trim()
+          .toLowerCase();
+      final termSubjects = subjectRows.where((s) {
+        final sid = (s['semester_id'] ?? '').toString().trim();
+        if (targetSemId.isNotEmpty && sid == targetSemId) return true;
+        final sName =
+            ((sid.isNotEmpty ? semNameById[sid] : null) ??
+                    (s['semester_name'] ?? '').toString())
+                .trim()
+                .toLowerCase();
+        if (targetSemName.isEmpty || sName.isEmpty) return false;
+        if (sName == targetSemName) return true;
+        final tTok = targetSemName.split(RegExp(r'\s+')).first;
+        final sTok = sName.split(RegExp(r'\s+')).first;
+        if (tTok == sTok && RegExp(r'\d').hasMatch(tTok)) return true;
+        return sName.startsWith(targetSemName) ||
+            targetSemName.startsWith(sName);
+      }).toList();
+      final activeSubjects = termSubjects.isNotEmpty ? termSubjects : subjectRows;
 
       final dept = departments.cast<Map<String, dynamic>?>().firstWhere(
             (d) =>
@@ -247,7 +282,7 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
       final effectiveState = AdvisingEngine.resolveEffectiveAdvisingState(
         program: program,
         department: dept,
-        termSubjects: subjectRows,
+        termSubjects: activeSubjects,
       );
 
       final approvedSub = advisingRows.cast<Map<String, dynamic>?>().firstWhere(
@@ -356,6 +391,24 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
             ),
           );
         }
+        if (effectiveState.effectiveMode == 'closed' || courseEntries.isEmpty) {
+          for (final s in activeSubjects) {
+            final code = AdvisingEngine.normalizeCourseCode(
+              SchemaNormalizer.subjectCode(s, normalize: false),
+            );
+            if (code.isEmpty || !seen.add(code)) continue;
+            courseEntries.add(
+              _AdmitCourseEntry(
+                code: code,
+                title: SchemaNormalizer.subjectTitle(s, fallback: code),
+                credits: SchemaNormalizer.credit(s, fallback: 3.0),
+                attendancePct: attendanceForCourse(code),
+                examDate: 'Exam Routine TBA',
+                room: 'Main Exam Hall',
+              ),
+            );
+          }
+        }
       }
 
       final eligibility = ExamAdmitCardScreen.evaluateEligibility(
@@ -369,6 +422,8 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
       setState(() {
         _totalDue = due;
         _registrationConfirmed = eligibility.registrationConfirmed;
+        _effectiveAdvisingMode = effectiveState.effectiveMode;
+        _advisingSubmissionStatus = approvedSub?['status']?.toString();
         _hasRecordedAttendance = eligibility.hasRecordedAttendance;
         _overallAttendanceMet = eligibility.minAttendanceMet;
         _courses = courseEntries;
@@ -475,9 +530,36 @@ class _ExamAdmitCardScreenState extends State<ExamAdmitCardScreen> {
                               colors,
                               title: 'Course Registration',
                               subtitle: _registrationConfirmed
-                                  ? 'Semester courses verified for examination'
-                                  : 'Advising approval pending',
+                                  ? (_effectiveAdvisingMode == 'closed'
+                                      ? 'Auto-enrolled (Closed Credit curriculum)'
+                                      : 'Course advising approved')
+                                  : (_advisingSubmissionStatus == 'submitted'
+                                      ? 'Submitted — awaiting faculty advisor review'
+                                      : (_advisingSubmissionStatus ==
+                                              'revision_requested'
+                                          ? 'Revision requested by faculty advisor'
+                                          : 'Course advising not submitted yet')),
                               cleared: _registrationConfirmed,
+                              trailingAction: (!_registrationConfirmed &&
+                                      _effectiveAdvisingMode != 'closed')
+                                  ? UcButton(
+                                      label: 'Advise',
+                                      height: 36,
+                                      variant: UcButtonVariant.outline,
+                                      onPressed: () {
+                                        Navigator.of(context)
+                                            .push(
+                                              MaterialPageRoute(
+                                                builder: (_) =>
+                                                    const StudentAdvisingScreen(),
+                                              ),
+                                            )
+                                            .then((_) {
+                                          if (mounted) _loadData();
+                                        });
+                                      },
+                                    )
+                                  : null,
                             ),
                             Divider(height: 1, thickness: 1, color: colors.line),
                             _buildClearanceRow(

@@ -370,6 +370,28 @@ class AttendanceHubScreen extends StatefulWidget {
     return alerts;
   }
 
+  @visibleForTesting
+  static bool isOptionLiveNow(
+    Map<String, dynamic> option, {
+    DateTime? now,
+  }) {
+    final rawDow = option['dayOfWeek'] ?? option['day_of_week'];
+    final dow = rawDow is int ? rawDow : int.tryParse(rawDow?.toString() ?? '');
+    if (dow == null) return false;
+    final ref = now ?? DateTime.now();
+    // Dart DateTime.weekday: Mon=1..Sun=7 -> BdCalendar / Postgres: Sun=0..Sat=6
+    final todayDow = ref.weekday % 7;
+    if (dow != todayDow) return false;
+
+    final startStr = (option['startTime'] ?? option['start_time'] ?? '').toString();
+    final endStr = (option['endTime'] ?? option['end_time'] ?? '').toString();
+    final startMin = AdminSystemSettingsData.parseTimeToMinutes(startStr);
+    final endMin = AdminSystemSettingsData.parseTimeToMinutes(endStr);
+    if (startMin == null || endMin == null || endMin <= startMin) return false;
+    final nowMin = ref.hour * 60 + ref.minute;
+    return nowMin >= startMin && nowMin <= endMin;
+  }
+
   @override
   State<AttendanceHubScreen> createState() => _AttendanceHubScreenState();
 }
@@ -383,6 +405,8 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   int _rotationCount = 1;
   int _secondsLeft = 15;
   Timer? _rotationTimer;
+  Timer? _clockTimer;
+  bool _wasLiveWindowOpen = false;
   StreamSubscription<List<Map<String, dynamic>>>? _sessionsSub;
   StreamSubscription<List<Map<String, dynamic>>>? _correctionsSub;
 
@@ -406,6 +430,106 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   List<Map<String, dynamic>> _historySessions = const [];
   List<Map<String, dynamic>> _correctionRequests = const [];
   String? _loadError;
+
+  Map<String, String>? get _selectedOption {
+    if (_selectedOptionKey.isEmpty) return null;
+    for (final opt in _courseOptions) {
+      if (opt['key'] == _selectedOptionKey) return opt;
+    }
+    return null;
+  }
+
+  bool get _isSelectedOptionLiveNow {
+    if (!SupabaseService.instance.isLiveMode) return true;
+    final opt = _selectedOption;
+    if (opt == null) return false;
+    return AttendanceHubScreen.isOptionLiveNow(opt);
+  }
+
+  Map<String, String>? get _otherLiveOption {
+    if (!SupabaseService.instance.isLiveMode) return null;
+    for (final opt in _courseOptions) {
+      if (opt['key'] == _selectedOptionKey) continue;
+      if (AttendanceHubScreen.isOptionLiveNow(opt)) return opt;
+    }
+    return null;
+  }
+
+  void _selectCourseOption(Map<String, String> match) {
+    final user = AuthController.instance.user;
+    final nextRoster = _cachedDirectory.isNotEmpty
+        ? AttendanceHubScreen.buildScopedRoster(
+            directory: _cachedDirectory,
+            teacher: user,
+            courseCode: match['code']!,
+            section: match['section']!,
+            semesterName: match['semesterName'] ?? '',
+            courseDepartmentName: match['departmentName'] ?? '',
+            advisingSubmissions: _cachedAdvisingSubmissions,
+          )
+        : _roster;
+    final liveNow = !SupabaseService.instance.isLiveMode ||
+        AttendanceHubScreen.isOptionLiveNow(match);
+    setState(() {
+      _selectedOptionKey = match['key']!;
+      _courseCode = match['code']!;
+      _courseTitle = match['title']!;
+      _courseDepartmentName = match['departmentName'] ?? '';
+      _section = match['section']!;
+      _semesterName = match['semesterName'] ?? '';
+      _room = match['room']!;
+      _roster = nextRoster;
+      _isSessionLive = liveNow;
+      _wasLiveWindowOpen = liveNow;
+      if (liveNow) {
+        _rotateTokenOnly();
+      } else {
+        _currentToken = '';
+        _currentPin = '';
+        _validTokens.clear();
+      }
+    });
+    if (liveNow) {
+      _syncSessionToSupabase();
+    }
+  }
+
+  void _evaluateScheduleWindow() {
+    if (!mounted || !SupabaseService.instance.isLiveMode) return;
+    final liveNow = _isSelectedOptionLiveNow;
+    if (liveNow) {
+      if (!_wasLiveWindowOpen) {
+        setState(() {
+          _wasLiveWindowOpen = true;
+          _isSessionLive = true;
+          _rotateTokenOnly();
+        });
+        _syncSessionToSupabase();
+      }
+      return;
+    }
+
+    if (_wasLiveWindowOpen) {
+      _wasLiveWindowOpen = false;
+      final endedSessionId = _sessionId;
+      setState(() {
+        _isSessionLive = false;
+        _currentToken = '';
+        _currentPin = '';
+        _validTokens.clear();
+      });
+      if (_courseCode.trim().isNotEmpty) {
+        unawaited(
+          SupabaseService.instance.endAttendanceSession(endedSessionId),
+        );
+      }
+    }
+
+    final otherLive = _otherLiveOption;
+    if (otherLive != null) {
+      _selectCourseOption(otherLive);
+    }
+  }
 
   @override
   void initState() {
@@ -463,13 +587,19 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
 
   void _startRotationTimerIfNeeded() {
     _rotationTimer?.cancel();
+    _clockTimer?.cancel();
     if (UcAvatar.isTestMode || UcViewfinderScanner.isTestMode) return;
     if (!SupabaseService.instance.isLiveMode) return;
+
+    _clockTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _evaluateScheduleWindow();
+    });
 
     _rotationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted ||
           !_isSessionLive ||
           !_isRotating ||
+          !_isSelectedOptionLiveNow ||
           _courseCode.trim().isEmpty) {
         return;
       }
@@ -657,7 +787,16 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
             _topicCtrl.text = 'Live Session';
           }
           _topic = _topicCtrl.text.trim();
-          _rotateTokenOnly();
+          final liveNow = AttendanceHubScreen.isOptionLiveNow(activeOpt);
+          _isSessionLive = liveNow;
+          _wasLiveWindowOpen = liveNow;
+          if (liveNow) {
+            _rotateTokenOnly();
+          } else {
+            _currentToken = '';
+            _currentPin = '';
+            _validTokens.clear();
+          }
         } else {
           _selectedOptionKey = '';
           _courseCode = '';
@@ -707,7 +846,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         setState(() => _historySessions = scopedRows);
       }, onError: (_) {});
 
-      if (_courseCode.isNotEmpty) {
+      if (_courseCode.isNotEmpty && _isSelectedOptionLiveNow) {
         await _syncSessionToSupabase();
       }
       if (mounted && _loadError != null) {
@@ -1082,6 +1221,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   @override
   void dispose() {
     _rotationTimer?.cancel();
+    _clockTimer?.cancel();
     _sessionsSub?.cancel();
     _correctionsSub?.cancel();
     _topicCtrl.dispose();
@@ -1190,6 +1330,18 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                       InkWell(
                         borderRadius: BorderRadius.circular(AppRadius.md),
                         onTap: () {
+                          if (!_isSessionLive &&
+                              SupabaseService.instance.isLiveMode &&
+                              !_isSelectedOptionLiveNow) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'QR attendance is only available during your scheduled class time.',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
                           setState(() => _isSessionLive = !_isSessionLive);
                           _syncSessionToSupabase();
                         },
@@ -1299,31 +1451,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                             .where((c) => c['key'] == key)
                             .firstOrNull;
                         if (match == null) return;
-                        final user = AuthController.instance.user;
-                        final nextRoster = _cachedDirectory.isNotEmpty
-                            ? AttendanceHubScreen.buildScopedRoster(
-                                directory: _cachedDirectory,
-                                teacher: user,
-                                courseCode: match['code']!,
-                                section: match['section']!,
-                                semesterName: match['semesterName'] ?? '',
-                                courseDepartmentName:
-                                    match['departmentName'] ?? '',
-                                advisingSubmissions: _cachedAdvisingSubmissions,
-                              )
-                            : _roster;
-                        setState(() {
-                          _selectedOptionKey = match['key']!;
-                          _courseCode = match['code']!;
-                          _courseTitle = match['title']!;
-                          _courseDepartmentName = match['departmentName'] ?? '';
-                          _section = match['section']!;
-                          _semesterName = match['semesterName'] ?? '';
-                          _room = match['room']!;
-                          _roster = nextRoster;
-                          _rotateTokenOnly();
-                        });
-                        _syncSessionToSupabase();
+                        _selectCourseOption(match);
                       },
                       decoration: InputDecoration(
                         filled: true,
@@ -1401,24 +1529,88 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
 
             if (_isGeneratingQr) ...[
               // QR Hub Display
-              UcCard(
-                padding: const EdgeInsets.all(AppSpacing.xl),
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(AppRadius.lg),
-                        border: Border.all(color: colors.line, width: 2),
+              if (SupabaseService.instance.isLiveMode && !_isSelectedOptionLiveNow)
+                UcCard(
+                  padding: const EdgeInsets.all(AppSpacing.xl),
+                  child: Column(
+                    children: [
+                      Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: colors.surface2,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: colors.line),
+                        ),
+                        child: Icon(
+                          Icons.lock_clock_outlined,
+                          size: 26,
+                          color: colors.fgMuted,
+                        ),
                       ),
-                      child: QrImageView(
-                        data: _currentToken,
-                        version: QrVersions.auto,
-                        size: 196,
-                        backgroundColor: Colors.white,
+                      const SizedBox(height: AppSpacing.md),
+                      Text(
+                        'QR Attendance Locked Outside Class Time',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: colors.fg,
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      Text(
+                        () {
+                          final opt = _selectedOption;
+                          final st = (opt?['startTime'] ?? '').trim();
+                          final et = (opt?['endTime'] ?? '').trim();
+                          final rawDow = int.tryParse(opt?['dayOfWeek'] ?? '');
+                          const shortDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+                          if (st.isNotEmpty && et.isNotEmpty) {
+                            final dayLabel = (rawDow != null && rawDow >= 0 && rawDow < 7)
+                                ? '${shortDays[rawDow]} • '
+                                : '';
+                            return 'Scheduled: $dayLabel$st – $et. QR activates automatically at class time and stops when class ends.';
+                          }
+                          return 'QR and PIN activate automatically during your scheduled class slot and stop when class ends.';
+                        }(),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colors.fgMuted,
+                        ),
+                      ),
+                      if (_otherLiveOption != null) ...[
+                        const SizedBox(height: AppSpacing.lg),
+                        UcButton(
+                          label:
+                              'Switch to Live Class (${_otherLiveOption!['code']})',
+                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                          onPressed: () => _selectCourseOption(_otherLiveOption!),
+                        ),
+                      ],
+                    ],
+                  ),
+                )
+              else
+                UcCard(
+                  padding: const EdgeInsets.all(AppSpacing.xl),
+                  child: Column(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(AppRadius.lg),
+                          border: Border.all(color: colors.line, width: 2),
+                        ),
+                        child: QrImageView(
+                          data: _currentToken,
+                          version: QrVersions.auto,
+                          size: 196,
+                          backgroundColor: Colors.white,
+                        ),
+                      ),
                     const SizedBox(height: AppSpacing.md),
                     Container(
                       padding: const EdgeInsets.symmetric(

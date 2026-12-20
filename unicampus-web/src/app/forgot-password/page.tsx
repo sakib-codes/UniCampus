@@ -39,8 +39,9 @@ export default function ForgotPasswordPage() {
     const client = getSupabaseClient();
     if (!client) return;
 
+    let cancelled = false;
     const { data: sub } = client.auth.onAuthStateChange((event, session) => {
-      if (event === "PASSWORD_RECOVERY") {
+      if (event === "PASSWORD_RECOVERY" && !cancelled) {
         if (session?.user?.email) setEmail(session.user.email);
         setStep(3);
       }
@@ -49,19 +50,45 @@ export default function ForgotPasswordPage() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const hash = window.location.hash || "";
+      const code = params.get("code");
       const isTemp = params.get("temp") === "1";
-      if (params.get("recovery") === "1" || isTemp || hash.includes("type=recovery")) {
-        void client.auth.getSession().then(({ data }) => {
-          if (data.session?.user?.email) {
+      const isRecoveryHint =
+        params.get("recovery") === "1" ||
+        params.get("type") === "recovery" ||
+        isTemp ||
+        hash.includes("type=recovery") ||
+        Boolean(code);
+
+      if (isRecoveryHint) {
+        void (async () => {
+          if (code) {
+            try {
+              await client.auth.exchangeCodeForSession(code);
+            } catch {
+              // Code may already be exchanged; fall through to getSession().
+            } finally {
+              if (!cancelled && typeof window !== "undefined") {
+                const cleanUrl = isTemp ? "/forgot-password?temp=1" : "/forgot-password?recovery=1";
+                window.history.replaceState({}, "", cleanUrl);
+              }
+            }
+          }
+          const { data } = await client.auth.getSession();
+          if (!cancelled && data.session?.user?.email) {
             setEmail(data.session.user.email);
             if (isTemp) setIsTempForced(true);
             setStep(3);
+          } else if (!cancelled && code) {
+            setErrorMsg(
+              "Your password reset link has expired or was already used. Please request a new link below."
+            );
           }
-        });
+        })();
       }
     }
 
     return () => {
+      cancelled = true;
       sub.subscription.unsubscribe();
     };
   }, []);

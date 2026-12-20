@@ -1,4 +1,8 @@
-import { CANONICAL_TIME_SLOTS } from "@/lib/canonicalCampus";
+import {
+  DEFAULT_CLASS_SLOT_MINUTES,
+  generateCampusTimeSlots,
+  type CampusTimeSlot,
+} from "@/lib/canonicalCampus";
 import type { Department, Profile, Subject } from "@/types/admin";
 
 export type DeptType = "cse" | "eee" | "bba" | "pharm" | "eng" | "lab";
@@ -141,14 +145,13 @@ export const COURSE_OPTIONS: {
 
 export const INITIAL_SLOTS: SlotData[] = [];
 
-export const TIME_SLOTS = [
-  { label: CANONICAL_TIME_SLOTS[0], sub: "Slot 1 • 90m" },
-  { label: CANONICAL_TIME_SLOTS[1], sub: "Slot 2 • 90m" },
-  { label: CANONICAL_TIME_SLOTS[2], sub: "Slot 3 • Midday", isBreak: true },
-  { label: CANONICAL_TIME_SLOTS[3], sub: "Slot 4 • 90m" },
-  { label: CANONICAL_TIME_SLOTS[4], sub: "Slot 5 • 120m" },
-  { label: "04:45–06:00", sub: "Slot 6 • 75m" },
-];
+export const TIME_SLOTS: CampusTimeSlot[] = generateCampusTimeSlots(
+  DEFAULT_CLASS_SLOT_MINUTES
+);
+
+export function getTimeSlotsForDuration(slotDurationMinutes: number): CampusTimeSlot[] {
+  return generateCampusTimeSlots(slotDurationMinutes);
+}
 
 export const ROOMS = [
   { id: "r101", name: "Room 101", capacity: 60, util: "90%", type: "Auditorium Tier", building: "bldg-1" as const },

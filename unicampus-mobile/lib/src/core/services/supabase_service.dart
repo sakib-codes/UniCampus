@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/academic_programs.dart';
+import '../models/advising_engine.dart';
 import '../models/bd_calendar.dart';
 import '../models/schema_normalizer.dart';
 import '../models/system_config.dart';
@@ -229,12 +230,44 @@ class SupabaseService {
   /// Reactive system settings state shared across Shell, Routine, and Admin screens.
   final ValueNotifier<AdminSystemSettingsData> systemSettingsNotifier =
       ValueNotifier<AdminSystemSettingsData>(AdminSystemSettingsData.defaults());
+  final ValueNotifier<bool> advisingEnabledNotifier = ValueNotifier<bool>(true);
+
+  bool get isAdvisingEnabledForCurrentUser =>
+      !isLiveMode || advisingEnabledNotifier.value;
+
+  Future<bool> refreshAdvisingAvailability(UserProfile user) async {
+    if (!isLiveMode || client == null) {
+      advisingEnabledNotifier.value = true;
+      return true;
+    }
+    try {
+      final results = await Future.wait([
+        fetchDepartments(),
+        fetchAcademicPrograms(activeOnly: false),
+        fetchSubjects(),
+        fetchSemesters(),
+      ]);
+      final enabled = AdvisingEngine.isAdvisingEnabledForUser(
+        user: user,
+        departments: results[0],
+        programs: results[1],
+        subjects: results[2],
+        semesters: results[3],
+      );
+      advisingEnabledNotifier.value = enabled;
+      return enabled;
+    } catch (_) {
+      return advisingEnabledNotifier.value;
+    }
+  }
 
   bool get maintenanceMode => systemSettingsNotifier.value.maintenanceMode;
   String get maintenanceReason =>
       systemSettingsNotifier.value.maintenanceReason;
   List<String> get weeklyHolidays =>
       systemSettingsNotifier.value.weeklyHolidays;
+  int get classSlotDurationMinutes =>
+      systemSettingsNotifier.value.classSlotDurationMinutes;
   List<int> get activeWorkingDayIndices =>
       BdCalendar.getActiveWorkingDayIndices(weeklyHolidays);
 
@@ -397,7 +430,10 @@ class SupabaseService {
 
   Future<void> sendPasswordResetEmail(String email) async {
     final c = _requireClient();
-    await c.auth.resetPasswordForEmail(email.trim());
+    await c.auth.resetPasswordForEmail(
+      email.trim(),
+      redirectTo: oauthRedirectUrl,
+    );
   }
 
   Future<UserResponse> updatePassword(String newPassword) async {
@@ -410,6 +446,7 @@ class SupabaseService {
     _cachedInstitutionShortName = null;
     invalidateReadCache();
     systemSettingsNotifier.value = AdminSystemSettingsData.defaults();
+    advisingEnabledNotifier.value = true;
     final c = client;
     if (c == null) return;
     try {
@@ -1218,7 +1255,7 @@ class SupabaseService {
 
       var query = c
           .from('student_grades')
-          .select('id, student_id')
+          .select('id, student_id, student_profile_id')
           .eq('course_code', courseCode);
       if (hasTerm) {
         query = query.eq('exam_term_id', rawTermId!);
@@ -1227,19 +1264,25 @@ class SupabaseService {
       }
 
       final existingRows = List<Map<String, dynamic>>.from(await query);
+      final existingByProfile = <String, String>{};
       final existingByStudent = <String, String>{};
       for (final ex in existingRows) {
+        final pid = (ex['student_profile_id'] ?? '').toString().trim();
         final sid = (ex['student_id'] ?? '').toString().trim();
         final id = (ex['id'] ?? '').toString().trim();
-        if (sid.isNotEmpty && id.isNotEmpty) {
-          existingByStudent[sid] = id;
+        if (id.isNotEmpty) {
+          if (pid.isNotEmpty) existingByProfile[pid] = id;
+          if (sid.isNotEmpty) existingByStudent[sid] = id;
         }
       }
 
       final toInsert = <Map<String, dynamic>>[];
       for (final item in batch) {
+        final pid = (item['student_profile_id'] ?? '').toString().trim();
         final sid = (item['student_id'] ?? '').toString().trim();
-        final existingId = existingByStudent[sid];
+        final existingId =
+            (pid.isNotEmpty ? existingByProfile[pid] : null) ??
+            existingByStudent[sid];
         final payload = sanitizeStudentGradePayload(
           item,
           courseCode: courseCode,
@@ -1401,6 +1444,24 @@ class SupabaseService {
   Future<void> upsertAttendanceSession(Map<String, dynamic> data) async {
     final c = _requireClient();
     await c.from('attendance_sessions').upsert(data);
+  }
+
+  Future<void> endAttendanceSession(String sessionId) async {
+    final c = client;
+    if (c == null || sessionId.trim().isEmpty) return;
+    try {
+      await c
+          .from('attendance_sessions')
+          .update(<String, dynamic>{
+            'is_live': false,
+            'is_rotating': false,
+            'expires_at': 0,
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', sessionId.trim());
+    } catch (_) {
+      // ignore offline/transient error
+    }
   }
 
   static List<Map<String, dynamic>> normalizeAttendanceRecordRows(
@@ -2455,6 +2516,29 @@ class SupabaseService {
               : <String, dynamic>{'student_id': candidate},
           isAdmin: true,
         );
+        if (safeRole == 'student') {
+          final db = client;
+          if (db != null) {
+            const cascadeTables = [
+              'student_grades',
+              'attendance_records',
+              'promotion_history',
+              'advising_submissions',
+              'student_invoices',
+              'absent_alerts',
+            ];
+            for (final table in cascadeTables) {
+              try {
+                await db
+                    .from(table)
+                    .update(<String, dynamic>{'student_id': candidate})
+                    .eq('student_profile_id', uid);
+              } catch (_) {
+                // Best-effort cascade per table (e.g. if table/RLS differs)
+              }
+            }
+          }
+        }
         updated += 1;
       } catch (_) {
         failed += 1;
@@ -4475,16 +4559,42 @@ class SupabaseService {
     final clean = Map<String, dynamic>.from(payload);
     clean['id'] = 'global';
     clean['session_timeout_minutes'] = clampedTimeout;
+    if (clean.containsKey('class_slot_duration_minutes')) {
+      final rawSlot = clean['class_slot_duration_minutes'];
+      final parsedSlot = rawSlot is int
+          ? rawSlot
+          : int.tryParse(rawSlot?.toString() ?? '') ??
+              AdminSystemSettingsData.defaultClassSlotDurationMinutes;
+      clean['class_slot_duration_minutes'] =
+          AdminSystemSettingsData.clampClassSlotDuration(parsedSlot);
+    }
     if (normalizedHolidays != null) {
       clean['weekly_holidays'] = normalizedHolidays;
     }
     clean['updated_at'] = DateTime.now().toUtc().toIso8601String();
 
-    final res = await c
-        .from('system_settings')
-        .upsert(clean, onConflict: 'id')
-        .select()
-        .single();
+    Map<String, dynamic> res;
+    try {
+      res = await c
+          .from('system_settings')
+          .upsert(clean, onConflict: 'id')
+          .select()
+          .single();
+    } on PostgrestException catch (e) {
+      final msg = '${e.code} ${e.message}';
+      if (msg.contains('PGRST204') &&
+          msg.contains('class_slot_duration_minutes')) {
+        final fallback = Map<String, dynamic>.from(clean)
+          ..remove('class_slot_duration_minutes');
+        res = await c
+            .from('system_settings')
+            .upsert(fallback, onConflict: 'id')
+            .select()
+            .single();
+      } else {
+        rethrow;
+      }
+    }
     final map = Map<String, dynamic>.from(res);
     invalidateReadCache('system_settings:');
     applyLocalSystemSettings(map);

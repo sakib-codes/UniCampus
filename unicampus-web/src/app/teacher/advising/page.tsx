@@ -258,29 +258,71 @@ export default function TeacherAdvisingPage() {
     subjectModeMap,
   } = advisingContext;
 
-  // Filter queue strictly to Open/Hybrid departments AND faculty's own department (when non-admin)
+  // Filter queue strictly to non-draft plans in Open/Hybrid departments AND faculty's own department (when non-admin)
   const eligibleSubmissions = useMemo(() => {
     if (isStrictlyClosed) return [];
-    const facultyDept = faculty.departmentId
-      ? (faculty.departmentCode || "").trim().toUpperCase()
-      : "";
+    const facultyDeptId = (faculty.departmentId || "").trim();
+    const facultyDeptObj = departments.find(
+      (d) =>
+        (facultyDeptId && d.id === facultyDeptId) ||
+        d.code.trim().toLowerCase() === faculty.departmentCode.trim().toLowerCase()
+    );
+    const facultyTokens = new Set(
+      [
+        faculty.departmentCode,
+        facultyDeptObj?.code,
+        facultyDeptObj?.name,
+        faculty.departmentName,
+      ]
+        .filter((v): v is string => Boolean(v && v.trim()))
+        .map((v) => v.trim().toLowerCase())
+    );
+    const openHybridDeptIds = new Set(
+      departments
+        .filter((d) => openHybridDeptCodes.has(d.code.trim().toUpperCase()))
+        .map((d) => d.id)
+    );
     const isAdminUser = currentUser?.role === "admin";
     return submissions.filter((sub) => {
-      const subDept = sub.departmentCode.trim().toUpperCase();
-      if (openHybridDeptCodes.size > 0 && !openHybridDeptCodes.has(subDept)) {
+      if (sub.status === "draft") return false;
+      const subDeptId = (sub.departmentId || "").trim();
+      const subDeptToken = sub.departmentCode.trim().toLowerCase();
+      const subDeptObj = departments.find(
+        (d) =>
+          (subDeptId && d.id === subDeptId) ||
+          d.code.trim().toLowerCase() === subDeptToken ||
+          d.name.trim().toLowerCase() === subDeptToken
+      );
+      const subDeptCodeUpper = (subDeptObj?.code || sub.departmentCode).trim().toUpperCase();
+      if (
+        openHybridDeptCodes.size > 0 &&
+        !openHybridDeptCodes.has(subDeptCodeUpper) &&
+        !(subDeptId && openHybridDeptIds.has(subDeptId))
+      ) {
         return false;
       }
-      if (!isDemoMode && !isAdminUser && facultyDept && subDept !== facultyDept) {
-        return false;
+      if (!isDemoMode && !isAdminUser && (facultyDeptId || facultyTokens.size > 0)) {
+        const matchesId =
+          Boolean(subDeptId && facultyDeptId && subDeptId === facultyDeptId) ||
+          Boolean(facultyDeptObj?.id && subDeptObj?.id === facultyDeptObj.id);
+        const matchesToken =
+          facultyTokens.has(subDeptToken) ||
+          (subDeptObj
+            ? facultyTokens.has(subDeptObj.code.trim().toLowerCase()) ||
+              facultyTokens.has(subDeptObj.name.trim().toLowerCase())
+            : false);
+        if (!matchesId && !matchesToken) return false;
       }
       return true;
     });
   }, [
     submissions,
+    departments,
     openHybridDeptCodes,
     isStrictlyClosed,
     faculty.departmentId,
     faculty.departmentCode,
+    faculty.departmentName,
     currentUser?.role,
     isDemoMode,
   ]);

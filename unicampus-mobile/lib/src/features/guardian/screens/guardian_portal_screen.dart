@@ -57,6 +57,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
   }
 
   Future<void> _lookup() async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final rawPhone = _phoneCtrl.text.trim();
     final digits = rawPhone.replaceAll(RegExp(r'\D'), '');
     if (digits.length < 10) {
@@ -246,6 +247,7 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
         ),
         body: SafeArea(
           child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.all(AppSpacing.lg),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -285,6 +287,8 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                         controller: _phoneCtrl,
                         keyboardType: TextInputType.phone,
                         textInputAction: TextInputAction.next,
+                        onTapOutside: (_) =>
+                            FocusManager.instance.primaryFocus?.unfocus(),
                         decoration: InputDecoration(
                           labelText: 'Guardian Mobile Number',
                           hintText: 'e.g. 017XXXXXXXX',
@@ -324,6 +328,8 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                       TextField(
                         controller: _studentIdCtrl,
                         textInputAction: TextInputAction.search,
+                        onTapOutside: (_) =>
+                            FocusManager.instance.primaryFocus?.unfocus(),
                         onSubmitted: (_) => _lookup(),
                         decoration: InputDecoration(
                           labelText: 'Student ID (Optional)',
@@ -364,6 +370,8 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                         TextField(
                           controller: _serverUrlCtrl,
                           keyboardType: TextInputType.url,
+                          onTapOutside: (_) =>
+                              FocusManager.instance.primaryFocus?.unfocus(),
                           decoration: InputDecoration(
                             labelText: 'Portal API Server URL',
                             hintText: 'https://campus.example.edu',
@@ -952,8 +960,9 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
           for (final n in res.notices) ...[
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.md),
-              onTap: () {
-                Navigator.push(
+              onTap: () async {
+                FocusManager.instance.primaryFocus?.unfocus();
+                await Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => NoticeDetailScreen(
@@ -962,6 +971,10 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
                     ),
                   ),
                 );
+                if (!mounted) return;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                });
               },
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,

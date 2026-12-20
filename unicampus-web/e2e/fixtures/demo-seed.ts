@@ -142,6 +142,7 @@ export const DEFAULT_ADMIN_SETTINGS_SEED: AdminSettingsData = {
   highDensityTable: true,
   pushNotifications: true,
   sessionTimeoutMinutes: 45,
+  classSlotDurationMinutes: 45,
   maintenanceMode: false,
   maintenanceReason: "Scheduled term-end grade synchronization & maintenance",
   weeklyHolidays: ["Fri", "Sat"],

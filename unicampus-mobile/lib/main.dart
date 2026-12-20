@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'src/core/i18n.dart';
 import 'src/core/services/supabase_service.dart';
 import 'src/core/theme.dart';
@@ -26,8 +29,50 @@ Future<void> main() async {
   runApp(const UniCampusApp());
 }
 
-class UniCampusApp extends StatelessWidget {
+class UniCampusApp extends StatefulWidget {
   const UniCampusApp({super.key});
+
+  static final GlobalKey<NavigatorState> appNavigatorKey =
+      GlobalKey<NavigatorState>();
+
+  @override
+  State<UniCampusApp> createState() => _UniCampusAppState();
+}
+
+class _UniCampusAppState extends State<UniCampusApp> {
+  StreamSubscription<AuthState>? _authSub;
+  bool _isHandlingRecovery = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _authSub = SupabaseService.instance.onAuthStateChange.listen((authState) {
+      if (authState.event == AuthChangeEvent.passwordRecovery) {
+        _openResetPassword();
+      }
+    });
+  }
+
+  void _openResetPassword() {
+    if (_isHandlingRecovery) return;
+    _isHandlingRecovery = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final nav = UniCampusApp.appNavigatorKey.currentState;
+      if (nav != null) {
+        nav.pushNamed('/reset-password').whenComplete(() {
+          _isHandlingRecovery = false;
+        });
+      } else {
+        _isHandlingRecovery = false;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +89,7 @@ class UniCampusApp extends StatelessWidget {
       builder: (context, _) {
         final mode = AppTheme.themeModeNotifier.value;
         return MaterialApp(
+          navigatorKey: UniCampusApp.appNavigatorKey,
           title: 'UniCampus',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme,

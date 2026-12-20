@@ -16,6 +16,7 @@ import {
   createCourseSession,
   getTodayAttendanceDateKey,
   hasStoredSession,
+  isRoutineSlotLiveNow,
   normalizeAttendanceSection,
   pickLiveOrNextTeachingSlot,
   resolveSelectionOnCourseChange,
@@ -47,24 +48,6 @@ import {
 } from "@/components/teacher/attendance";
 
 const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function parseTimeToMinutes(raw?: string | null): number | null {
-  if (!raw) return null;
-  const s = raw.trim().toUpperCase();
-  const m12 = s.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
-  if (m12) {
-    let h = parseInt(m12[1], 10);
-    const min = parseInt(m12[2], 10);
-    if (m12[3] === "PM" && h !== 12) h += 12;
-    if (m12[3] === "AM" && h === 12) h = 0;
-    return h * 60 + min;
-  }
-  const m24 = s.match(/^(\d{1,2}):(\d{2})$/);
-  if (m24) {
-    return parseInt(m24[1], 10) * 60 + parseInt(m24[2], 10);
-  }
-  return null;
-}
 
 export default function TeacherAttendancePage() {
   const { currentUser, isDemoMode } = useAdminAuth();
@@ -285,10 +268,11 @@ export default function TeacherAttendancePage() {
     queueMicrotask(() => setManualRotationOverride(null));
   }, [activeSessionKey]);
 
-  const { activeRoutineSlot, nextRoutineSlot } = useMemo(() => {
+  const { activeRoutineSlot, nextRoutineSlot, anyLiveTeacherSlot } = useMemo(() => {
     void dataRevision;
     void nowTick;
-    const routines = adminService.getRoutines().filter((r) => {
+    const allRoutines = adminService.getRoutines();
+    const routines = allRoutines.filter((r) => {
       if (r.subject_code.toUpperCase() !== selectedCourse.toUpperCase()) return false;
       if (
         r.section &&
@@ -300,29 +284,33 @@ export default function TeacherAttendancePage() {
     });
 
     const now = new Date();
-    const todayDow = now.getDay();
-    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const active = routines.find((r) => isRoutineSlotLiveNow(r, now)) || null;
+    const next = routines[0] || null;
 
-    const active =
-      routines.find((r) => {
-        if (r.day_of_week !== todayDow) return false;
-        const start = parseTimeToMinutes(r.start_time);
-        const end = parseTimeToMinutes(r.end_time);
-        if (start === null || end === null) return false;
-        return nowMinutes >= start && nowMinutes <= end;
+    const myName = faculty.name.trim().toLowerCase();
+    const anyLive =
+      allRoutines.find((r) => {
+        if (!isRoutineSlotLiveNow(r, now)) return false;
+        const tid = (r.teacher_id || "").trim();
+        const tName = (r.teacher_name || "").trim().toLowerCase();
+        return (
+          (isUuid(faculty.id) && tid === faculty.id) ||
+          (myName.length > 0 && tName === myName)
+        );
       }) || null;
 
-    const next = routines[0] || null;
-    return { activeRoutineSlot: active, nextRoutineSlot: next };
-  }, [dataRevision, nowTick, selectedCourse, selectedSectionName]);
+    return {
+      activeRoutineSlot: active,
+      nextRoutineSlot: next,
+      anyLiveTeacherSlot: anyLive,
+    };
+  }, [dataRevision, faculty.id, faculty.name, nowTick, selectedCourse, selectedSectionName]);
 
+  const hasActiveRoutineSlot = Boolean(activeRoutineSlot);
   const isRotating = isDemoMode
     ? manualRotationOverride !== "pause"
-    : manualRotationOverride === "start"
-    ? true
-    : manualRotationOverride === "pause"
-    ? false
-    : Boolean(activeRoutineSlot);
+    : hasActiveRoutineSlot && manualRotationOverride !== "pause";
+
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [recentCheckIn, setRecentCheckIn] = useState<StudentRosterRecord | null>(null);
 
@@ -341,6 +329,56 @@ export default function TeacherAttendancePage() {
   useEffect(() => {
     sessionRef.current = session;
   }, [session]);
+
+  // Strictly auto-stop broadcasting when scheduled class ends & auto-switch to next live slot if available
+  const prevWasLiveSlotRef = useRef(false);
+  useEffect(() => {
+    if (isDemoMode || !urlQueryApplied) return;
+    if (hasActiveRoutineSlot) {
+      prevWasLiveSlotRef.current = true;
+      return;
+    }
+
+    if (prevWasLiveSlotRef.current) {
+      prevWasLiveSlotRef.current = false;
+      const stoppedSession = {
+        ...sessionRef.current,
+        isLive: false,
+        isRotating: false,
+        expiresAt: 0,
+      };
+      queueMicrotask(() => {
+        setSession(stoppedSession);
+        setManualRotationOverride(null);
+      });
+      if (!isMaintenanceLocked && supabaseSyncBridge.isLive()) {
+        void saveActiveSession(stoppedSession, roster);
+      }
+    }
+
+    if (anyLiveTeacherSlot) {
+      const nextCode = anyLiveTeacherSlot.subject_code.trim().toUpperCase();
+      const nextSec = normalizeAttendanceSection(
+        anyLiveTeacherSlot.section || selectedSectionName
+      );
+      if (nextCode && (nextCode !== selectedCourse || nextSec !== selectedSectionName)) {
+        queueMicrotask(() => {
+          setSelectedCourseCode(nextCode);
+          setSelectedSectionName(nextSec);
+          setManualRotationOverride(null);
+        });
+      }
+    }
+  }, [
+    anyLiveTeacherSlot,
+    hasActiveRoutineSlot,
+    isDemoMode,
+    isMaintenanceLocked,
+    roster,
+    selectedCourse,
+    selectedSectionName,
+    urlQueryApplied,
+  ]);
 
   const sessionDate = useMemo(() => {
     return `Today, ${new Date().toLocaleDateString("en-US", {
@@ -490,13 +528,16 @@ export default function TeacherAttendancePage() {
 
         const { nextSession, nextRoster } = buildFresh();
         if (cancelled) return;
-        setSession(nextSession);
+        const scopedNow = hasActiveRoutineSlot
+          ? nextSession
+          : { ...nextSession, isLive: false, isRotating: false, expiresAt: 0 };
+        setSession(scopedNow);
         setRoster(nextRoster);
         setCountdown(15);
         setCurrentPage(1);
         setRecentCheckIn(null);
-        if (!isMaintenanceLocked) {
-          await saveActiveSession(nextSession, nextRoster);
+        if (!isMaintenanceLocked && hasActiveRoutineSlot) {
+          await saveActiveSession(scopedNow, nextRoster);
         }
         return;
       }
@@ -541,6 +582,7 @@ export default function TeacherAttendancePage() {
     faculty.departmentId,
     faculty.id,
     faculty.name,
+    hasActiveRoutineSlot,
     isDemoMode,
     isMaintenanceLocked,
     resolvedRoom,
@@ -838,10 +880,18 @@ export default function TeacherAttendancePage() {
       setLockdownToastOpen(true);
       return;
     }
+    if (!isDemoMode && !activeRoutineSlot) {
+      setActionToast({
+        open: true,
+        tone: "warning",
+        message: "QR attendance is only available during your scheduled class time.",
+      });
+      return;
+    }
     const updated = rotateToken(activeSessionKey);
     setSession(updated);
     setCountdown(15);
-  }, [activeSessionKey, isMaintenanceLocked]);
+  }, [activeRoutineSlot, activeSessionKey, isDemoMode, isMaintenanceLocked]);
 
   // Copy PIN action
   const handleCopyPin = useCallback(() => {
@@ -858,8 +908,16 @@ export default function TeacherAttendancePage() {
       setLockdownToastOpen(true);
       return;
     }
+    if (!isDemoMode && !activeRoutineSlot) {
+      setActionToast({
+        open: true,
+        tone: "warning",
+        message: "Cannot start QR outside scheduled class hours. It activates automatically at class time.",
+      });
+      return;
+    }
     setManualRotationOverride(isRotating ? "pause" : "start");
-  }, [isMaintenanceLocked, isRotating]);
+  }, [activeRoutineSlot, isDemoMode, isMaintenanceLocked, isRotating]);
 
   // Update student status manually
   const handleSetStatus = useCallback(
@@ -1178,6 +1236,12 @@ export default function TeacherAttendancePage() {
             presentCount={presentCount}
             lateCount={lateCount}
             remainingCount={remainingCount}
+            lockedOutsideSchedule={!isDemoMode && !activeRoutineSlot}
+            scheduleHint={
+              nextRoutineSlot
+                ? `Next scheduled class: ${WEEKDAY_SHORT[nextRoutineSlot.day_of_week] || ""} ${nextRoutineSlot.start_time} – ${nextRoutineSlot.end_time}.`
+                : "No scheduled class slot is active right now."
+            }
           />
         </div>
 

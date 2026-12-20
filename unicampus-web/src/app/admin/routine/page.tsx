@@ -13,13 +13,19 @@ import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
   getActiveWorkingDays,
+  readAdminSettings,
   useActiveAcademicTerm,
 } from "@/lib/adminSettings";
+import {
+  DEFAULT_CLASS_SLOT_MINUTES,
+  type CampusTimeSlot,
+} from "@/lib/canonicalCampus";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { Department, OrdinalSemesterName, Profile, Semester, Subject } from "@/types/admin";
 import {
   computeWeekInfo,
   COURSE_OPTIONS,
+  getTimeSlotsForDuration,
   INITIAL_SLOTS,
   resolveSlotDepartment,
   ROOMS,
@@ -73,7 +79,10 @@ const PLACEHOLDER_INSTRUCTOR_NAMES = new Set([
   "unassigned",
 ]);
 
-function resolveSlotIndexForStartTime(startTime: string): number {
+function resolveSlotIndexForStartTime(
+  startTime: string,
+  slotsList: readonly CampusTimeSlot[] = TIME_SLOTS
+): number {
   const targetStart = parseRoutineTimeToMinutes(startTime);
   if (targetStart === null) return 0;
 
@@ -81,8 +90,8 @@ function resolveSlotIndexForStartTime(startTime: string): number {
   let nearestIdx = 0;
   let nearestDiff = Number.POSITIVE_INFINITY;
 
-  for (let idx = 0; idx < TIME_SLOTS.length; idx += 1) {
-    const [slotStartRaw, slotEndRaw] = splitTimeRange(TIME_SLOTS[idx].label);
+  for (let idx = 0; idx < slotsList.length; idx += 1) {
+    const [slotStartRaw, slotEndRaw] = splitTimeRange(slotsList[idx].label);
     const slotStart = parseRoutineTimeToMinutes(slotStartRaw);
     const slotEnd = parseRoutineTimeToMinutes(slotEndRaw);
     if (slotStart === null) continue;
@@ -153,6 +162,13 @@ export default function AdminRoutinePage() {
   const isDemoMode = authIsDemoMode || !supabaseSyncBridge.isLive();
   const [building, setBuilding] = useState<BuildingType>("all");
   const [workingDays, setWorkingDays] = useState<string[]>(["Sun", "Mon", "Tue", "Wed", "Thu"]);
+  const [slotDurationMinutes, setSlotDurationMinutes] = useState<number>(
+    DEFAULT_CLASS_SLOT_MINUTES
+  );
+  const timeSlots = useMemo(
+    () => getTimeSlotsForDuration(slotDurationMinutes),
+    [slotDurationMinutes]
+  );
   const [selectedDay, setSelectedDay] = useState("Sun");
   const [weekOffset, setWeekOffset] = useState(0);
   const [semesterScope, setSemesterScope] = useState<"all" | "target">("all");
@@ -180,11 +196,13 @@ export default function AdminRoutinePage() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
 
-  // Sync active working days from Admin Settings (hides configured weekly holidays)
+  // Sync active working days & class slot duration from Admin Settings
   useEffect(() => {
     const syncWorkingDays = () => {
-      const days = getActiveWorkingDays();
+      const cfg = readAdminSettings();
+      const days = getActiveWorkingDays(cfg.weeklyHolidays);
       setWorkingDays(days);
+      setSlotDurationMinutes(cfg.classSlotDurationMinutes);
       setSelectedDay((prev) => (days.includes(prev as typeof days[number]) ? prev : days[0] || "Sun"));
     };
     queueMicrotask(syncWorkingDays);
@@ -247,7 +265,16 @@ export default function AdminRoutinePage() {
           const subjectCode = r.subject_code ?? "";
           const subjectTitle = r.subject_title ?? "";
           const timeRange = `${startTime} - ${endTime}`;
-          const slotIndex = resolveSlotIndexForStartTime(startTime);
+          const slotIndex = resolveSlotIndexForStartTime(startTime, timeSlots);
+          const startMin = parseRoutineTimeToMinutes(startTime);
+          const endMin = parseRoutineTimeToMinutes(endTime);
+          const spansTwoSlots =
+            startMin !== null &&
+            endMin !== null &&
+            endMin > startMin &&
+            endMin - startMin >= slotDurationMinutes * 1.5 &&
+            slotIndex + 1 < timeSlots.length &&
+            !timeSlots[slotIndex + 1]?.isBreak;
           const roomMatch = ROOMS.find(
             (rm) => rm.name.toLowerCase() === roomName.toLowerCase()
           );
@@ -277,7 +304,7 @@ export default function AdminRoutinePage() {
             roomCapacity: roomMatch?.capacity || 60,
             roomType: roomMatch?.type || "Tiered Lecture Hall",
             slotIndex: slotIndex >= 0 ? slotIndex : 0,
-            slotSpan: 1,
+            slotSpan: spansTwoSlots ? 2 : 1,
             day,
             timeRange,
             courseCode: subjectCode,
@@ -332,7 +359,7 @@ export default function AdminRoutinePage() {
       window.removeEventListener("unicampus:routines-updated", syncAll);
       window.removeEventListener("unicampus:advising-updated", syncAll);
     };
-  }, [currentUser?.department_id, isDeptAdmin]);
+  }, [currentUser?.department_id, isDeptAdmin, slotDurationMinutes, timeSlots]);
 
   const deptAdminDept = useMemo(() => {
     if (!isDeptAdmin || !currentUser?.department_id) return null;
@@ -836,6 +863,15 @@ export default function AdminRoutinePage() {
       const pool = semMatches.length > 0 ? semMatches : dynamicCourseOptions;
       const picked =
         pool.find((c) => Boolean(room.isLab) === c.isLab) || pool[0];
+      const isLabAssignment = Boolean(room.isLab || picked.isLab);
+      const nextSlot = timeSlots[slotIdx + 1];
+      const canSpanTwo = isLabAssignment && Boolean(nextSlot) && !nextSlot.isBreak;
+      const slotSpan = canSpanTwo ? 2 : 1;
+      const startSlot = timeSlots[slotIdx] || TIME_SLOTS[slotIdx];
+      const endSlot = slotSpan === 2 && nextSlot ? nextSlot : startSlot;
+      const rangeStart = startSlot.label.split("–")[0]?.trim() || startSlot.startTime;
+      const rangeEnd = endSlot.label.split("–")[1]?.trim() || endSlot.endTime;
+      const computedTimeRange = `${rangeStart}–${rangeEnd}`;
 
       const newId = !isDemoMode
         ? crypto.randomUUID()
@@ -846,9 +882,9 @@ export default function AdminRoutinePage() {
         roomCapacity: room.capacity,
         roomType: room.type,
         slotIndex: slotIdx,
-        slotSpan: 1,
+        slotSpan,
         day: selectedDay,
-        timeRange: TIME_SLOTS[slotIdx].label,
+        timeRange: computedTimeRange,
         courseCode: picked.code,
         courseName: picked.title,
         section: "Section A",
@@ -876,15 +912,18 @@ export default function AdminRoutinePage() {
       setActiveSlotId(newId);
       persistSingleSlot(created);
       triggerToast(
-        `Assigned ${picked.code} (${created.semesterName}) to ${room.name} (${selectedDay} ${TIME_SLOTS[slotIdx].label}).`
+        `Assigned ${picked.code}${slotSpan === 2 ? " (Lab · 2 slots)" : ""} (${created.semesterName}) to ${room.name} (${selectedDay} ${computedTimeRange}).`
       );
     },
-    [activeScopeDept?.code, activeScopeDept?.id, activeScopeDept?.name, advisingSubmissions, deptFilter, dynamicCourseOptions, isDemoMode, liveProfiles, persistSingleSlot, resolvedTargetSemester, selectedDay, triggerToast]
+    [activeScopeDept?.code, activeScopeDept?.id, activeScopeDept?.name, advisingSubmissions, deptFilter, dynamicCourseOptions, isDemoMode, liveProfiles, persistSingleSlot, resolvedTargetSemester, selectedDay, timeSlots, triggerToast]
   );
 
   const handleBreakClick = useCallback(() => {
-    triggerToast("Midday recess window (11:45–01:00) reserved across campus.");
-  }, [triggerToast]);
+    const breakSlot = timeSlots.find((t) => t.isBreak);
+    triggerToast(
+      `Midday recess window (${breakSlot?.label || "01:00–01:45"}) reserved across campus.`
+    );
+  }, [timeSlots, triggerToast]);
 
   const handleExportRoutineCsv = useCallback(() => {
     const headers = [
@@ -1128,6 +1167,7 @@ export default function AdminRoutinePage() {
         <TimetableMatrixGrid
           rooms={filteredRooms}
           slots={displayedSlots}
+          timeSlots={timeSlots}
           selectedDay={selectedDay}
           deptFilter={deptFilter}
           activeSlotId={activeSlot?.id ?? null}

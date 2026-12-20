@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArrowRight, Menu, X } from "lucide-react";
 import ProductHero from "@/components/landing/ProductHero";
 import PersonaShowcase from "@/components/landing/PersonaShowcase";
@@ -14,10 +15,37 @@ import { DemoModal } from "@/components/landing/DemoModal";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { Button, buttonVariants } from "@/components/ui/Button";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { getSupabaseClient } from "@/lib/supabase/client";
 
 export default function LandingPage() {
+  const router = useRouter();
   const [isDemoModalOpen, setIsDemoModalOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  // Catch Supabase password recovery links that fall back to Site URL (/).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const search = window.location.search || "";
+    const hash = window.location.hash || "";
+    const params = new URLSearchParams(search);
+    if (params.get("type") === "recovery" || hash.includes("type=recovery")) {
+      const nextParams = new URLSearchParams(search);
+      nextParams.set("recovery", "1");
+      router.replace(`/forgot-password?${nextParams.toString()}${hash}`);
+      return;
+    }
+
+    const client = getSupabaseClient();
+    if (!client) return;
+    const { data: sub } = client.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        router.replace("/forgot-password?recovery=1");
+      }
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, [router]);
 
   return (
     <div className="min-h-dvh overflow-x-clip bg-canvas text-fg transition-colors selection:bg-brand selection:text-on-brand relative">

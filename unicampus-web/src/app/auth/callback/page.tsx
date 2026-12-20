@@ -78,7 +78,23 @@ export default function AuthCallbackPage() {
       if (isManualRefresh) setIsRefreshing(true);
       try {
         const params = new URLSearchParams(window.location.search);
+        const hash = window.location.hash || "";
         const code = params.get("code");
+        const isRecovery = params.get("type") === "recovery" || hash.includes("type=recovery");
+
+        if (isRecovery) {
+          if (code && !isManualRefresh) {
+            try {
+              await client.auth.exchangeCodeForSession(code);
+            } catch {
+              // Fall through to /forgot-password?recovery=1 so it can inspect the session.
+            }
+          }
+          hasRedirectedRef.current = true;
+          router.replace(`/forgot-password?recovery=1${hash}`);
+          return;
+        }
+
         if (code && !isManualRefresh) {
           try {
             await client.auth.exchangeCodeForSession(code);

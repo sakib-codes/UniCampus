@@ -27,7 +27,7 @@ import { executeThemeTransition } from "@/lib/themeTransition";
 import {
   PORTAL_NAV,
   adaptPortalNavItems,
-  hasAnyOpenOrHybridAdvising,
+  isTeacherDepartmentAdvisingEnabled,
   isNavItemActive,
   type PortalRole,
 } from "@/lib/navigation";
@@ -137,18 +137,20 @@ export function MoreSheet({
           : student.effectiveAdvisingState.advisingEnabled;
         const labels = getStudentNavLabels({ program, advisingEnabled });
         return adaptPortalNavItems("student", baseItems, {
+          studentAdvisingEnabled: advisingEnabled,
           studentAdvisingLabel: advisingEnabled ? "Advising" : labels.advisingLabel,
           studentFacultyLabel: labels.facultyLabel,
         });
       }
 
       if (role === "teacher") {
-        const teacherAdvisingEnabled = hasAnyOpenOrHybridAdvising(
+        const teacherAdvisingEnabled = isTeacherDepartmentAdvisingEnabled({
+          currentUser,
           programs,
-          allDepartments,
+          departments: allDepartments,
           subjects,
-          isDemoMode
-        );
+          isDemoMode,
+        });
         return adaptPortalNavItems("teacher", baseItems, {
           teacherAdvisingEnabled,
         });

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/bd_calendar.dart';
+import '../../../core/models/system_config.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
@@ -810,11 +811,42 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
   late int _dayOfWeek;
   late String _departmentName;
   String? _selectedTeacherId;
+  bool _isLab = false;
   bool _saving = false;
 
   static const _dayLabels = BdCalendar.fullDayNames;
 
-  Future<void> _pickTime(TextEditingController ctrl) async {
+  int get _slotMinutes =>
+      AdminSystemSettingsData.clampClassSlotDuration(
+        SupabaseService.instance.classSlotDurationMinutes,
+      );
+
+  int get _effectiveDurationMinutes => _isLab ? _slotMinutes * 2 : _slotMinutes;
+
+  void _recomputeEndTime() {
+    final start = _startCtrl.text.trim().isEmpty
+        ? '08:30 AM'
+        : _startCtrl.text.trim();
+    _endCtrl.text = AdminSystemSettingsData.computeEndTimeFromStart(
+      start,
+      _effectiveDurationMinutes,
+    );
+  }
+
+  void _detectLabFromCourseText() {
+    final combined = '${_codeCtrl.text} ${_titleCtrl.text}'.toLowerCase();
+    final looksLab = combined.contains('lab') ||
+        combined.contains('sessional') ||
+        combined.contains('practical');
+    if (looksLab != _isLab) {
+      setState(() {
+        _isLab = looksLab;
+        _recomputeEndTime();
+      });
+    }
+  }
+
+  Future<void> _pickTime(TextEditingController ctrl, {bool isStart = false}) async {
     final now = TimeOfDay.now();
     final picked = await showTimePicker(context: context, initialTime: now);
     if (picked == null || !mounted) return;
@@ -822,7 +854,10 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
     final mm = picked.minute.toString().padLeft(2, '0');
     final hh = h12.toString().padLeft(2, '0');
     final mer = picked.period == DayPeriod.am ? 'AM' : 'PM';
-    setState(() => ctrl.text = '$hh:$mm $mer');
+    setState(() {
+      ctrl.text = '$hh:$mm $mer';
+      if (isStart) _recomputeEndTime();
+    });
   }
 
   @override
@@ -832,6 +867,10 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
       SupabaseService.instance.weeklyHolidays,
     );
     _dayOfWeek = activeDays.isNotEmpty ? activeDays.first : 0;
+    _startCtrl.text = '08:30 AM';
+    _recomputeEndTime();
+    _codeCtrl.addListener(_detectLabFromCourseText);
+    _titleCtrl.addListener(_detectLabFromCourseText);
     final u = AuthController.instance.user;
     final fallbackDept = u.department;
     _departmentName = widget.isDeptAdmin
@@ -845,6 +884,8 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
 
   @override
   void dispose() {
+    _codeCtrl.removeListener(_detectLabFromCourseText);
+    _titleCtrl.removeListener(_detectLabFromCourseText);
     _codeCtrl.dispose();
     _titleCtrl.dispose();
     _roomCtrl.dispose();
@@ -1047,18 +1088,76 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
                 ),
                 const SizedBox(height: AppSpacing.sm),
               ],
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  SizedBox(
+                    height: 44,
+                    child: ChoiceChip(
+                      label: Text('Theory (${_slotMinutes}m)'),
+                      selected: !_isLab,
+                      onSelected: (_) => setState(() {
+                        _isLab = false;
+                        _recomputeEndTime();
+                      }),
+                    ),
+                  ),
+                  SizedBox(
+                    height: 44,
+                    child: ChoiceChip(
+                      label: Text('Lab (2× · ${_slotMinutes * 2}m)'),
+                      selected: _isLab,
+                      onSelected: (_) => setState(() {
+                        _isLab = true;
+                        _recomputeEndTime();
+                      }),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: AdminSystemSettingsData.generateCampusTimeSlots(
+                    _slotMinutes,
+                  )
+                      .where((s) => s['isBreak'] != true)
+                      .take(8)
+                      .map((s) {
+                    final st = s['startTime'].toString();
+                    final selected = _startCtrl.text.trim().toUpperCase() ==
+                        st.toUpperCase();
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ActionChip(
+                        label: Text(st, style: const TextStyle(fontSize: 12)),
+                        backgroundColor:
+                            selected ? colors.brandSoft : colors.surface2,
+                        onPressed: () => setState(() {
+                          _startCtrl.text = st;
+                          _recomputeEndTime();
+                        }),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _startCtrl,
+                      onChanged: (_) => _recomputeEndTime(),
                       decoration: InputDecoration(
                         labelText: 'Start Time',
-                        hintText: '09:00 AM',
+                        hintText: '08:30 AM',
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.schedule_outlined, size: 18),
                           tooltip: 'Pick start time',
-                          onPressed: () => _pickTime(_startCtrl),
+                          onPressed: () => _pickTime(_startCtrl, isStart: true),
                         ),
                       ),
                     ),
@@ -1069,7 +1168,10 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
                       controller: _endCtrl,
                       decoration: InputDecoration(
                         labelText: 'End Time',
-                        hintText: '10:30 AM',
+                        hintText: AdminSystemSettingsData.computeEndTimeFromStart(
+                          '08:30 AM',
+                          _effectiveDurationMinutes,
+                        ),
                         suffixIcon: IconButton(
                           icon: const Icon(Icons.schedule_outlined, size: 18),
                           tooltip: 'Pick end time',

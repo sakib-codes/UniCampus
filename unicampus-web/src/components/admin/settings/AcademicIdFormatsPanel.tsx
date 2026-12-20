@@ -120,7 +120,6 @@ export function AcademicIdFormatsPanel({
             message: msg,
             tone: "warning",
           });
-          onNotify?.(msg);
         } else {
           const msg = `Updated ${updatedCount} existing ${roleTab === "student" ? "student" : "teacher"} ${
             updatedCount === 1 ? "ID" : "IDs"
@@ -130,7 +129,6 @@ export function AcademicIdFormatsPanel({
             message: msg,
             tone: "success",
           });
-          onNotify?.(msg);
         }
       } else {
         onNotify?.(`No existing ${roleTab} accounts found to update.`);

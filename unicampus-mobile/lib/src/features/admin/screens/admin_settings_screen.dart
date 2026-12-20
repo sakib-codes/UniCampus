@@ -786,6 +786,36 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
                   labelText: 'Session Timeout (5–1440 mins)',
                 ),
               ),
+              const SizedBox(height: AppSpacing.md),
+              const Text(
+                'Class Period Duration',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: const [30, 40, 45, 50, 60].map((mins) {
+                  final selected = _settings.classSlotDurationMinutes == mins;
+                  return SizedBox(
+                    height: 44,
+                    child: ChoiceChip(
+                      label: Text('${mins}m', style: const TextStyle(fontSize: 12)),
+                      selected: selected,
+                      onSelected: (_) => setState(
+                        () => _settings = _settings.copyWith(
+                          classSlotDurationMinutes: mins,
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Single Theory Class: ${_settings.classSlotDurationMinutes} min • Lab Class (2 slots): ${_settings.classSlotDurationMinutes * 2} min',
+                style: TextStyle(fontSize: 12, color: colors.fgMuted),
+              ),
               const SizedBox(height: AppSpacing.sm),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,

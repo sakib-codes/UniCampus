@@ -170,6 +170,7 @@ export interface SyncAdvisingSubmission {
   studentProfileId?: string | null;
   studentId: string;
   studentName: string;
+  departmentId?: string | null;
   departmentCode: string;
   semesterName: string;
   cgpa: number;
@@ -247,6 +248,7 @@ export interface SyncSystemSettings {
   highDensityTable: boolean;
   pushNotifications: boolean;
   sessionTimeoutMinutes: number;
+  classSlotDurationMinutes?: number;
   maintenanceMode: boolean;
   maintenanceReason: string;
   weeklyHolidays: string[];
@@ -3559,6 +3561,7 @@ export const supabaseSyncBridge = {
                   : null,
                 studentId: String(row.student_id || ""),
                 studentName: String(row.student_name || ""),
+                departmentId: row.department_id ? String(row.department_id) : null,
                 departmentCode: String(row.department_code || "CSE"),
                 semesterName: String(row.semester_name || "1st Semester"),
                 cgpa: Number(row.cgpa ?? 0),
@@ -3986,6 +3989,11 @@ export const supabaseSyncBridge = {
               highDensityTable: Boolean(row.high_density_table ?? true),
               pushNotifications: Boolean(row.push_notifications ?? true),
               sessionTimeoutMinutes: Number(row.session_timeout_minutes ?? 45),
+              classSlotDurationMinutes:
+                row.class_slot_duration_minutes !== undefined &&
+                row.class_slot_duration_minutes !== null
+                  ? Number(row.class_slot_duration_minutes)
+                  : undefined,
               maintenanceMode: Boolean(row.maintenance_mode ?? false),
               maintenanceReason: String(
                 row.maintenance_reason ??
@@ -4080,6 +4088,9 @@ export const supabaseSyncBridge = {
             : {}),
           ...(settings.activeAcademicYear !== undefined
             ? { active_academic_year: settings.activeAcademicYear }
+            : {}),
+          ...(settings.classSlotDurationMinutes !== undefined
+            ? { class_slot_duration_minutes: settings.classSlotDurationMinutes }
             : {}),
         };
 
@@ -4838,14 +4849,13 @@ export const supabaseSyncBridge = {
           }
         }
 
+        const existingIdByProfileMap = new Map<string, string>();
         const existingIdMap = new Map<string, string>();
         for (const grp of groups.values()) {
-          const studentIds = Array.from(new Set(grp.rows.map((r) => r.studentId)));
           let sel = client
             .from("student_grades")
-            .select("id, course_code, student_id, exam_term_id")
-            .eq("course_code", grp.courseCode)
-            .in("student_id", studentIds);
+            .select("id, course_code, student_id, student_profile_id, exam_term_id")
+            .eq("course_code", grp.courseCode);
           sel = grp.examTermId
             ? sel.eq("exam_term_id", grp.examTermId)
             : sel.is("exam_term_id", null);
@@ -4859,9 +4869,17 @@ export const supabaseSyncBridge = {
             return false;
           }
           for (const existing of (existingRows || []) as Record<string, unknown>[]) {
-            const key = `${String(existing.course_code)}::${String(existing.student_id)}::${
-              existing.exam_term_id ? String(existing.exam_term_id) : "NULL"
-            }`;
+            const termKey = existing.exam_term_id ? String(existing.exam_term_id) : "NULL";
+            const pid = existing.student_profile_id
+              ? String(existing.student_profile_id).trim()
+              : "";
+            if (pid) {
+              existingIdByProfileMap.set(
+                `${String(existing.course_code)}::${pid}::${termKey}`,
+                String(existing.id)
+              );
+            }
+            const key = `${String(existing.course_code)}::${String(existing.student_id)}::${termKey}`;
             existingIdMap.set(key, String(existing.id));
           }
         }
@@ -4908,9 +4926,13 @@ export const supabaseSyncBridge = {
             updated_at: now,
           };
 
-          const existingId = existingIdMap.get(
-            `${r.courseCode}::${r.studentId}::${normalizedExamTermId ?? "NULL"}`
-          );
+          const termKey = normalizedExamTermId ?? "NULL";
+          const pidKey = isUuid(r.studentProfileId)
+            ? `${r.courseCode}::${r.studentProfileId!.trim()}::${termKey}`
+            : "";
+          const existingId =
+            (pidKey ? existingIdByProfileMap.get(pidKey) : undefined) ||
+            existingIdMap.get(`${r.courseCode}::${r.studentId}::${termKey}`);
           if (existingId) {
             toUpdate.push({ id: existingId, payload });
           } else {

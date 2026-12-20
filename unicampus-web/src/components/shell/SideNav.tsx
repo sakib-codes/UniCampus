@@ -14,7 +14,7 @@ import { useAdminAuth } from "@/context/AdminAuthContext";
 import {
   PORTAL_NAV,
   adaptPortalNavItems,
-  hasAnyOpenOrHybridAdvising,
+  isTeacherDepartmentAdvisingEnabled,
   isNavItemActive,
   resolveNavBadge,
   type LiveNavBadgeCounts,
@@ -199,18 +199,20 @@ export function SideNav({
           : student.effectiveAdvisingState.advisingEnabled;
         const labels = getStudentNavLabels({ program, advisingEnabled });
         return adaptPortalNavItems("student", config.desktop, {
+          studentAdvisingEnabled: advisingEnabled,
           studentAdvisingLabel: advisingEnabled ? "Advising" : labels.advisingLabel,
           studentFacultyLabel: labels.facultyLabel,
         });
       }
 
       if (role === "teacher") {
-        const teacherAdvisingEnabled = hasAnyOpenOrHybridAdvising(
+        const teacherAdvisingEnabled = isTeacherDepartmentAdvisingEnabled({
+          currentUser,
           programs,
           departments,
           subjects,
-          isDemoMode
-        );
+          isDemoMode,
+        });
         return adaptPortalNavItems("teacher", config.desktop, {
           teacherAdvisingEnabled,
         });
