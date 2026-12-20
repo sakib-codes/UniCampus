@@ -85,7 +85,8 @@
 | **Admin Routine** | `lib/src/features/admin/screens/admin_routine_screen.dart` | Timetable allocator, conflict detector & swap approvals | `[x]` |
 | **Admin Notices** | `lib/src/features/admin/screens/admin_notices_screen.dart` | Campus-wide broadcast notice publisher & CRUD | `[x]` |
 | **Admin Finance** | `lib/src/features/admin/screens/admin_finance_screen.dart` | Tuition ledger, dues, waivers & faculty payroll | `[x]` |
-| **Admin Analytics** | `lib/src/features/admin/screens/admin_analytics_screen.dart` | Campus attendance surveillance & dept metrics | `[x]` |
+| **Admin Analytics** | `lib/src/features/admin/screens/admin_analytics_screen.dart` | Campus attendance surveillance (`onTap` -> `AdminAttendanceLogsScreen`), dept metrics & audit timeline | `[x]` |
+| **Admin Attendance Logs** | `lib/src/features/admin/screens/admin_attendance_logs_screen.dart` | Role-scoped subject-wise & chronological real `attendance_records` logs, student check-in history sheet | `[x]` |
 | **Admin Programs** | `lib/src/features/admin/screens/admin_programs_screen.dart` | Super-admin Play–MSc tier toggles, presets & custom slugs | `[x]` |
 | **Admin Results** | `lib/src/features/admin/screens/admin_results_screen.dart` | BD tabulation sheet, term selector & CSV export | `[x]` |
 | **Admin Promotion** | `lib/src/features/admin/screens/admin_promotion_screen.dart` | Batch annual class promotion & merit list | `[x]` |

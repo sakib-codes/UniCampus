@@ -6,6 +6,7 @@ import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_card.dart';
+import 'admin_attendance_logs_screen.dart';
 
 class AdminAnalyticsScreen extends StatefulWidget {
   const AdminAnalyticsScreen({super.key});
@@ -139,6 +140,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         supabase.fetchDepartments(),
         supabase.fetchAcademicPrograms(activeOnly: false),
         supabase.fetchAuditLogs(limit: 20),
+        supabase.fetchSubjects(),
       ]);
       if (!mounted) return;
 
@@ -155,6 +157,14 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         final did = (p['department_id'] ?? '').toString();
         if (uid.isNotEmpty && did.isNotEmpty) {
           studentDeptLookup[uid] = did;
+        }
+      }
+      final subjectDeptLookup = <String, String>{};
+      for (final s in results[6]) {
+        final code = (s['code'] ?? '').toString().trim().toUpperCase();
+        final did = (s['department_id'] ?? '').toString().trim();
+        if (code.isNotEmpty && did.isNotEmpty) {
+          subjectDeptLookup[code] = did;
         }
       }
 
@@ -177,14 +187,27 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
           if (p['id'] != null) p['id'].toString(): p,
       };
 
+      String resolveAttendanceDept(Map<String, dynamic> a) {
+        final aDept = (a['department_id'] ?? '').toString().trim();
+        if (aDept.isNotEmpty) return aDept;
+        final sid = (a['student_profile_id'] ?? '').toString().trim();
+        if (sid.isNotEmpty && (studentDeptLookup[sid] ?? '').isNotEmpty) {
+          return studentDeptLookup[sid]!;
+        }
+        final code = (a['course_code'] ?? '').toString().trim().toUpperCase();
+        return subjectDeptLookup[code] ?? '';
+      }
+
+      final verifiedAttendance = results[0].where((a) {
+        final st = (a['status'] ?? '').toString().trim().toLowerCase();
+        return st.isNotEmpty && st != 'unscanned';
+      }).toList();
+
       final attendance = isDeptAdmin
-          ? results[0].where((a) {
-              final aDept = (a['department_id'] ?? '').toString();
-              if (aDept.isNotEmpty) return aDept == scopedDeptId;
-              final sid = (a['student_profile_id'] ?? '').toString();
-              return sid.isNotEmpty && studentDeptLookup[sid] == scopedDeptId;
-            }).toList()
-          : results[0];
+          ? verifiedAttendance
+              .where((a) => resolveAttendanceDept(a) == scopedDeptId)
+              .toList()
+          : verifiedAttendance;
 
       final grades = isDeptAdmin
           ? results[1].where((g) {
@@ -225,12 +248,10 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
       final deptPres = <String, int>{};
       for (final rec in attendance) {
         final st = (rec['status'] ?? '').toString().toLowerCase();
-        final ok = st == 'present' || st == 'late';
+        final ok = st == 'present' || st == 'late' || st == 'excused';
         if (ok) presentCount++;
-        final did = (rec['department_id'] ?? '').toString().isNotEmpty
-            ? (rec['department_id'] ?? '').toString()
-            : studentDeptLookup[(rec['student_profile_id'] ?? '').toString()];
-        if (did != null && did.isNotEmpty) {
+        final did = resolveAttendanceDept(rec);
+        if (did.isNotEmpty) {
           deptTot[did] = (deptTot[did] ?? 0) + 1;
           if (ok) deptPres[did] = (deptPres[did] ?? 0) + 1;
         }
@@ -252,6 +273,7 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
         final p = deptPres[did] ?? 0;
         final pct = t > 0 ? '${((p / t) * 100).round()}%' : '--';
         return <String, String>{
+          'id': did,
           'code': (d['code'] ?? 'DEPT').toString(),
           'name': (d['name'] ?? 'Department').toString(),
           'rate': pct,
@@ -307,28 +329,47 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
             ],
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.lg),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Real-time Campus Attendance Average',
-                    style: TextStyle(fontSize: 13, color: colors.fgMuted),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const AdminAttendanceLogsScreen(),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _attendanceAvgLabel,
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 28,
-                      fontWeight: FontWeight.w700,
-                      color: colors.fg,
+                );
+              },
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Real-time Campus Attendance Average',
+                          style: TextStyle(fontSize: 13, color: colors.fgMuted),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _attendanceAvgLabel,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 28,
+                            fontWeight: FontWeight.w700,
+                            color: colors.fg,
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        Text(
+                          _attendanceSubLabel,
+                          style: TextStyle(fontSize: 12, color: colors.brand),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Tap to view subject-wise logs',
+                          style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.md),
-                  Text(
-                    _attendanceSubLabel,
-                    style: TextStyle(fontSize: 12, color: colors.brand),
-                  ),
+                  Icon(Icons.chevron_right, color: colors.fgMuted),
                 ],
               ),
             ),
@@ -404,6 +445,16 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                 child: Column(
                   children: _deptMetrics.map((d) {
                     return ListTile(
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => AdminAttendanceLogsScreen(
+                              initialDepartmentId: d['id'],
+                              initialDepartmentName: d['name'],
+                            ),
+                          ),
+                        );
+                      },
                       leading: UcBadge(
                         label: d['code']!,
                         variant: UcBadgeVariant.brand,
@@ -418,13 +469,24 @@ class _AdminAnalyticsScreenState extends State<AdminAnalyticsScreen> {
                           color: colors.fg,
                         ),
                       ),
-                      trailing: Text(
-                        d['rate']!,
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontWeight: FontWeight.w700,
-                          color: colors.success,
-                        ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            d['rate']!,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontWeight: FontWeight.w700,
+                              color: colors.success,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.chevron_right,
+                            size: 18,
+                            color: colors.fgMuted,
+                          ),
+                        ],
                       ),
                     );
                   }).toList(),

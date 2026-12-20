@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo, useCallback } from "react";
+import Link from "next/link";
 import {
   Users,
   ShieldCheck,
@@ -16,6 +17,8 @@ import {
   RotateCcw,
   Building2,
   CalendarDays,
+  CalendarCheck2,
+  ChevronRight,
   Download,
   AlertTriangle,
 } from "lucide-react";
@@ -32,6 +35,7 @@ import {
   fetchAttendanceAlerts,
   type AttendanceAlertItem,
 } from "@/lib/attendanceService";
+import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { adminService } from "@/lib/services/adminService";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Badge, PageHeader, Tabs } from "@/components/ui";
@@ -67,6 +71,10 @@ export default function AdminAnalyticsPage() {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [transactions, setTransactions] = useState<PaymentTransaction[]>([]);
   const [attendanceAlerts, setAttendanceAlerts] = useState<AttendanceAlertItem[]>([]);
+  const [attendanceSummary, setAttendanceSummary] = useState<{
+    avgPct: string;
+    logCount: number;
+  }>({ avgPct: "—", logCount: 0 });
 
   const lockedDeptId = isDeptAdmin
     ? currentUser?.department_id || null
@@ -83,10 +91,31 @@ export default function AdminAnalyticsPage() {
     setTransactions(adminService.getTransactions());
     if (isDeptAdmin && !lockedDeptId) {
       setAttendanceAlerts([]);
+      setAttendanceSummary({ avgPct: "—", logCount: 0 });
       return;
     }
-    void fetchAttendanceAlerts(lockedDeptId || undefined).then((alerts) => {
+    void Promise.all([
+      fetchAttendanceAlerts(lockedDeptId || undefined),
+      supabaseSyncBridge.fetchAttendanceRecords({
+        departmentId: lockedDeptId || undefined,
+        limit: 2000,
+      }),
+    ]).then(([alerts, records]) => {
       setAttendanceAlerts(alerts);
+      const verified = records.filter((r) => r.status !== "unscanned");
+      const attended = verified.filter(
+        (r) =>
+          r.status === "present" ||
+          r.status === "late" ||
+          r.status === "excused"
+      ).length;
+      setAttendanceSummary({
+        avgPct:
+          verified.length > 0
+            ? `${((attended / verified.length) * 100).toFixed(1)}%`
+            : "—",
+        logCount: verified.length,
+      });
     });
   }, [isDeptAdmin, lockedDeptId]);
 
@@ -499,7 +528,45 @@ export default function AdminAnalyticsPage() {
         )}
       </div>
 
-      {/* Attendance Alerts (<75%) */}
+      {/* Attendance Alerts (<75%) & Clickable Subject-Wise Drill-Down */}
+      <Link
+        href={
+          lockedDeptId
+            ? `/admin/analytics/attendance?dept=${encodeURIComponent(lockedDeptId)}`
+            : "/admin/analytics/attendance"
+        }
+        className="block p-5 sm:p-6 rounded-2xl bg-surface border border-line hover:border-brand/40 transition-colors group"
+      >
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-brand-soft text-brand flex items-center justify-center shrink-0">
+              <CalendarCheck2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-fg-muted">
+                Real-time Campus Attendance Average
+              </div>
+              <div className="flex flex-wrap items-baseline gap-2.5 mt-0.5">
+                <span className="text-2xl font-semibold text-fg tabular-nums">
+                  {attendanceSummary.avgPct}
+                </span>
+                <span className="text-xs text-brand tabular-nums">
+                  Computed from {attendanceSummary.logCount.toLocaleString()}{" "}
+                  attendance {attendanceSummary.logCount === 1 ? "log" : "logs"}
+                </span>
+              </div>
+              <p className="text-xs text-fg-muted mt-0.5">
+                Inspect subject-wise attendance rates and student check-in histories
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 text-xs font-semibold text-brand shrink-0">
+            <span className="hidden sm:inline">View Subject Logs</span>
+            <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+          </div>
+        </div>
+      </Link>
+
       <div className="p-6 rounded-2xl bg-surface border border-line space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -511,11 +578,24 @@ export default function AdminAnalyticsPage() {
               Courses and students falling below the 75% attendance threshold
             </p>
           </div>
-          <Badge variant={attendanceAlerts.length > 0 ? "danger" : "success"}>
-            {attendanceAlerts.length > 0
-              ? `${attendanceAlerts.length} Flagged`
-              : "All Clear"}
-          </Badge>
+          <div className="flex items-center gap-2">
+            <Link
+              href={
+                lockedDeptId
+                  ? `/admin/analytics/attendance?dept=${encodeURIComponent(lockedDeptId)}`
+                  : "/admin/analytics/attendance"
+              }
+              className="inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline"
+            >
+              <span>View Full Logs</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
+            <Badge variant={attendanceAlerts.length > 0 ? "danger" : "success"}>
+              {attendanceAlerts.length > 0
+                ? `${attendanceAlerts.length} Flagged`
+                : "All Clear"}
+            </Badge>
+          </div>
         </div>
 
         {attendanceAlerts.length === 0 ? (

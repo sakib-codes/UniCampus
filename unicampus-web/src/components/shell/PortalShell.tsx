@@ -46,6 +46,7 @@ const WIDE_WORKSPACE_ROUTES = new Set([
   "/admin/routine",
   "/admin/users",
   "/admin/analytics",
+  "/admin/analytics/attendance",
   "/admin/departments",
   "/admin/notices",
 ]);

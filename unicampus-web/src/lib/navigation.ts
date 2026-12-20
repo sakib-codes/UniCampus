@@ -356,6 +356,9 @@ export function getPortalTitle(
     if (pathname.startsWith("/admin/finance")) {
       return { section: "Admin", title: "Finance", homeHref };
     }
+    if (pathname.startsWith("/admin/analytics/attendance")) {
+      return { section: "Admin", title: "Attendance Logs", homeHref };
+    }
     if (pathname.startsWith("/admin/analytics")) {
       return { section: "Admin", title: "Analytics", homeHref };
     }

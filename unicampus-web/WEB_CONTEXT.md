@@ -45,7 +45,8 @@
 | `/admin/results` | `src/app/admin/results/page.tsx` | BD Tabulation Sheet & Bilingual English/Bangla Report Card studio | `AdminRoleGate` |
 | `/admin/promotion` | `src/app/admin/promotion/page.tsx` | Annual class promotion & merit roll generator | `AdminRoleGate` |
 | `/admin/certificates` | `src/app/admin/certificates/page.tsx` | Bilingual TC/Testimonial/Bonafide issuer & SSC/HSC Board Form Fill-Up tracker | `AdminRoleGate` |
-| `/admin/analytics` | `src/app/admin/analytics/page.tsx` | Time-windowed metrics, at-risk attendance surveillance & CSV exports | `AdminRoleGate` |
+| `/admin/analytics` | `src/app/admin/analytics/page.tsx` | Time-windowed metrics, clickable Campus Attendance Average, at-risk alerts & CSV exports | `AdminRoleGate` |
+| `/admin/analytics/attendance` | `src/app/admin/analytics/attendance/page.tsx` | Role-scoped subject-wise & chronological real `attendance_records` logs, student check-in history modal & CSV export | `AdminRoleGate` |
 | `/admin/settings` | `src/app/admin/settings/page.tsx` | White-label branding, ID formats, live DB diagnostics & `maintenanceMode` lockdown | `AdminRoleGate` |
 
 ### Teacher Portal Routes (`src/app/teacher/*` — 11 `page.tsx`)
