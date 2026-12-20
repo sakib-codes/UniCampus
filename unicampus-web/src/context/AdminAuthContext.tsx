@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useState, useEffect } from 'react';
 import { Profile, UserRoleType, AdminRoleLevel } from '@/types/admin';
 import { INITIAL_PROFILES } from '@/lib/mockData';
 import { adminService } from '@/lib/services/adminService';
@@ -454,7 +454,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [baseUser?.availability_status, baseUser?.role]);
 
-  const saveUser = (user: Profile | null) => {
+  const saveUser = useCallback((user: Profile | null) => {
     setCurrentUser(user);
     if (typeof window !== 'undefined') {
       if (user) {
@@ -467,19 +467,19 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     } else {
       setHasExplicitSession(Boolean(user));
     }
-  };
+  }, []);
 
-  const setActiveScopeDeptId = (deptId: string) => {
+  const setActiveScopeDeptId = useCallback((deptId: string) => {
     setActiveScopeDeptIdState(deptId);
     if (typeof window !== 'undefined') {
       localStorage.setItem(SCOPE_STORAGE_KEY, deptId);
     }
-  };
+  }, []);
 
-  const clearPreviewState = () => {
+  const clearPreviewState = useCallback(() => {
     setPreviewProfile(null);
     clearStoredPreviewStorage();
-  };
+  }, []);
 
   const switchUserRole = (
     role: UserRoleType,
@@ -548,7 +548,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     setActiveScopeDeptId(normalizedDeptId || 'all');
   };
 
-  const loginWithSupabaseProfile = (profile: Profile) => {
+  const loginWithSupabaseProfile = useCallback((profile: Profile) => {
     clearPreviewState();
     saveUser(profile);
     if (profile.role === 'admin' && profile.admin_role === 'dept_admin' && profile.department_id) {
@@ -558,7 +558,7 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     }
     void adminService.hydrateFromSupabase(true);
     adminService.subscribeRealtime();
-  };
+  }, [clearPreviewState, saveUser, setActiveScopeDeptId]);
 
   const startPreviewAs = (profile: Profile) => {
     if (!isDemoMode && baseUser?.role !== 'admin') return;

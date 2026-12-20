@@ -81,7 +81,7 @@ CI Pipeline (GitHub Actions) [████████████████�
 | `/` & `/splash` | Animated campus database sync & splash screen | Public | `[x]` |
 | `/login` | Email/password & Google OAuth sign-in, role redirection, Live Mode MS SSO gate | Public | `[x]` |
 | `/register` | Multi-step BD registration (Student / Faculty), OTP, status & re-apply | Public | `[x]` |
-| `/auth/callback` | OAuth callback handoff to active portal or Google new-user registration | Public | `[x]` |
+| `/auth/callback` | OAuth callback handoff to active portal or Google new-user registration (stabilized callback ref guards, PKCE `?code=` cleanup, 2.5s hard-nav fallback) | Public | `[x]` |
 | `/dashboard` | Student Dashboard: live lecture, timetable, pinned notice, holds | Student | `[x]` |
 | `/dashboard/progress` | Live academic audit, CGPA/BD GPA 5.00 gauge, SGPA trajectory, GPA simulator | Student | `[x]` |
 | `/profile` | Student Profile: Personal, Academic ID, Affiliations (`student_affiliations`), Admit Card & `StudentEditProfileModal` (avatar drag-and-drop & profile edit) | Student | `[x]` |

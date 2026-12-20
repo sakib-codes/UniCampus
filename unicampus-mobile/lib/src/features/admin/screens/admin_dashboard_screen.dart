@@ -8,6 +8,7 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../auth/controllers/auth_controller.dart';
+import 'admin_users_screen.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   final ValueChanged<String>? onNavigate;
@@ -522,6 +523,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             variant: UcButtonVariant.primary,
             height: 44,
             onPressed: () {
+              AdminUsersScreen.requestedFilterTab.value = 1;
               widget.onNavigate?.call('/admin/users');
             },
           ),

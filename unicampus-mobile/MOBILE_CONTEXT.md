@@ -80,7 +80,7 @@
 | Screen | File Path | Key Features | Status |
 |---|---|---|---|
 | **Admin Dashboard** | `lib/src/features/admin/screens/admin_dashboard_screen.dart` | Executive KPIs, pending approvals triage & audit summary | `[x]` |
-| **Admin Users** | `lib/src/features/admin/screens/admin_users_screen.dart` | Registration review, role/hold/suspend/delete actions | `[x]` |
+| **Admin Users** | `lib/src/features/admin/screens/admin_users_screen.dart` | Registration review (`AdminRegistrationReviewScreen` full dossier + signed-URL previews + reject w/ reason), `requestedFilterTab` deep-link, role/hold/suspend/delete | `[x]` |
 | **Admin Departments** | `lib/src/features/admin/screens/admin_departments_screen.dart` | Department governance, HOD assignment & curriculum | `[x]` |
 | **Admin Routine** | `lib/src/features/admin/screens/admin_routine_screen.dart` | Timetable allocator, conflict detector & swap approvals | `[x]` |
 | **Admin Notices** | `lib/src/features/admin/screens/admin_notices_screen.dart` | Campus-wide broadcast notice publisher & CRUD | `[x]` |

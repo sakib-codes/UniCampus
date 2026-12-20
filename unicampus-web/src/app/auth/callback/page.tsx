@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   CheckCircle2,
@@ -59,27 +59,42 @@ export default function AuthCallbackPage() {
     message: "Completing Google sign-in…",
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const hasRunInitialRef = useRef(false);
+  const isEvaluatingRef = useRef(false);
+  const hasRedirectedRef = useRef(false);
 
   const evaluateSession = useCallback(
     async (isManualRefresh = false) => {
+      if (hasRedirectedRef.current || isEvaluatingRef.current) return;
+
       const client = getSupabaseClient();
       if (!client) {
+        hasRedirectedRef.current = true;
         router.replace("/login");
         return;
       }
 
+      isEvaluatingRef.current = true;
       if (isManualRefresh) setIsRefreshing(true);
       try {
         const params = new URLSearchParams(window.location.search);
         const code = params.get("code");
         if (code && !isManualRefresh) {
-          await client.auth.exchangeCodeForSession(code);
+          try {
+            await client.auth.exchangeCodeForSession(code);
+          } catch {
+            // Code may already have been exchanged on an earlier attempt/reload;
+            // fall through to getUser() to verify whether a valid session exists.
+          } finally {
+            window.history.replaceState({}, "", "/auth/callback");
+          }
         }
 
         const { data: userData, error: userErr } = await client.auth.getUser();
         const user = userData.user;
 
         if (userErr || !user) {
+          hasRedirectedRef.current = true;
           router.replace("/login?oauth_error=session_failed");
           return;
         }
@@ -127,28 +142,43 @@ export default function AuthCallbackPage() {
           return;
         }
 
-        loginWithSupabaseProfile(profile);
+        if (hasRedirectedRef.current) return;
+        hasRedirectedRef.current = true;
+
         const portalLabel =
           profile.role === "admin"
             ? "Admin Console"
             : profile.role === "teacher"
             ? "Faculty Portal"
             : "Student Portal";
+        const targetPath =
+          profile.role === "admin"
+            ? "/admin/dashboard"
+            : profile.role === "teacher"
+            ? "/teacher/dashboard"
+            : "/dashboard";
+
+        setView({ kind: "loading", message: `Opening ${portalLabel}…` });
+        loginWithSupabaseProfile(profile);
         notifySystem({
           title: `Signed in to ${portalLabel}`,
           message: `Welcome back, ${profile.full_name || user.email || "Member"}.`,
           tone: "success",
         });
-        if (profile.role === "admin") {
-          router.replace("/admin/dashboard");
-        } else if (profile.role === "teacher") {
-          router.replace("/teacher/dashboard");
-        } else {
-          router.replace("/dashboard");
-        }
+        router.replace(targetPath);
+        window.setTimeout(() => {
+          if (
+            typeof window !== "undefined" &&
+            window.location.pathname.startsWith("/auth/callback")
+          ) {
+            window.location.replace(targetPath);
+          }
+        }, 2500);
       } catch {
+        hasRedirectedRef.current = true;
         router.replace("/login?oauth_error=unexpected");
       } finally {
+        isEvaluatingRef.current = false;
         if (isManualRefresh) setIsRefreshing(false);
       }
     },
@@ -156,6 +186,8 @@ export default function AuthCallbackPage() {
   );
 
   useEffect(() => {
+    if (hasRunInitialRef.current) return;
+    hasRunInitialRef.current = true;
     void evaluateSession(false);
   }, [evaluateSession]);
 

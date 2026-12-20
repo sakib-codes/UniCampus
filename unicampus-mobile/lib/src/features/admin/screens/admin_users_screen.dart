@@ -12,9 +12,14 @@ import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_form_screen.dart';
 import '../../../widgets/common/uc_search_input.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../widgets/admin_registration_review_screen.dart';
 
 class AdminUsersScreen extends StatefulWidget {
   final bool embedded;
+
+  /// Allows Dashboard and other admin screens to deep-link into a specific
+  /// filter tab (e.g., `1` for Pending Approvals).
+  static final ValueNotifier<int?> requestedFilterTab = ValueNotifier<int?>(null);
 
   const AdminUsersScreen({super.key, this.embedded = false});
 
@@ -41,9 +46,20 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
   void initState() {
     super.initState();
     _users = [];
+    AdminUsersScreen.requestedFilterTab.addListener(_consumeRequestedTab);
+    _consumeRequestedTab();
 
     if (SupabaseService.instance.isLiveMode) {
       _initLiveUsers();
+    }
+  }
+
+  void _consumeRequestedTab() {
+    final tab = AdminUsersScreen.requestedFilterTab.value;
+    if (tab == null) return;
+    AdminUsersScreen.requestedFilterTab.value = null;
+    if (tab >= 0 && tab < _filters.length && mounted) {
+      setState(() => _selectedFilter = tab);
     }
   }
 
@@ -89,6 +105,13 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
             ? Map<String, dynamic>.from(row['departments'] as Map)
             : deptById[deptId];
         final deptCode = (deptMap?['code'] ?? 'GEN').toString();
+        final deptName = (deptMap?['name'] ?? '').toString();
+        final semMap = row['semesters'] is Map
+            ? Map<String, dynamic>.from(row['semesters'] as Map)
+            : null;
+        final progMap = row['academic_programs'] is Map
+            ? Map<String, dynamic>.from(row['academic_programs'] as Map)
+            : null;
         final academicId = (row['student_id'] ??
                 row['teacher_code'] ??
                 row['id']?.toString().substring(0, 8) ??
@@ -102,6 +125,13 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           'role': roleLabel,
           'dept': deptCode,
           'department_id': deptId,
+          'department_name': deptName,
+          'semester_name': (semMap?['name'] ?? '').toString(),
+          'program_name': (progMap?['name'] ?? '').toString(),
+          'avatar_url': (row['avatar_url'] ?? '').toString(),
+          'phone': (row['phone'] ?? '').toString(),
+          'created_at': (row['created_at'] ?? '').toString(),
+          'rejection_reason': (row['rejection_reason'] ?? '').toString(),
           'status': statusRaw,
           'email': (row['email'] ?? '').toString(),
           'designation': row['designation']?.toString(),
@@ -111,6 +141,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           'hold_reason': (row['hold_reason'] ?? '').toString(),
           'student_id': row['student_id'],
           'teacher_code': row['teacher_code'],
+          'raw': row,
         };
       }).toList();
 
@@ -166,8 +197,8 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     return role != 'ADMIN' && deptId == _scopedDeptId;
   }
 
-  Future<void> _approveUser(Map<String, dynamic> user) async {
-    if (!_canManageUser(user)) return;
+  Future<bool> _approveUser(Map<String, dynamic> user) async {
+    if (!_canManageUser(user)) return false;
     final uid = (user['id'] ?? '').toString();
     final name = (user['name'] ?? 'User').toString();
     final roleStr = (user['role'] ?? 'STUDENT').toString().toUpperCase();
@@ -185,7 +216,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Approved $name')),
       );
-      return;
+      return true;
     }
 
     try {
@@ -220,16 +251,92 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         'actor_name': AuthController.instance.user.name,
       });
       await _loadLiveUsers();
-      if (!mounted) return;
+      if (!mounted) return true;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Approved $name ($resolvedId)')),
       );
+      return true;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Approval failed: $e')),
       );
+      return false;
     }
+  }
+
+  Future<bool> _rejectUser(Map<String, dynamic> user, String reason) async {
+    if (!_canManageUser(user)) return false;
+    final uid = (user['id'] ?? '').toString();
+    final name = (user['name'] ?? 'User').toString();
+    final roleStr = (user['role'] ?? 'STUDENT').toString().toUpperCase();
+    final supabase = SupabaseService.instance;
+
+    if (!supabase.isLiveMode || supabase.client == null) {
+      setState(() {
+        final idx = _users.indexWhere((u) => u['id'] == uid);
+        if (idx >= 0) {
+          _users[idx] = {
+            ..._users[idx],
+            'status': 'REJECTED',
+            'rejection_reason': reason,
+          };
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Rejected $name')),
+      );
+      return true;
+    }
+
+    try {
+      final adminUid = supabase.currentUser?.id ?? AuthController.instance.user.id;
+      await supabase.updateProfile(
+        uid,
+        {
+          'is_approved': false,
+          'account_status': 'rejected',
+          'rejection_reason': reason,
+          'reviewed_at': DateTime.now().toIso8601String(),
+          if (SupabaseService.isValidUuid(adminUid)) 'reviewed_by': adminUid,
+        },
+        isAdmin: true,
+      );
+      await supabase.insertAuditLog({
+        'category': 'Access',
+        'title': 'Rejected Registration',
+        'description': 'Rejected $name ($roleStr): $reason',
+        if (SupabaseService.isValidUuid(adminUid)) 'actor_id': adminUid,
+        'actor_name': AuthController.instance.user.name,
+      });
+      await _loadLiveUsers();
+      if (!mounted) return true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Rejected $name with correction note')),
+      );
+      return true;
+    } catch (e) {
+      if (!mounted) return false;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Rejection failed: $e')),
+      );
+      return false;
+    }
+  }
+
+  void _openRegistrationReviewScreen(Map<String, dynamic> user) {
+    pushFormScreen<void>(
+      context,
+      title: 'Registration Review',
+      builder: (ctx) {
+        return AdminRegistrationReviewScreen(
+          user: user,
+          canManage: _canManageUser(user),
+          onApprove: () => _approveUser(user),
+          onReject: (reason) => _rejectUser(user, reason),
+        );
+      },
+    );
   }
 
   void _openProvisionUserSheet(AppColors colors) {
@@ -274,6 +381,10 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
           colors: colors,
           user: user,
           isDeptAdmin: _isDeptAdmin,
+          onOpenDossier: () {
+            Navigator.of(ctx).pop();
+            _openRegistrationReviewScreen(user);
+          },
           onDemoUpdated: (updated) {
             setState(() {
               final idx = _users.indexWhere((u) => u['id'] == updated['id']);
@@ -299,6 +410,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
 
   @override
   void dispose() {
+    AdminUsersScreen.requestedFilterTab.removeListener(_consumeRequestedTab);
     _profilesSub?.cancel();
     _searchCtrl.dispose();
     super.dispose();
@@ -433,24 +545,68 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                           final status =
                               (u['status'] ?? 'ACTIVE').toString().toUpperCase();
                           final isPending = status == 'PENDING';
+                          final isRejected = status == 'REJECTED';
                           final hasHold = u['academic_hold'] == true ||
                               u['financial_hold'] == true;
                           final name = (u['name'] ?? 'User').toString();
+                          final avatarUrl =
+                              (u['avatar_url'] ?? '').toString().trim();
+                          final contactMeta = [
+                            if ((u['email'] ?? '').toString().trim().isNotEmpty)
+                              u['email'].toString().trim(),
+                            if ((u['phone'] ?? '').toString().trim().isNotEmpty)
+                              u['phone'].toString().trim(),
+                          ].join(' • ');
 
                           return UcCard(
                             padding: const EdgeInsets.all(AppSpacing.md),
+                            onTap: () {
+                              if (isPending || isRejected) {
+                                _openRegistrationReviewScreen(u);
+                              } else {
+                                _openManageUserSheet(colors, u);
+                              }
+                            },
                             child: Row(
                               children: [
-                                CircleAvatar(
-                                  radius: 22,
-                                  backgroundColor: colors.surface2,
-                                  child: Text(
-                                    name.isNotEmpty ? name[0].toUpperCase() : 'U',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      color: colors.brand,
-                                    ),
+                                Container(
+                                  width: 44,
+                                  height: 44,
+                                  decoration: BoxDecoration(
+                                    color: colors.surface2,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: colors.line),
                                   ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: avatarUrl.isNotEmpty
+                                      ? Image.network(
+                                          avatarUrl,
+                                          fit: BoxFit.cover,
+                                          errorBuilder:
+                                              (context, error, stackTrace) =>
+                                                  Center(
+                                            child: Text(
+                                              name.isNotEmpty
+                                                  ? name[0].toUpperCase()
+                                                  : 'U',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                                color: colors.brand,
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                      : Center(
+                                          child: Text(
+                                            name.isNotEmpty
+                                                ? name[0].toUpperCase()
+                                                : 'U',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              color: colors.brand,
+                                            ),
+                                          ),
+                                        ),
                                 ),
                                 const SizedBox(width: AppSpacing.md),
                                 Expanded(
@@ -500,16 +656,29 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                                           color: colors.fgMuted,
                                         ),
                                       ),
+                                      if (contactMeta.isNotEmpty) ...[
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          contactMeta,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: colors.fgMuted,
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
-                                const SizedBox(width: 4),
+                                const SizedBox(width: 8),
                                 if (isPending)
                                   UcButton(
-                                    label: 'Approve',
+                                    label: 'Review',
                                     variant: UcButtonVariant.primary,
                                     height: 44,
-                                    onPressed: () => _approveUser(u),
+                                    onPressed: () =>
+                                        _openRegistrationReviewScreen(u),
                                   )
                                 else
                                   IconButton(
@@ -796,6 +965,7 @@ class _ManageUserSheet extends StatefulWidget {
   final AppColors colors;
   final Map<String, dynamic> user;
   final bool isDeptAdmin;
+  final VoidCallback? onOpenDossier;
   final ValueChanged<Map<String, dynamic>> onDemoUpdated;
   final Future<void> Function(String message) onLiveUpdated;
 
@@ -803,6 +973,7 @@ class _ManageUserSheet extends StatefulWidget {
     required this.colors,
     required this.user,
     this.isDeptAdmin = false,
+    this.onOpenDossier,
     required this.onDemoUpdated,
     required this.onLiveUpdated,
   });
@@ -990,6 +1161,17 @@ class _ManageUserSheetState extends State<_ManageUserSheet> {
                   color: colors.fgMuted,
                 ),
               ),
+              if (widget.onOpenDossier != null) ...[
+                const SizedBox(height: AppSpacing.md),
+                UcButton(
+                  label: 'View Registration Dossier',
+                  icon: const Icon(Icons.assignment_ind_outlined),
+                  variant: UcButtonVariant.secondary,
+                  width: double.infinity,
+                  height: 44,
+                  onPressed: widget.onOpenDossier,
+                ),
+              ],
               const SizedBox(height: AppSpacing.md),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,

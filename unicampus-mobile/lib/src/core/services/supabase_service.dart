@@ -2710,6 +2710,46 @@ class SupabaseService {
     return trimmed;
   }
 
+  Future<String?> resolveAcademicDocumentUrl(
+    String? rawUrl, {
+    int expiresInSeconds = 3600,
+  }) async {
+    final trimmed = rawUrl?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    if (client == null) return trimmed;
+
+    if (trimmed.startsWith('storage://academic-documents/')) {
+      final objectPath =
+          trimmed.substring('storage://academic-documents/'.length);
+      return createSignedUrl(
+        bucketAcademicDocuments,
+        objectPath,
+        expiresInSeconds: expiresInSeconds,
+      );
+    }
+
+    final match = RegExp(
+      r'/storage/v1/object/(?:authenticated|sign|public)/academic-documents/([^?]+)',
+    ).firstMatch(trimmed);
+    if (match != null && match.group(1) != null) {
+      return createSignedUrl(
+        bucketAcademicDocuments,
+        Uri.decodeComponent(match.group(1)!),
+        expiresInSeconds: expiresInSeconds,
+      );
+    }
+
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      return createSignedUrl(
+        bucketAcademicDocuments,
+        trimmed,
+        expiresInSeconds: expiresInSeconds,
+      );
+    }
+
+    return trimmed;
+  }
+
   Stream<List<Map<String, dynamic>>> streamAssignmentSubmissions({
     String? studentProfileId,
     Set<String>? assignmentIds,

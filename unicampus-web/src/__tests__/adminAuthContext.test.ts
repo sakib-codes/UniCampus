@@ -473,4 +473,24 @@ describe("AdminAuthContext (F2)", () => {
     });
     expect(latestAuth?.canManageUser(eeeStudent)).toBe(false);
   });
+
+  it("keeps loginWithSupabaseProfile referentially stable across state updates", async () => {
+    await mountProvider();
+    const initialFn = latestAuth?.loginWithSupabaseProfile;
+    expect(typeof initialFn).toBe("function");
+
+    const teacherProfile = makeLiveProfile({
+      id: "teacher-stable-1",
+      role: "teacher",
+      department_id: "dept-cse",
+      is_approved: true,
+      account_status: "active",
+    });
+
+    await act(async () => {
+      latestAuth?.loginWithSupabaseProfile(teacherProfile);
+    });
+    expect(latestAuth?.currentUser?.id).toBe("teacher-stable-1");
+    expect(latestAuth?.loginWithSupabaseProfile).toBe(initialFn);
+  });
 });
