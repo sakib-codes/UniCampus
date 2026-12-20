@@ -25,6 +25,7 @@ import { adminService } from "@/lib/services/adminService";
 import {
   bdEducationService,
   BD_ERP_UPDATED_EVENT,
+  formatCanonicalExamTermName,
 } from "@/lib/services/bdEducationService";
 import {
   rankTabulationStudents,
@@ -85,17 +86,18 @@ export default function AdminResultsPage() {
     useState<TabulationStudentRow | null>(null);
   const [printLang, setPrintLang] = useState<"en" | "bn">("en");
   const [newTermOpen, setNewTermOpen] = useState(false);
-  const [newTermName, setNewTermName] = useState("");
   const [newTermYear, setNewTermYear] = useState(() => String(new Date().getFullYear()));
   const [newTermType, setNewTermType] = useState<ExamTermType>("annual");
+  const canonicalNewTermName = formatCanonicalExamTermName(newTermType, newTermYear);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<"success" | "danger">("success");
 
   useEffect(() => {
     const sync = async () => {
+      supabaseSyncBridge.invalidate("grades:");
       await Promise.all([
         adminService.hydrateFromSupabase(),
-        bdEducationService.hydrateFromSupabase(),
+        bdEducationService.hydrateFromSupabase(true),
       ]);
       setTick((t) => t + 1);
     };
@@ -114,6 +116,15 @@ export default function AdminResultsPage() {
             () => {
               supabaseSyncBridge.invalidate("grades:");
               setTick((t) => t + 1);
+            }
+          )
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "exam_terms" },
+            () => {
+              void bdEducationService.hydrateFromSupabase(true).then(() => {
+                setTick((t) => t + 1);
+              });
             }
           )
           .subscribe()
@@ -180,12 +191,60 @@ export default function AdminResultsPage() {
 
   const examTerms = useMemo<ExamTerm[]>(() => {
     void tick;
-    return bdEducationService.getExamTerms(parentProgram?.slug);
-  }, [parentProgram?.slug, tick]);
+    return bdEducationService.getExamTerms();
+  }, [tick]);
 
-  const activeExam =
-    examTerms.find((e) => e.id === selectedExamId) || examTerms[0] || null;
-  const activeExamId = activeExam?.id ?? "";
+  const activeExam = useMemo<ExamTerm | null>(() => {
+    void tick;
+    if (selectedExamId) {
+      const explicit = examTerms.find((e) => e.id === selectedExamId);
+      if (explicit) return explicit;
+    }
+    if (examTerms.length === 0) return null;
+
+    const progSlug = parentProgram?.slug;
+    const matchesProg = (t: ExamTerm) =>
+      Boolean(progSlug) && (t.program_slug === progSlug || !t.program_slug);
+
+    const deptStudentKeys = new Set<string>();
+    for (const p of adminService.getProfiles()) {
+      if (
+        p.role === "student" &&
+        p.is_approved &&
+        (!activeDeptId || p.department_id === activeDeptId)
+      ) {
+        if (p.student_id?.trim()) deptStudentKeys.add(p.student_id.trim().toLowerCase());
+        if (p.id.trim()) deptStudentKeys.add(p.id.trim().toLowerCase());
+      }
+    }
+
+    const termsWithGrades = examTerms.filter((t) => {
+      const tNameLower = t.name.trim().toLowerCase();
+      return liveGrades.some((g) => {
+        if (!g.isSubmitted) return false;
+        const gSid = g.studentId?.trim().toLowerCase();
+        const gPid = g.studentProfileId?.trim().toLowerCase();
+        const belongsToDept =
+          (gSid && deptStudentKeys.has(gSid)) ||
+          (gPid && deptStudentKeys.has(gPid));
+        if (!belongsToDept) return false;
+        if (g.examTermId && g.examTermId === t.id) return true;
+        if (
+          !g.examTermId &&
+          g.examTermName &&
+          g.examTermName.trim().toLowerCase() === tNameLower
+        ) {
+          return true;
+        }
+        return false;
+      });
+    });
+
+    if (termsWithGrades.length > 0) {
+      return termsWithGrades.find(matchesProg) || termsWithGrades[0];
+    }
+    return examTerms.find(matchesProg) || examTerms[0] || null;
+  }, [activeDeptId, examTerms, liveGrades, parentProgram?.slug, selectedExamId, tick]);
 
   useEffect(() => {
     let active = true;
@@ -214,7 +273,7 @@ export default function AdminResultsPage() {
     return () => {
       active = false;
     };
-  }, [activeExamId, isDemoMode, tick]);
+  }, [isDemoMode, tick]);
 
   const gradingScale = resolveEffectiveGradingScale(parentProgram);
 
@@ -407,18 +466,38 @@ export default function AdminResultsPage() {
 
   const handleCreateExamTerm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isDeptAdmin || !newTermName.trim()) return;
+    if (isDeptAdmin) return;
+    const year = newTermYear.trim() || String(new Date().getFullYear());
+    const slug = parentProgram?.slug?.trim() || "";
+    const canonicalName = formatCanonicalExamTermName(newTermType, year);
+    const canonicalLower = canonicalName.toLowerCase();
+
+    const existing = examTerms.find(
+      (t) =>
+        (t.program_slug?.trim() || "") === slug &&
+        t.academic_year.trim() === year &&
+        (t.exam_type === newTermType ||
+          t.name.trim().toLowerCase() === canonicalLower)
+    );
+    if (existing) {
+      setSelectedExamId(existing.id);
+      setNewTermOpen(false);
+      setToastTone("success");
+      setToastMsg(`"${existing.name}" already exists — selected existing term.`);
+      return;
+    }
+
     const created = bdEducationService.createExamTerm({
       program_id: parentProgram?.id ?? null,
-      program_slug: parentProgram?.slug ?? null,
-      academic_year: newTermYear.trim() || String(new Date().getFullYear()),
-      name: newTermName.trim(),
+      program_slug: slug || null,
+      academic_year: year,
+      name: canonicalName,
       exam_type: newTermType,
     });
     setSelectedExamId(created.id);
-    setNewTermName("");
     setNewTermOpen(false);
     setTick((t) => t + 1);
+    setToastTone("success");
     setToastMsg(`Created exam term "${created.name}".`);
   };
 
@@ -937,20 +1016,17 @@ export default function AdminResultsPage() {
         open={newTermOpen}
         onClose={() => setNewTermOpen(false)}
         title="Create Exam Term"
-        description="Add Half-Yearly, Annual, Pre-Test, Test, or Semester Final exam cycle."
+        description="Add Half-Yearly, Annual, Pre-Test, Test, Midterm, or Semester Final exam cycle."
       >
         <form onSubmit={handleCreateExamTerm} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-fg-muted mb-1">
-              Exam Term Name
+              Exam Cycle Type
             </label>
-            <input
-              type="text"
-              value={newTermName}
-              onChange={(e) => setNewTermName(e.target.value)}
-              placeholder={`e.g. Annual Exam ${new Date().getFullYear()}`}
-              className="w-full h-11 px-3 rounded-xl bg-surface border border-line text-sm text-fg focus:border-brand focus:ring-2 focus:ring-brand/15 focus:outline-none"
-              required
+            <Select
+              value={newTermType}
+              onChange={(v) => setNewTermType(v as ExamTermType)}
+              options={EXAM_TYPE_OPTIONS}
             />
           </div>
           <div>
@@ -968,12 +1044,13 @@ export default function AdminResultsPage() {
           </div>
           <div>
             <label className="block text-xs font-medium text-fg-muted mb-1">
-              Exam Cycle Type
+              Exam Term Name (Auto-Standardized)
             </label>
-            <Select
-              value={newTermType}
-              onChange={(v) => setNewTermType(v as ExamTermType)}
-              options={EXAM_TYPE_OPTIONS}
+            <input
+              type="text"
+              value={canonicalNewTermName}
+              readOnly
+              className="w-full h-11 px-3 rounded-xl bg-canvas border border-line text-sm font-medium text-fg cursor-default focus:outline-none"
             />
           </div>
           <div className="flex justify-end gap-2 pt-2">

@@ -3860,6 +3860,23 @@ class SupabaseService {
     'semester_final',
   };
 
+  static const Map<String, String> canonicalExamTypeLabels = {
+    'half_yearly': 'Half-Yearly Exam',
+    'annual': 'Annual Exam',
+    'pre_test': 'Pre-Test Exam',
+    'test': 'Test Exam',
+    'midterm': 'Midterm Exam',
+    'semester_final': 'Semester Final',
+  };
+
+  static String canonicalExamTermName(String examType, String academicYear) {
+    final label = canonicalExamTypeLabels[examType.trim()] ?? 'Annual Exam';
+    final safeYear = academicYear.trim().isEmpty
+        ? DateTime.now().year.toString()
+        : academicYear.trim();
+    return '$label $safeYear';
+  }
+
   static const Set<String> allowedPromotionStatuses = {
     'promoted',
     'retained',
@@ -4183,29 +4200,46 @@ class SupabaseService {
     String? programId,
     String? programSlug,
     required String academicYear,
-    required String name,
+    String? name,
     required String examType,
     double weightPercent = 100,
   }) async {
-    if (name.trim().isEmpty) {
-      throw ArgumentError('Exam term name is required.');
-    }
     final cleanType = examType.trim();
     if (!allowedExamTypes.contains(cleanType)) {
       throw ArgumentError('Invalid exam_type: $examType');
     }
+    final cleanYear = academicYear.trim().isEmpty
+        ? DateTime.now().year.toString()
+        : academicYear.trim();
+    final cleanSlug = (programSlug ?? 'undergraduate').trim().isEmpty
+        ? 'undergraduate'
+        : programSlug!.trim();
+    final canonicalName = canonicalExamTermName(cleanType, cleanYear);
+    final canonicalLower = canonicalName.toLowerCase();
     final safeWeight = weightPercent.isFinite ? weightPercent.clamp(0.0, 100.0) : 100.0;
 
     final c = _requireClient();
+    final existingRows = await c
+        .from('exam_terms')
+        .select()
+        .eq('program_slug', cleanSlug)
+        .eq('academic_year', cleanYear);
+    for (final raw in existingRows) {
+      final row = Map<String, dynamic>.from(raw);
+      final rowType = (row['exam_type'] ?? '').toString().trim();
+      final rowName = (row['name'] ?? '').toString().trim().toLowerCase();
+      if (rowType == cleanType || rowName == canonicalLower) {
+        return row;
+      }
+    }
+
     final res = await c
         .from('exam_terms')
         .insert(<String, dynamic>{
           if (isValidUuid(programId)) 'program_id': programId!.trim(),
-          'program_slug':
-              (programSlug ?? 'undergraduate').trim().isEmpty ? 'undergraduate' : programSlug!.trim(),
-          'academic_year':
-              academicYear.trim().isEmpty ? DateTime.now().year.toString() : academicYear.trim(),
-          'name': name.trim(),
+          'program_slug': cleanSlug,
+          'academic_year': cleanYear,
+          'name': canonicalName,
           'exam_type': cleanType,
           'weight_percent': safeWeight,
           'is_published': false,

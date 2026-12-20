@@ -859,14 +859,48 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
     required String programSlug,
   }) async {
     if (_isDeptAdminLocked) return;
+    final cleanYear = academicYear.trim().isEmpty
+        ? DateTime.now().year.toString()
+        : academicYear.trim();
+    final cleanSlug =
+        programSlug.trim().isEmpty ? 'undergraduate' : programSlug.trim();
+    final canonicalName =
+        SupabaseService.canonicalExamTermName(examType, cleanYear);
+    final canonicalLower = canonicalName.toLowerCase();
+
+    ExamTermItem? existing;
+    for (final t in _examTerms) {
+      final tSlug = t.programSlug.trim();
+      final slugMatch = tSlug == cleanSlug || tSlug.isEmpty;
+      final yearMatch = t.academicYear.trim() == cleanYear;
+      final typeOrNameMatch = t.examType.trim() == examType.trim() ||
+          t.name.trim().toLowerCase() == canonicalLower;
+      if (slugMatch && yearMatch && typeOrNameMatch) {
+        existing = t;
+        break;
+      }
+    }
+    if (existing != null) {
+      final matched = existing;
+      setState(() => _selectedExamTermId = matched.id);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '"${matched.name}" already exists — selected existing term.',
+          ),
+        ),
+      );
+      return;
+    }
+
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) {
       final created = ExamTermItem(
         id: 'term-demo-${DateTime.now().millisecondsSinceEpoch}',
         programId: programId,
-        programSlug: programSlug,
-        academicYear: academicYear,
-        name: name,
+        programSlug: cleanSlug,
+        academicYear: cleanYear,
+        name: canonicalName,
         examType: examType,
         weightPercent: 100,
         isPublished: false,
@@ -876,7 +910,7 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
         _selectedExamTermId = created.id;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Created exam term "$name".')),
+        SnackBar(content: Text('Created exam term "$canonicalName".')),
       );
       return;
     }
@@ -885,15 +919,16 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
     try {
       final res = await supabase.createExamTerm(
         programId: programId,
-        programSlug: programSlug,
-        academicYear: academicYear,
-        name: name,
+        programSlug: cleanSlug,
+        academicYear: cleanYear,
+        name: canonicalName,
         examType: examType,
       );
+      final savedName = (res['name'] ?? canonicalName).toString();
       await supabase.insertAuditLog({
         'category': 'Gradebook',
         'title': 'Exam Term Created',
-        'description': '$name ($examType · $academicYear)',
+        'description': '$savedName ($examType · $cleanYear)',
         if (SupabaseService.isValidUuid(supabase.currentUser?.id))
           'actor_id': supabase.currentUser!.id,
         'actor_name': AuthController.instance.user.name,
@@ -905,7 +940,7 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
         setState(() => _selectedExamTermId = createdId);
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Created exam term "$name".')),
+        SnackBar(content: Text('Created exam term "$savedName".')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -1503,20 +1538,23 @@ class _CreateExamTermSheet extends StatefulWidget {
 }
 
 class _CreateExamTermSheetState extends State<_CreateExamTermSheet> {
-  late final TextEditingController _nameCtrl;
   late final TextEditingController _yearCtrl;
   String _examType = 'annual';
 
   @override
   void initState() {
     super.initState();
-    _nameCtrl = TextEditingController();
     _yearCtrl = TextEditingController(text: DateTime.now().year.toString());
+    _yearCtrl.addListener(_onYearChanged);
+  }
+
+  void _onYearChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _nameCtrl.dispose();
+    _yearCtrl.removeListener(_onYearChanged);
     _yearCtrl.dispose();
     super.dispose();
   }
@@ -1524,6 +1562,12 @@ class _CreateExamTermSheetState extends State<_CreateExamTermSheet> {
   @override
   Widget build(BuildContext context) {
     final colors = widget.colors;
+    final fallbackYear = DateTime.now().year.toString();
+    final effectiveYear = _yearCtrl.text.trim().isEmpty
+        ? fallbackYear
+        : _yearCtrl.text.trim();
+    final canonicalName =
+        SupabaseService.canonicalExamTermName(_examType, effectiveYear);
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -1546,14 +1590,6 @@ class _CreateExamTermSheetState extends State<_CreateExamTermSheet> {
                 ),
               ),
               const SizedBox(height: AppSpacing.md),
-              TextField(
-                controller: _nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Exam Term Name',
-                  hintText: 'e.g., Annual Examination',
-                ),
-              ),
-              const SizedBox(height: AppSpacing.sm),
               DropdownButtonFormField<String>(
                 isExpanded: true,
                 initialValue: _examType,
@@ -1561,28 +1597,45 @@ class _CreateExamTermSheetState extends State<_CreateExamTermSheet> {
                 items: const [
                   DropdownMenuItem(
                     value: 'half_yearly',
-                    child: Text('Half-Yearly', overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      'Half-Yearly Exam',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   DropdownMenuItem(
                     value: 'annual',
-                    child: Text('Annual', overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      'Annual Exam',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   DropdownMenuItem(
                     value: 'pre_test',
-                    child: Text('Pre-Test', overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      'Pre-Test Exam',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   DropdownMenuItem(
                     value: 'test',
-                    child: Text('Test Exam', overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      'Test Exam',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   DropdownMenuItem(
                     value: 'midterm',
-                    child: Text('Midterm', overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      'Midterm Exam',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   DropdownMenuItem(
                     value: 'semester_final',
-                    child:
-                        Text('Semester Final', overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      'Semester Final',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ],
                 onChanged: (v) {
@@ -1594,30 +1647,32 @@ class _CreateExamTermSheetState extends State<_CreateExamTermSheet> {
                 controller: _yearCtrl,
                 decoration: const InputDecoration(labelText: 'Academic Year'),
               ),
+              const SizedBox(height: AppSpacing.sm),
+              InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: 'Exam Term Name (Auto-Standardized)',
+                  enabled: false,
+                ),
+                child: Text(
+                  canonicalName,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: colors.fg,
+                  ),
+                ),
+              ),
               const SizedBox(height: AppSpacing.lg),
               UcButton(
                 label: 'Save Exam Term',
                 width: double.infinity,
                 height: 48,
                 onPressed: () async {
-                  final name = _nameCtrl.text.trim();
-                  if (name.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Exam term name is required.'),
-                      ),
-                    );
-                    return;
-                  }
-                  final fallbackYear = DateTime.now().year.toString();
-                  final year = _yearCtrl.text.trim().isEmpty
-                      ? fallbackYear
-                      : _yearCtrl.text.trim();
                   Navigator.pop(context);
                   await widget.onSave(
-                    name: name,
+                    name: canonicalName,
                     examType: _examType,
-                    academicYear: year,
+                    academicYear: effectiveYear,
                   );
                 },
               ),

@@ -17,6 +17,24 @@ import type {
 
 export const BD_ERP_UPDATED_EVENT = "unicampus:bd-erp-updated";
 
+export const EXAM_TYPE_CANONICAL_LABELS: Record<ExamTermType, string> = {
+  half_yearly: "Half-Yearly Exam",
+  annual: "Annual Exam",
+  pre_test: "Pre-Test Exam",
+  test: "Test Exam",
+  midterm: "Midterm Exam",
+  semester_final: "Semester Final",
+};
+
+export function formatCanonicalExamTermName(
+  examType: ExamTermType,
+  academicYear: string
+): string {
+  const label = EXAM_TYPE_CANONICAL_LABELS[examType] ?? "Annual Exam";
+  const safeYear = academicYear.trim() || String(new Date().getFullYear());
+  return `${label} ${safeYear}`;
+}
+
 const KEYS = {
   SECTIONS: "unicampus_bd_academic_sections_v1",
   EXAM_TERMS: "unicampus_bd_exam_terms_v1",
@@ -294,17 +312,31 @@ class BdEducationService {
     program_id?: string | null;
     program_slug?: string | null;
     academic_year: string;
-    name: string;
+    name?: string;
     exam_type: ExamTermType;
     weight_percent?: number;
   }): ExamTerm {
     const all = this.getExamTerms();
+    const academicYear = input.academic_year.trim() || String(new Date().getFullYear());
+    const normalizedSlug = input.program_slug?.trim() || "";
+    const canonicalName = formatCanonicalExamTermName(input.exam_type, academicYear);
+    const canonicalLower = canonicalName.toLowerCase();
+
+    const existing = all.find(
+      (t) =>
+        (t.program_slug?.trim() || "") === normalizedSlug &&
+        t.academic_year.trim() === academicYear &&
+        (t.exam_type === input.exam_type ||
+          t.name.trim().toLowerCase() === canonicalLower)
+    );
+    if (existing) return existing;
+
     const created: ExamTerm = {
       id: generateClientUuid(),
       program_id: input.program_id ?? null,
-      program_slug: input.program_slug ?? null,
-      academic_year: input.academic_year || String(new Date().getFullYear()),
-      name: input.name.trim(),
+      program_slug: normalizedSlug || null,
+      academic_year: academicYear,
+      name: canonicalName,
       exam_type: input.exam_type,
       weight_percent: input.weight_percent ?? 100,
       is_published: false,
