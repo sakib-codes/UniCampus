@@ -442,9 +442,13 @@ export function SideNav({
             </div>
             <button
               type="button"
-              onClick={() => {
-                logout();
-                router.push("/login");
+              onClick={async () => {
+                await logout();
+                if (!isDemoMode && typeof window !== "undefined") {
+                  window.location.replace("/login");
+                } else {
+                  router.replace("/login");
+                }
               }}
               title="Sign out"
               aria-label="Sign out"
@@ -475,9 +479,13 @@ export function SideNav({
             </div>
             <button
               type="button"
-              onClick={() => {
-                logout();
-                router.push("/login");
+              onClick={async () => {
+                await logout();
+                if (!isDemoMode && typeof window !== "undefined") {
+                  window.location.replace("/login");
+                } else {
+                  router.replace("/login");
+                }
               }}
               title="Sign out"
               aria-label="Sign out"

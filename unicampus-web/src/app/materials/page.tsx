@@ -18,7 +18,13 @@ import {
   MATERIALS_UPDATED_EVENT,
   materialsService,
 } from "@/lib/services/materialsService";
+import {
+  COURSE_LESSONS_UPDATED_EVENT,
+  courseLessonsService,
+} from "@/lib/services/courseLessonsService";
+import { matchesSemesterLoose } from "@/components/advising/advisingData";
 import { resolveStorageAccessUrl } from "@/lib/supabase/client";
+import type { SyncCourseLesson } from "@/lib/supabase/syncBridge";
 import {
   COURSE_FILTER_OPTIONS,
   TYPE_FILTER_OPTIONS,
@@ -28,6 +34,7 @@ import {
 import { MaterialsStatsStrip } from "@/components/materials/MaterialsStatsStrip";
 import { CourseResourceGroup } from "@/components/materials/CourseResourceGroup";
 import { MaterialPreviewModal } from "@/components/materials/MaterialPreviewModal";
+import { StudentSyllabusView } from "@/components/materials/StudentSyllabusView";
 
 function parseFileSizeMb(rawSize: string): number {
   const match = rawSize.trim().match(/^([\d.]+)\s*(B|KB|MB|GB)$/i);
@@ -67,6 +74,10 @@ export default function StudentMaterialsPage() {
   }>({ open: false, message: "", tone: "success" });
   const [selectedCourse, setSelectedCourse] = useState("all");
   const [selectedType, setSelectedType] = useState("all");
+  const [viewTab, setViewTab] = useState<"syllabus" | "files">("files");
+  const [lessons, setLessons] = useState<SyncCourseLesson[]>(() =>
+    courseLessonsService.getAllLessons()
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -115,10 +126,14 @@ export default function StudentMaterialsPage() {
     };
     queueMicrotask(() => setNowMs(Date.now()));
     if (typeof window !== "undefined") {
-      const courseParam = new URLSearchParams(window.location.search).get("course");
+      const sp = new URLSearchParams(window.location.search);
+      const courseParam = sp.get("course");
       if (courseParam && courseParam.trim()) {
         const cleanCourse = courseParam.trim();
         queueMicrotask(() => setSelectedCourse(cleanCourse));
+      }
+      if (sp.get("tab")?.toLowerCase() === "syllabus") {
+        queueMicrotask(() => setViewTab("syllabus"));
       }
     }
     void adminService.hydrateFromSupabase().then((h) => {
@@ -127,11 +142,17 @@ export default function StudentMaterialsPage() {
     void materialsService.hydrateFromSupabase().then((h) => {
       if (h) bump();
     });
+    void courseLessonsService.hydrateFromSupabase().then((rows) => {
+      setLessons(rows);
+    });
+    const syncLessons = () => setLessons(courseLessonsService.getAllLessons());
     window.addEventListener(MATERIALS_UPDATED_EVENT, bump);
+    window.addEventListener(COURSE_LESSONS_UPDATED_EVENT, syncLessons);
     window.addEventListener("unicampus:departments-updated", bump);
     window.addEventListener("storage", bump);
     return () => {
       window.removeEventListener(MATERIALS_UPDATED_EVENT, bump);
+      window.removeEventListener(COURSE_LESSONS_UPDATED_EVENT, syncLessons);
       window.removeEventListener("unicampus:departments-updated", bump);
       window.removeEventListener("storage", bump);
     };
@@ -142,9 +163,46 @@ export default function StudentMaterialsPage() {
     return resolveStudentIdentity(
       currentUser,
       isDemoMode,
-      adminService.getDepartments()
+      adminService.getDepartments(),
+      adminService.getPrograms(),
+      adminService.getSubjects()
     );
   }, [currentUser, isDemoMode, materialsTick]);
+
+  const enrolledSubjects = useMemo(() => {
+    void materialsTick;
+    const allSubjects = adminService.getSubjects();
+    const departments = adminService.getDepartments();
+    const deptSubjects = allSubjects.filter((s) => {
+      if (student.departmentId && s.department_id === student.departmentId) return true;
+      const d = departments.find((dept) => dept.id === s.department_id);
+      return Boolean(
+        student.departmentCode &&
+          d &&
+          d.code.toLowerCase() === student.departmentCode.toLowerCase()
+      );
+    });
+    const semesters = adminService.getSemesters(student.departmentId || undefined);
+    const semMap = new Map(semesters.map((s) => [s.id, s.name]));
+    const termFiltered =
+      currentUser?.semester_id || student.semester
+        ? deptSubjects.filter((s) =>
+            matchesSemesterLoose(
+              s.semester_id,
+              semMap.get(s.semester_id),
+              currentUser?.semester_id ?? undefined,
+              student.semester
+            )
+          )
+        : [];
+    return termFiltered.length > 0 ? termFiltered : deptSubjects;
+  }, [
+    currentUser?.semester_id,
+    materialsTick,
+    student.departmentCode,
+    student.departmentId,
+    student.semester,
+  ]);
 
   const activeGroups = useMemo(() => {
     void materialsTick;
@@ -152,8 +210,31 @@ export default function StudentMaterialsPage() {
       isDemoMode,
       departmentId: student.departmentId,
       departmentCode: student.departmentCode,
+      enrolledSubjects: enrolledSubjects.map((s) => ({
+        code: s.code,
+        title: s.title,
+      })),
     });
-  }, [isDemoMode, materialsTick, student.departmentCode, student.departmentId]);
+  }, [
+    enrolledSubjects,
+    isDemoMode,
+    materialsTick,
+    student.departmentCode,
+    student.departmentId,
+  ]);
+
+  const syllabusFilesByCourse = useMemo(() => {
+    const map = new Map<string, MaterialItem[]>();
+    for (const group of activeGroups) {
+      const syll = group.items.filter(
+        (i) => i.moduleTag?.toLowerCase() === "syllabus"
+      );
+      if (syll.length > 0) {
+        map.set(group.courseCode.toUpperCase(), syll);
+      }
+    }
+    return map;
+  }, [activeGroups]);
 
   const courseFilterOptions = useMemo(() => {
     if (isDemoMode && activeGroups.length === 3) return COURSE_FILTER_OPTIONS;
@@ -451,6 +532,19 @@ export default function StudentMaterialsPage() {
         </div>
       </div>
 
+      {/* 1.5 MODE SWITCHER */}
+      <Tabs
+        tabs={[
+          { id: "syllabus", label: "Syllabus & Lesson Plan" },
+          { id: "files", label: "Files & Resources" },
+        ]}
+        value={viewTab}
+        onChange={(v) => setViewTab(v as "syllabus" | "files")}
+        layoutId="student-materials-mode-tabs"
+        size="md"
+        ariaLabel="Switch between syllabus lesson plan and course files"
+      />
+
       {/* 2. FILTER & SEARCH TOOLBAR */}
       <div className="w-full">
         <section className="p-4 rounded-2xl bg-surface border border-line flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
@@ -508,6 +602,21 @@ export default function StudentMaterialsPage() {
         </section>
       </div>
 
+      {/* 3. CONTENT */}
+      {viewTab === "syllabus" ? (
+        <StudentSyllabusView
+          subjects={enrolledSubjects}
+          lessons={lessons}
+          syllabusFilesByCourse={syllabusFilesByCourse}
+          selectedCourse={selectedCourse}
+          studentSection={student.sectionName}
+          departmentId={student.departmentId}
+          gradingScale={student.gradingScale}
+          religion={currentUser?.religion}
+          onDownloadFile={handleDownload}
+        />
+      ) : (
+        <>
       {/* 3. STORAGE & QUICK STATS BENTO STRIP */}
       <MaterialsStatsStrip {...statsProps} />
 
@@ -555,6 +664,8 @@ export default function StudentMaterialsPage() {
             />
           ))}
         </div>
+      )}
+        </>
       )}
 
       {/* 5. MODAL: IN-BROWSER DOCUMENT PREVIEW */}

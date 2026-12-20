@@ -59,6 +59,81 @@ class AttendanceHubScreen extends StatefulWidget {
     return 'absent';
   }
 
+  static int? _parseTimeMinutes(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final clean = raw.trim().toUpperCase();
+    final m12 = RegExp(r'^(\d{1,2}):(\d{2})\s*(AM|PM)$').firstMatch(clean);
+    if (m12 != null) {
+      var h = int.tryParse(m12.group(1)!) ?? 0;
+      final m = int.tryParse(m12.group(2)!) ?? 0;
+      final mer = m12.group(3);
+      if (mer == 'PM' && h != 12) h += 12;
+      if (mer == 'AM' && h == 12) h = 0;
+      return h * 60 + m;
+    }
+    final m24 = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(clean);
+    if (m24 != null) {
+      return (int.tryParse(m24.group(1)!) ?? 0) * 60 +
+          (int.tryParse(m24.group(2)!) ?? 0);
+    }
+    return null;
+  }
+
+  @visibleForTesting
+  static Map<String, String>? pickLiveOrNextRoutineOption(
+    List<Map<String, String>> options, {
+    DateTime? now,
+  }) {
+    if (options.isEmpty) return null;
+    final ref = now ?? DateTime.now();
+    final todayDow = ref.weekday % 7; // 0=Sun .. 6=Sat
+    final nowMin = ref.hour * 60 + ref.minute;
+
+    for (final opt in options) {
+      final dow = int.tryParse(opt['dayOfWeek'] ?? '');
+      if (dow != todayDow) continue;
+      final start = _parseTimeMinutes(opt['startTime']);
+      final end = _parseTimeMinutes(opt['endTime']);
+      if (start != null && end != null && nowMin >= start - 15 && nowMin <= end) {
+        return opt;
+      }
+    }
+    final upcoming = options.where((opt) {
+      final dow = int.tryParse(opt['dayOfWeek'] ?? '');
+      if (dow != todayDow) return false;
+      final start = _parseTimeMinutes(opt['startTime']);
+      return start != null && start > nowMin;
+    }).toList()
+      ..sort(
+        (a, b) => (_parseTimeMinutes(a['startTime']) ?? 9999)
+            .compareTo(_parseTimeMinutes(b['startTime']) ?? 9999),
+      );
+    if (upcoming.isNotEmpty) return upcoming.first;
+    return options.first;
+  }
+
+  @visibleForTesting
+  static Map<String, String>? resolveOptionForSection(
+    List<Map<String, String>> options,
+    String section, {
+    String? currentCode,
+    DateTime? now,
+  }) {
+    final targetSlug = AdvisingEngine.deriveSectionSlug(section);
+    final inSection = options.where((opt) {
+      return AdvisingEngine.deriveSectionSlug(opt['section'] ?? '') == targetSlug;
+    }).toList();
+    if (inSection.isEmpty) return null;
+    if (currentCode != null && currentCode.trim().isNotEmpty) {
+      final normCur = AdvisingEngine.normalizeCourseCode(currentCode);
+      final keep = inSection
+          .where((o) => AdvisingEngine.normalizeCourseCode(o['code'] ?? '') == normCur)
+          .firstOrNull;
+      if (keep != null) return keep;
+    }
+    return pickLiveOrNextRoutineOption(inSection, now: now) ?? inSection.first;
+  }
+
   @visibleForTesting
   static List<Map<String, dynamic>> buildScopedRoster({
     required List<UserProfile> directory,
@@ -431,7 +506,20 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         ),
       ]);
 
-      final routines = results[0] as List<Map<String, dynamic>>;
+      final fetchedByTeacher = results[0] as List<Map<String, dynamic>>;
+      List<Map<String, dynamic>> routines = fetchedByTeacher;
+      if (routines.isEmpty) {
+        try {
+          final allRoutines = await supabase.fetchClassRoutines();
+          final myName = user.name.trim().toLowerCase();
+          routines = allRoutines.where((r) {
+            final tid = (r['teacher_id'] ?? '').toString().trim();
+            final tName = (r['teacher_name'] ?? '').toString().trim().toLowerCase();
+            return (SupabaseService.isValidUuid(uid) && tid == uid) ||
+                (myName.isNotEmpty && tName == myName);
+          }).toList();
+        } catch (_) {}
+      }
       final subjects = results[1] as List<Map<String, dynamic>>;
       final directory = results[2] as List<UserProfile>;
       final sessions = results[3] as List<Map<String, dynamic>>;
@@ -457,6 +545,9 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
           'section': sec,
           'semesterName': (r['semester_name'] ?? '').toString().trim(),
           'room': (r['room'] ?? 'TBA').toString(),
+          'dayOfWeek': (r['day_of_week'] ?? '').toString(),
+          'startTime': (r['start_time'] ?? '').toString(),
+          'endTime': (r['end_time'] ?? '').toString(),
         });
       }
       if (options.isEmpty) {
@@ -478,7 +569,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         }
       }
 
-      final activeOpt = options.isNotEmpty ? options.first : null;
+      final activeOpt = AttendanceHubScreen.pickLiveOrNextRoutineOption(options);
       final activeCode = activeOpt?['code'] ?? '';
       final activeSection = activeOpt?['section'] ?? '';
       final activeSem = activeOpt?['semesterName'] ?? '';
@@ -1122,6 +1213,69 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                     ],
                   ),
                   const SizedBox(height: AppSpacing.sm),
+                  if (_courseOptions
+                          .map((o) => o['section'] ?? '')
+                          .where((s) => s.trim().isNotEmpty)
+                          .toSet()
+                          .length >
+                      1) ...[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: (_courseOptions
+                              .map((o) => (o['section'] ?? '').trim())
+                              .where((s) => s.isNotEmpty)
+                              .toSet()
+                              .toList()
+                            ..sort())
+                          .map((sec) {
+                        final isSelected =
+                            AdvisingEngine.deriveSectionSlug(_section) ==
+                                AdvisingEngine.deriveSectionSlug(sec);
+                        return ChoiceChip(
+                          selected: isSelected,
+                          label: Text(sec, style: const TextStyle(fontSize: 12)),
+                          onSelected: (_) {
+                            final match = AttendanceHubScreen
+                                .resolveOptionForSection(
+                              _courseOptions,
+                              sec,
+                              currentCode: _courseCode,
+                            );
+                            if (match == null) return;
+                            final user = AuthController.instance.user;
+                            final nextRoster = _cachedDirectory.isNotEmpty
+                                ? AttendanceHubScreen.buildScopedRoster(
+                                    directory: _cachedDirectory,
+                                    teacher: user,
+                                    courseCode: match['code']!,
+                                    section: match['section']!,
+                                    semesterName: match['semesterName'] ?? '',
+                                    courseDepartmentName:
+                                        match['departmentName'] ?? '',
+                                    advisingSubmissions:
+                                        _cachedAdvisingSubmissions,
+                                  )
+                                : _roster;
+                            setState(() {
+                              _selectedOptionKey = match['key']!;
+                              _courseCode = match['code']!;
+                              _courseTitle = match['title']!;
+                              _courseDepartmentName =
+                                  match['departmentName'] ?? '';
+                              _section = match['section']!;
+                              _semesterName = match['semesterName'] ?? '';
+                              _room = match['room']!;
+                              _roster = nextRoster;
+                              _rotateTokenOnly();
+                            });
+                            _syncSessionToSupabase();
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                  ],
                   if (_courseOptions.length > 1)
                     DropdownButtonFormField<String>(
                       isExpanded: true,

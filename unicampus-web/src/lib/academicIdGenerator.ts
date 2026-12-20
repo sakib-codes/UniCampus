@@ -40,7 +40,7 @@ export function getActiveAcademicIdFormat(
 export function generateStudentAcademicId(
   departmentCode: string,
   existingProfiles: Profile[],
-  admissionYear: number = 2026
+  admissionYear: number = new Date().getFullYear()
 ): string {
   const activeFormat = getActiveAcademicIdFormat("student");
   const existingIds = new Set(
@@ -77,7 +77,7 @@ export function generateStudentAcademicId(
 export function generateTeacherAcademicId(
   departmentCode: string,
   existingProfiles: Profile[],
-  admissionYear: number = 2026
+  admissionYear: number = new Date().getFullYear()
 ): string {
   const activeFormat = getActiveAcademicIdFormat("teacher");
   const existingCodes = new Set(

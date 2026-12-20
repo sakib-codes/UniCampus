@@ -32,6 +32,11 @@ import {
   UNIVERSITY_TERMINOLOGY,
 } from "@/lib/academicPrograms";
 import {
+  normalizeAcademicIdFormats,
+  renderAcademicIdFromPattern,
+  resolveActiveAcademicIdFormat,
+} from "@/lib/academicIdFormats";
+import {
   clampProgramSemesters,
   getOrdinalSemesterName,
   getSemesterIndex,
@@ -271,6 +276,29 @@ export interface SyncCourseMaterial {
   instructorName: string;
   downloads: number;
   createdAt: string;
+}
+
+export type CourseLessonStatus = "planned" | "in_progress" | "completed";
+
+export interface SyncCourseLesson {
+  id: string;
+  departmentId?: string | null;
+  semesterName?: string | null;
+  courseCode: string;
+  courseTitle: string;
+  section: string;
+  teacherId?: string | null;
+  teacherName: string;
+  routineId?: string | null;
+  lessonNumber: number;
+  dayOfWeek?: number | null;
+  scheduledDate?: string | null;
+  moduleTitle: string;
+  topics: string;
+  homeworkOrNotes?: string | null;
+  status: CourseLessonStatus;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SyncStudentGradeRow {
@@ -1040,8 +1068,14 @@ export const supabaseSyncBridge = {
   },
 
   async signOut(): Promise<void> {
+    invalidateQueryCache();
     const client = getSupabaseClient();
     if (!client) return;
+    try {
+      await client.removeAllChannels();
+    } catch {
+      // ignore offline channel cleanup error
+    }
     try {
       await client.auth.signOut();
     } catch {
@@ -1318,7 +1352,7 @@ export const supabaseSyncBridge = {
 
   // ATOMIC RPC & SWR-CACHED READS
 
-  /** Calls Postgres atomic RPC `generate_academic_id` for collision-free IDs under concurrency */
+  /** Calls Postgres atomic RPC `generate_academic_id` and formats using live `system_settings` */
   async generateAtomicAcademicId(
     role: "student" | "teacher",
     deptCode: string,
@@ -1330,13 +1364,82 @@ export const supabaseSyncBridge = {
     return supabaseCircuitBreaker.execute(
       async () =>
         withExponentialBackoff(async () => {
+          const safeDept = (deptCode || "GEN").trim().toUpperCase() || "GEN";
+          let activeFormat = resolveActiveAcademicIdFormat(role);
+
+          try {
+            const { data: settingsRow } = await client
+              .from("system_settings")
+              .select(
+                "academic_id_formats, active_student_id_format_id, active_teacher_id_format_id"
+              )
+              .eq("id", "global")
+              .maybeSingle();
+
+            if (settingsRow) {
+              const formats = normalizeAcademicIdFormats(
+                settingsRow.academic_id_formats
+              );
+              const activeId =
+                role === "student"
+                  ? settingsRow.active_student_id_format_id
+                    ? String(settingsRow.active_student_id_format_id)
+                    : undefined
+                  : settingsRow.active_teacher_id_format_id
+                    ? String(settingsRow.active_teacher_id_format_id)
+                    : undefined;
+              activeFormat = resolveActiveAcademicIdFormat(
+                role,
+                formats,
+                activeId
+              );
+            }
+          } catch {
+            // Fall back to default canonical format if settings read fails
+          }
+
           const { data, error } = await client.rpc("generate_academic_id", {
             p_role: role,
-            p_dept_code: deptCode,
+            p_dept_code: safeDept,
             p_admission_year: admissionYear,
           });
           if (error) throw error;
-          return typeof data === "string" ? data : null;
+
+          const rawAtomic = typeof data === "string" ? data : null;
+          const trailingDigits = rawAtomic?.match(/(\d+)$/)?.[1];
+          let seq = Math.max(
+            Number(activeFormat.startSeq) || 1,
+            trailingDigits ? Number(trailingDigits) : 1
+          );
+          let candidate = renderAcademicIdFromPattern(
+            activeFormat.pattern,
+            safeDept,
+            seq,
+            admissionYear
+          );
+
+          const idCol = role === "student" ? "student_id" : "teacher_code";
+          try {
+            for (let attempt = 0; attempt < 20; attempt++) {
+              const { data: taken } = await client
+                .from("profiles")
+                .select("id")
+                .eq(idCol, candidate)
+                .maybeSingle();
+              if (!taken) break;
+              seq += 1;
+              candidate = renderAcademicIdFromPattern(
+                activeFormat.pattern,
+                safeDept,
+                seq,
+                admissionYear
+              );
+            }
+          } catch {
+            // RLS may block broad profile lookups for newly registered callers
+          }
+
+          return candidate;
         }),
       () => null
     );
@@ -4117,6 +4220,171 @@ export const supabaseSyncBridge = {
         const { error } = await client.from("course_materials").delete().eq("id", id);
         if (error) return false;
         invalidateQueryCache("materials:");
+        return true;
+      },
+      () => false
+    );
+  },
+
+  async fetchCourseLessons(params?: {
+    departmentId?: string | null;
+    courseCode?: string | null;
+    section?: string | null;
+    teacherId?: string | null;
+  }): Promise<{ rows: SyncCourseLesson[]; tableMissing?: boolean }> {
+    const client = getSupabaseClient();
+    if (!client) return { rows: [] };
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        let query = client
+          .from("course_lessons")
+          .select("*")
+          .order("lesson_number", { ascending: true })
+          .order("scheduled_date", { ascending: true, nullsFirst: false });
+
+        if (params?.departmentId && isUuid(params.departmentId)) {
+          query = query.eq("department_id", params.departmentId);
+        }
+        if (params?.courseCode && params.courseCode.trim()) {
+          query = query.eq("course_code", params.courseCode.trim());
+        }
+        if (params?.section && params.section.trim()) {
+          query = query.eq("section", params.section.trim());
+        }
+        if (params?.teacherId && isUuid(params.teacherId)) {
+          query = query.eq("teacher_id", params.teacherId);
+        }
+
+        const { data, error } = await query;
+        if (error) {
+          const msg = (error.message || "").toLowerCase();
+          const code = (error.code || "").toUpperCase();
+          if (
+            code === "42P01" ||
+            code === "PGRST205" ||
+            msg.includes("does not exist") ||
+            msg.includes("schema cache")
+          ) {
+            return { rows: [], tableMissing: true };
+          }
+          console.warn("[syncBridge.fetchCourseLessons]", error.message);
+          return { rows: [] };
+        }
+
+        const mapped: SyncCourseLesson[] = (data || []).map(
+          (row: Record<string, unknown>) => ({
+            id: String(row.id || ""),
+            departmentId: row.department_id ? String(row.department_id) : null,
+            semesterName: row.semester_name ? String(row.semester_name) : null,
+            courseCode: String(row.course_code || ""),
+            courseTitle: String(row.course_title || row.course_code || ""),
+            section: String(row.section || "Section A"),
+            teacherId: row.teacher_id ? String(row.teacher_id) : null,
+            teacherName: String(row.teacher_name || "Department Faculty"),
+            routineId: row.routine_id ? String(row.routine_id) : null,
+            lessonNumber:
+              typeof row.lesson_number === "number" && Number.isFinite(row.lesson_number)
+                ? row.lesson_number
+                : 1,
+            dayOfWeek:
+              typeof row.day_of_week === "number" && Number.isFinite(row.day_of_week)
+                ? row.day_of_week
+                : null,
+            scheduledDate: row.scheduled_date ? String(row.scheduled_date) : null,
+            moduleTitle: String(row.module_title || ""),
+            topics: String(row.topics || ""),
+            homeworkOrNotes: row.homework_or_notes
+              ? String(row.homework_or_notes)
+              : null,
+            status:
+              row.status === "completed" || row.status === "in_progress"
+                ? row.status
+                : "planned",
+            createdAt: String(row.created_at || new Date().toISOString()),
+            updatedAt: String(row.updated_at || new Date().toISOString()),
+          })
+        );
+        return { rows: mapped };
+      },
+      () => ({ rows: [] })
+    );
+  },
+
+  async upsertCourseLesson(
+    lesson: SyncCourseLesson
+  ): Promise<{ ok: boolean; lesson?: SyncCourseLesson; error?: string }> {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: "Supabase not configured." };
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const now = new Date().toISOString();
+        const payload: Record<string, unknown> = {
+          ...(isUuid(lesson.id) ? { id: lesson.id } : {}),
+          department_id: isUuid(lesson.departmentId) ? lesson.departmentId : null,
+          semester_name: lesson.semesterName?.trim() || null,
+          course_code: lesson.courseCode.trim().toUpperCase(),
+          course_title: lesson.courseTitle.trim() || lesson.courseCode.trim().toUpperCase(),
+          section: lesson.section.trim() || "Section A",
+          teacher_id: isUuid(lesson.teacherId) ? lesson.teacherId : null,
+          teacher_name: lesson.teacherName.trim() || "Department Faculty",
+          routine_id: isUuid(lesson.routineId) ? lesson.routineId : null,
+          lesson_number: Math.max(1, Math.round(lesson.lessonNumber || 1)),
+          day_of_week:
+            typeof lesson.dayOfWeek === "number" &&
+            lesson.dayOfWeek >= 0 &&
+            lesson.dayOfWeek <= 6
+              ? lesson.dayOfWeek
+              : null,
+          scheduled_date: lesson.scheduledDate?.trim() || null,
+          module_title: lesson.moduleTitle.trim(),
+          topics: lesson.topics.trim(),
+          homework_or_notes: lesson.homeworkOrNotes?.trim() || null,
+          status:
+            lesson.status === "completed" || lesson.status === "in_progress"
+              ? lesson.status
+              : "planned",
+          updated_at: now,
+        };
+
+        const { data, error } = await client
+          .from("course_lessons")
+          .upsert(payload)
+          .select("*")
+          .single();
+
+        if (error) {
+          console.error("[syncBridge.upsertCourseLesson]", error.message);
+          return { ok: false, error: error.message };
+        }
+        invalidateQueryCache("lessons:");
+        const row = data as Record<string, unknown>;
+        return {
+          ok: true,
+          lesson: {
+            ...lesson,
+            id: String(row.id || lesson.id),
+            updatedAt: String(row.updated_at || now),
+          },
+        };
+      },
+      () => ({ ok: false, error: "Network circuit open." })
+    );
+  },
+
+  async deleteCourseLesson(id: string): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !isUuid(id)) return false;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const { error } = await client.from("course_lessons").delete().eq("id", id);
+        if (error) {
+          console.error("[syncBridge.deleteCourseLesson]", error.message);
+          return false;
+        }
+        invalidateQueryCache("lessons:");
         return true;
       },
       () => false

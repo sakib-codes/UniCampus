@@ -33,6 +33,8 @@ vi.mock("@/lib/services/adminService", () => ({
     getProfiles: vi.fn(() => []),
     hydrateFromSupabase: vi.fn(async () => false),
     subscribeRealtime: vi.fn(),
+    disconnectRealtime: vi.fn(),
+    clearSessionCache: vi.fn(),
   },
 }));
 

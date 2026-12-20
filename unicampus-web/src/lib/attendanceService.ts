@@ -1373,3 +1373,225 @@ export async function fetchAttendanceAlerts(
 
   return alerts.sort((a, b) => a.averageAttendance - b.averageAttendance);
 }
+
+// ============================================================================
+// Smart Teacher Section <-> Subject Auto-Selection Helpers
+// ============================================================================
+
+export interface TeacherAssignedSlot {
+  courseCode: string;
+  courseTitle: string;
+  section: string;
+  semesterName: string;
+  departmentName: string;
+  room: string;
+  dayOfWeek: number | null;
+  startTime: string | null;
+  endTime: string | null;
+}
+
+function parseSlotTimeMinutes(raw?: string | null): number | null {
+  if (!raw) return null;
+  const clean = raw.trim().toUpperCase();
+  const m12 = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+  if (m12) {
+    let h = parseInt(m12[1], 10);
+    const min = parseInt(m12[2], 10);
+    if (m12[3] === "PM" && h !== 12) h += 12;
+    if (m12[3] === "AM" && h === 12) h = 0;
+    return h * 60 + min;
+  }
+  const m24 = clean.match(/^(\d{1,2}):(\d{2})$/);
+  if (m24) {
+    return parseInt(m24[1], 10) * 60 + parseInt(m24[2], 10);
+  }
+  return null;
+}
+
+export function resolveTeacherAssignedSlots(params: {
+  routines: ReadonlyArray<{
+    subject_code: string;
+    subject_title?: string | null;
+    section?: string | null;
+    semester_name?: string | null;
+    department_name?: string | null;
+    room?: string | null;
+    teacher_id?: string | null;
+    teacher_name?: string | null;
+    day_of_week?: number | null;
+    start_time?: string | null;
+    end_time?: string | null;
+  }>;
+  subjects: ReadonlyArray<{
+    code: string;
+    title: string;
+    department_id?: string | null;
+    assigned_teacher_id?: string | null;
+    assigned_teacher_name?: string | null;
+  }>;
+  teacherId?: string | null;
+  teacherName?: string | null;
+  departmentId?: string | null;
+}): TeacherAssignedSlot[] {
+  const tid = (params.teacherId || "").trim();
+  const tName = (params.teacherName || "").trim().toLowerCase();
+  const slots: TeacherAssignedSlot[] = [];
+
+  const matchedRoutines = params.routines.filter((r) => {
+    if (tid && r.teacher_id && r.teacher_id.trim() === tid) return true;
+    if (tName && r.teacher_name && r.teacher_name.trim().toLowerCase() === tName) {
+      return true;
+    }
+    return false;
+  });
+
+  for (const r of matchedRoutines) {
+    const code = (r.subject_code || "").trim().toUpperCase();
+    if (!code) continue;
+    slots.push({
+      courseCode: code,
+      courseTitle: (r.subject_title || code).trim(),
+      section: normalizeAttendanceSection(r.section || "Section A"),
+      semesterName: (r.semester_name || "").trim(),
+      departmentName: (r.department_name || "").trim(),
+      room: (r.room || "Classroom").trim(),
+      dayOfWeek:
+        typeof r.day_of_week === "number" && r.day_of_week >= 0 && r.day_of_week <= 6
+          ? r.day_of_week
+          : null,
+      startTime: r.start_time || null,
+      endTime: r.end_time || null,
+    });
+  }
+
+  const assignedSubjects = params.subjects.filter((s) => {
+    if (tid && s.assigned_teacher_id && s.assigned_teacher_id.trim() === tid) {
+      return true;
+    }
+    if (
+      tName &&
+      s.assigned_teacher_name &&
+      s.assigned_teacher_name.trim().toLowerCase() === tName
+    ) {
+      return true;
+    }
+    return false;
+  });
+
+  const existingCodes = new Set(slots.map((s) => s.courseCode.toUpperCase()));
+  for (const s of assignedSubjects) {
+    const code = (s.code || "").trim().toUpperCase();
+    if (!code || existingCodes.has(code)) continue;
+    slots.push({
+      courseCode: code,
+      courseTitle: (s.title || code).trim(),
+      section: "Section A",
+      semesterName: "",
+      departmentName: "",
+      room: "Classroom",
+      dayOfWeek: null,
+      startTime: null,
+      endTime: null,
+    });
+  }
+
+  return slots;
+}
+
+export function pickLiveOrNextTeachingSlot(
+  slots: ReadonlyArray<TeacherAssignedSlot>,
+  now: Date = new Date()
+): { slot: TeacherAssignedSlot | null; isLive: boolean } {
+  if (slots.length === 0) return { slot: null, isLive: false };
+  const todayDow = now.getDay();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  for (const slot of slots) {
+    if (slot.dayOfWeek !== todayDow) continue;
+    const start = parseSlotTimeMinutes(slot.startTime);
+    const end = parseSlotTimeMinutes(slot.endTime);
+    if (start !== null && end !== null && nowMin >= start - 15 && nowMin <= end) {
+      return { slot, isLive: true };
+    }
+  }
+
+  const upcomingToday = slots
+    .filter((s) => {
+      if (s.dayOfWeek !== todayDow) return false;
+      const start = parseSlotTimeMinutes(s.startTime);
+      return start !== null && start > nowMin;
+    })
+    .sort(
+      (a, b) =>
+        (parseSlotTimeMinutes(a.startTime) ?? 9999) -
+        (parseSlotTimeMinutes(b.startTime) ?? 9999)
+    );
+  if (upcomingToday.length > 0) {
+    return { slot: upcomingToday[0], isLive: false };
+  }
+
+  return { slot: slots[0], isLive: false };
+}
+
+export function resolveSelectionOnSectionChange(
+  slots: ReadonlyArray<TeacherAssignedSlot>,
+  nextSection: string,
+  currentCourseCode: string,
+  now: Date = new Date()
+): { courseCode: string; section: string; autoMatched: boolean } {
+  const normSec = normalizeAttendanceSection(nextSection);
+  const inSection = slots.filter(
+    (s) => normalizeAttendanceSection(s.section) === normSec
+  );
+  if (inSection.length === 0) {
+    return {
+      courseCode: currentCourseCode,
+      section: normSec,
+      autoMatched: false,
+    };
+  }
+  const keepsCurrent = inSection.some(
+    (s) => s.courseCode.toUpperCase() === currentCourseCode.trim().toUpperCase()
+  );
+  if (keepsCurrent) {
+    return {
+      courseCode: currentCourseCode,
+      section: normSec,
+      autoMatched: false,
+    };
+  }
+  const best = pickLiveOrNextTeachingSlot(inSection, now).slot || inSection[0];
+  return {
+    courseCode: best.courseCode,
+    section: normSec,
+    autoMatched: true,
+  };
+}
+
+export function resolveSelectionOnCourseChange(
+  slots: ReadonlyArray<TeacherAssignedSlot>,
+  nextCourseCode: string,
+  currentSection: string,
+  now: Date = new Date()
+): { courseCode: string; section: string; autoMatched: boolean } {
+  const normCourse = nextCourseCode.trim().toUpperCase();
+  const normSec = normalizeAttendanceSection(currentSection);
+  const forCourse = slots.filter(
+    (s) => s.courseCode.toUpperCase() === normCourse
+  );
+  if (forCourse.length === 0) {
+    return { courseCode: nextCourseCode, section: normSec, autoMatched: false };
+  }
+  const keepsSection = forCourse.some(
+    (s) => normalizeAttendanceSection(s.section) === normSec
+  );
+  if (keepsSection) {
+    return { courseCode: nextCourseCode, section: normSec, autoMatched: false };
+  }
+  const best = pickLiveOrNextTeachingSlot(forCourse, now).slot || forCourse[0];
+  return {
+    courseCode: nextCourseCode,
+    section: normalizeAttendanceSection(best.section),
+    autoMatched: true,
+  };
+}

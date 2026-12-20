@@ -2,6 +2,7 @@ import 'dart:async';
 import '../../../widgets/common/uc_loading_indicator.dart';
 
 import 'package:material_ui/material_ui.dart';
+import '../../../core/models/system_config.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
@@ -777,13 +778,18 @@ class _ProvisionUserSheetState extends State<_ProvisionUserSheet> {
 
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) {
-      final ts = DateTime.now().millisecondsSinceEpoch % 1000;
+      final ts = DateTime.now().millisecondsSinceEpoch % 900;
+      final fmt = supabase.systemSettingsNotifier.value
+          .resolveActiveAcademicIdFormat(_role.dbValue);
+      final demoId = AcademicIdFormatItem.renderAcademicIdFromPattern(
+        fmt.pattern,
+        _deptCode,
+        fmt.startSeq + ts,
+      );
       widget.onDemoCreated({
         'id': 'demo_${DateTime.now().millisecondsSinceEpoch}',
         'name': name,
-        'academic_id': _role == UserRole.teacher
-            ? 'T-$_deptCode-$ts'
-            : '2026-1-60-$ts',
+        'academic_id': demoId,
         'role': _role == UserRole.teacher ? 'FACULTY' : 'STUDENT',
         'dept': _deptCode,
         'status': 'ACTIVE',

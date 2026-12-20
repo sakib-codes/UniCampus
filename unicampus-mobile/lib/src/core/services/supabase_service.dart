@@ -412,6 +412,11 @@ class SupabaseService {
     systemSettingsNotifier.value = AdminSystemSettingsData.defaults();
     final c = client;
     if (c == null) return;
+    try {
+      await c.removeAllChannels();
+    } catch (_) {
+      // ignore offline channel cleanup error
+    }
     await c.auth.signOut();
   }
 
@@ -1315,6 +1320,70 @@ class SupabaseService {
     await c.from('course_materials').delete().eq('id', id.trim());
   }
 
+  Future<List<Map<String, dynamic>>> fetchCourseLessons({
+    String? departmentId,
+    String? courseCode,
+    String? section,
+    String? teacherId,
+  }) async {
+    final c = client;
+    if (c == null) return const [];
+    try {
+      var query = c.from('course_lessons').select();
+      if (isValidUuid(departmentId)) {
+        query = query.eq('department_id', departmentId!.trim());
+      }
+      if (courseCode != null && courseCode.trim().isNotEmpty) {
+        query = query.eq('course_code', courseCode.trim().toUpperCase());
+      }
+      if (section != null && section.trim().isNotEmpty) {
+        query = query.eq('section', section.trim());
+      }
+      if (isValidUuid(teacherId)) {
+        query = query.eq('teacher_id', teacherId!.trim());
+      }
+      final rows = await query
+          .order('lesson_number', ascending: true)
+          .order('scheduled_date', ascending: true);
+      return List<Map<String, dynamic>>.from(rows);
+    } catch (e) {
+      debugPrint('fetchCourseLessons fallback (table may be pending migration): $e');
+      return const [];
+    }
+  }
+
+  Future<Map<String, dynamic>?> upsertCourseLesson(
+    Map<String, dynamic> data,
+  ) async {
+    final c = _requireClient();
+    final payload = Map<String, dynamic>.from(data);
+    if (!isValidUuid(payload['id']?.toString())) {
+      payload.remove('id');
+    }
+    if (!isValidUuid(payload['department_id']?.toString())) {
+      payload.remove('department_id');
+    }
+    if (!isValidUuid(payload['teacher_id']?.toString())) {
+      payload.remove('teacher_id');
+    }
+    if (!isValidUuid(payload['routine_id']?.toString())) {
+      payload.remove('routine_id');
+    }
+    payload['updated_at'] = DateTime.now().toIso8601String();
+    final row = await c
+        .from('course_lessons')
+        .upsert(payload)
+        .select()
+        .single();
+    return Map<String, dynamic>.from(row);
+  }
+
+  Future<void> deleteCourseLesson(String id) async {
+    final c = client;
+    if (c == null || !isValidUuid(id)) return;
+    await c.from('course_lessons').delete().eq('id', id.trim());
+  }
+
   Future<List<Map<String, dynamic>>> fetchAttendanceSessions({
     bool activeOnly = false,
   }) async {
@@ -1971,9 +2040,14 @@ class SupabaseService {
         deptCode: resolvedDeptCode,
       );
     } catch (_) {
-      academicId = safeRole == UserRole.teacher
-          ? 'FAC-$resolvedDeptCode-${DateTime.now().millisecondsSinceEpoch % 10000}'
-          : '${DateTime.now().year.toString().substring(2)}-$resolvedDeptCode-${DateTime.now().millisecondsSinceEpoch % 10000}';
+      final fmt = systemSettingsNotifier.value
+          .resolveActiveAcademicIdFormat(safeRole.dbValue);
+      final seq = fmt.startSeq + (DateTime.now().millisecondsSinceEpoch % 900);
+      academicId = AcademicIdFormatItem.renderAcademicIdFromPattern(
+        fmt.pattern,
+        resolvedDeptCode,
+        seq,
+      );
     }
 
     final payload = <String, dynamic>{
@@ -2240,15 +2314,155 @@ class SupabaseService {
     int? admissionYear,
   }) async {
     final c = _requireClient();
+    final safeRole =
+        role.trim().toLowerCase() == 'teacher' ? 'teacher' : 'student';
+    final safeDept =
+        deptCode.trim().isEmpty ? 'GEN' : deptCode.trim().toUpperCase();
+    final year = admissionYear ?? DateTime.now().year;
+
+    AdminSystemSettingsData settings = systemSettingsNotifier.value;
+    try {
+      final settingsRow = await c
+          .from('system_settings')
+          .select(
+            'academic_id_formats, active_student_id_format_id, active_teacher_id_format_id',
+          )
+          .eq('id', 'global')
+          .maybeSingle();
+      if (settingsRow != null) {
+        settings = AdminSystemSettingsData.fromSupabase(
+          Map<String, dynamic>.from(settingsRow),
+        );
+      }
+    } catch (_) {
+      // Fall back to cached notifier settings if table read fails
+    }
+
+    final activeFormat = settings.resolveActiveAcademicIdFormat(safeRole);
     final res = await c.rpc(
       'generate_academic_id',
       params: <String, dynamic>{
-        'p_role': role,
-        'p_dept_code': deptCode,
-        'p_admission_year': ?admissionYear,
+        'p_role': safeRole,
+        'p_dept_code': safeDept,
+        'p_admission_year': year,
       },
     );
-    return res.toString();
+
+    final rawAtomic = res.toString();
+    final match = RegExp(r'(\d+)$').firstMatch(rawAtomic);
+    final parsedAtomicSeq = match != null ? int.tryParse(match.group(1)!) : null;
+    var seq = parsedAtomicSeq != null && parsedAtomicSeq >= activeFormat.startSeq
+        ? parsedAtomicSeq
+        : activeFormat.startSeq;
+    var candidate = AcademicIdFormatItem.renderAcademicIdFromPattern(
+      activeFormat.pattern,
+      safeDept,
+      seq,
+      year: year,
+    );
+
+    final idCol = safeRole == 'teacher' ? 'teacher_code' : 'student_id';
+    try {
+      for (var attempt = 0; attempt < 20; attempt++) {
+        final taken = await c
+            .from('profiles')
+            .select('id')
+            .eq(idCol, candidate)
+            .maybeSingle();
+        if (taken == null) break;
+        seq += 1;
+        candidate = AcademicIdFormatItem.renderAcademicIdFromPattern(
+          activeFormat.pattern,
+          safeDept,
+          seq,
+          year: year,
+        );
+      }
+    } catch (_) {
+      // Newly registering users may not have broad SELECT access on profiles
+    }
+
+    return candidate;
+  }
+
+  /// Re-formats all existing student or teacher Academic IDs using [format]
+  /// and persists them to `public.profiles`.
+  Future<({int updated, int failed, String? sample})>
+      reformatExistingAcademicIds(
+    String role,
+    AcademicIdFormatItem format,
+  ) async {
+    _requireClient();
+    final safeRole =
+        role.trim().toLowerCase() == 'teacher' ? 'teacher' : 'student';
+    final depts = await fetchDepartments();
+    final deptCodeById = <String, String>{
+      for (final d in depts)
+        if ((d['id'] ?? '').toString().isNotEmpty)
+          d['id'].toString(): (d['code'] ?? 'GEN').toString(),
+    };
+
+    final allProfiles = await fetchAllProfiles();
+    final usedIds = <String>{};
+    for (final p in allProfiles) {
+      if ((p['role'] ?? '').toString().toLowerCase() != safeRole) {
+        final sid = (p['student_id'] ?? '').toString().trim().toUpperCase();
+        final tc = (p['teacher_code'] ?? '').toString().trim().toUpperCase();
+        if (sid.isNotEmpty) usedIds.add(sid);
+        if (tc.isNotEmpty) usedIds.add(tc);
+      }
+    }
+
+    final year = DateTime.now().year;
+    var seq = format.startSeq < 1 ? 1 : format.startSeq;
+    var updated = 0;
+    var failed = 0;
+    String? sample;
+
+    for (final p in allProfiles) {
+      if ((p['role'] ?? '').toString().toLowerCase() != safeRole) continue;
+      final uid = (p['id'] ?? '').toString().trim();
+      if (uid.isEmpty) continue;
+      final deptId = (p['department_id'] ?? '').toString();
+      final deptRel = p['departments'];
+      final deptCode = deptCodeById[deptId] ??
+          (deptRel is Map ? (deptRel['code'] ?? 'GEN').toString() : 'GEN');
+
+      var candidate = AcademicIdFormatItem.renderAcademicIdFromPattern(
+        format.pattern,
+        deptCode,
+        seq,
+        year: year,
+      );
+      while (usedIds.contains(candidate.toUpperCase())) {
+        seq += 1;
+        candidate = AcademicIdFormatItem.renderAcademicIdFromPattern(
+          format.pattern,
+          deptCode,
+          seq,
+          year: year,
+        );
+      }
+      usedIds.add(candidate.toUpperCase());
+      seq += 1;
+      sample ??= candidate;
+
+      try {
+        await updateProfile(
+          uid,
+          safeRole == 'teacher'
+              ? <String, dynamic>{'teacher_code': candidate}
+              : <String, dynamic>{'student_id': candidate},
+          isAdmin: true,
+        );
+        updated += 1;
+      } catch (_) {
+        failed += 1;
+      }
+    }
+
+    invalidateReadCache('profiles');
+    return (updated: updated, failed: failed, sample: sample);
   }
 
   // ---------------------------------------------------------------------------

@@ -17,6 +17,10 @@ import {
   getTodayAttendanceDateKey,
   hasStoredSession,
   normalizeAttendanceSection,
+  pickLiveOrNextTeachingSlot,
+  resolveSelectionOnCourseChange,
+  resolveSelectionOnSectionChange,
+  resolveTeacherAssignedSlots,
   StudentRosterRecord,
   AttendanceStatus as AttendanceState,
   ActiveAttendanceSession,
@@ -68,6 +72,11 @@ export default function TeacherAttendancePage() {
     useMaintenanceLockdown(currentUser?.role);
   const [dataRevision, setDataRevision] = useState(0);
   const [lockdownToastOpen, setLockdownToastOpen] = useState(false);
+  const [actionToast, setActionToast] = useState<{ open: boolean; message: string; tone: "success" | "danger" | "warning" }>({
+    open: false,
+    message: "",
+    tone: "success",
+  });
 
   const faculty = useMemo(() => {
     void dataRevision;
@@ -80,8 +89,29 @@ export default function TeacherAttendancePage() {
     );
   }, [currentUser, isDemoMode, dataRevision]);
 
+  const assignedSlots = useMemo(() => {
+    void dataRevision;
+    return resolveTeacherAssignedSlots({
+      routines: adminService.getRoutines(),
+      subjects: adminService.getSubjects(faculty.departmentId || undefined),
+      teacherId: faculty.id,
+      teacherName: faculty.name,
+      departmentId: faculty.departmentId,
+    });
+  }, [dataRevision, faculty.departmentId, faculty.id, faculty.name]);
+
   const courseOptions = useMemo(() => {
     void dataRevision;
+    if (assignedSlots.length > 0) {
+      const seen = new Map<string, string>();
+      for (const s of assignedSlots) {
+        if (!seen.has(s.courseCode)) seen.set(s.courseCode, s.courseTitle);
+      }
+      return Array.from(seen.entries()).map(([code, title]) => ({
+        code,
+        title,
+      }));
+    }
     const subjects = adminService.getSubjects(faculty.departmentId || undefined);
     const mine = subjects.filter(
       (s) =>
@@ -90,10 +120,18 @@ export default function TeacherAttendancePage() {
     );
     const pool = mine.length > 0 ? mine : subjects;
     return pool.map((s) => ({ code: s.code, title: s.title }));
-  }, [dataRevision, faculty.courses, faculty.departmentId, faculty.id]);
+  }, [assignedSlots, dataRevision, faculty.courses, faculty.departmentId, faculty.id]);
 
   const sectionOptions = useMemo(() => {
     void dataRevision;
+    if (assignedSlots.length > 0) {
+      const uniqueAssigned = Array.from(
+        new Set(assignedSlots.map((s) => normalizeAttendanceSection(s.section)))
+      ).sort();
+      if (uniqueAssigned.length > 0) {
+        return uniqueAssigned.map((sec) => ({ value: sec, label: sec }));
+      }
+    }
     const baseSections = ["Section A", "Section B", "Section C"];
     const dynamicSections = bdEducationService
       .getSections(faculty.departmentId || undefined)
@@ -103,13 +141,75 @@ export default function TeacherAttendancePage() {
       value: sec,
       label: sec,
     }));
-  }, [dataRevision, faculty.departmentId]);
+  }, [assignedSlots, dataRevision, faculty.departmentId]);
 
   const [selectedCourseCode, setSelectedCourseCode] = useState<string>(
     () => courseOptions[0]?.code || ""
   );
-  const [selectedSectionName, setSelectedSectionName] = useState<string>("Section A");
+  const [selectedSectionName, setSelectedSectionName] = useState<string>(
+    () => sectionOptions[0]?.value || "Section A"
+  );
   const [urlQueryApplied, setUrlQueryApplied] = useState(false);
+  const autoSelectedInitialRef = useRef(false);
+
+  // Auto-select the teacher's live or next assigned slot once hydrated (unless URL params overrode it)
+  useEffect(() => {
+    if (!urlQueryApplied || autoSelectedInitialRef.current || assignedSlots.length === 0) {
+      return;
+    }
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("course") || sp.get("section")) {
+        autoSelectedInitialRef.current = true;
+        return;
+      }
+    }
+    const best = pickLiveOrNextTeachingSlot(assignedSlots).slot;
+    if (best) {
+      autoSelectedInitialRef.current = true;
+      queueMicrotask(() => {
+        setSelectedCourseCode(best.courseCode);
+        setSelectedSectionName(normalizeAttendanceSection(best.section));
+      });
+    }
+  }, [assignedSlots, urlQueryApplied]);
+
+  const handleSelectSection = useCallback(
+    (nextSection: string) => {
+      const resolved = resolveSelectionOnSectionChange(
+        assignedSlots,
+        nextSection,
+        selectedCourseCode
+      );
+      setSelectedSectionName(resolved.section);
+      if (resolved.courseCode !== selectedCourseCode) {
+        setSelectedCourseCode(resolved.courseCode);
+      }
+      if (resolved.autoMatched) {
+        setActionToast({
+          open: true,
+          tone: "success",
+          message: `Auto-selected ${resolved.courseCode} assigned to you for ${resolved.section}.`,
+        });
+      }
+    },
+    [assignedSlots, selectedCourseCode]
+  );
+
+  const handleSelectCourse = useCallback(
+    (nextCourse: string) => {
+      const resolved = resolveSelectionOnCourseChange(
+        assignedSlots,
+        nextCourse,
+        selectedSectionName
+      );
+      setSelectedCourseCode(resolved.courseCode);
+      if (resolved.section !== selectedSectionName) {
+        setSelectedSectionName(resolved.section);
+      }
+    },
+    [assignedSlots, selectedSectionName]
+  );
 
   const activeCourseObj =
     courseOptions.find(
@@ -230,11 +330,6 @@ export default function TeacherAttendancePage() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [correctionRequests, setCorrectionRequests] = useState<SyncStudentInquiry[]>([]);
   const [processingCorrectionId, setProcessingCorrectionId] = useState<string | null>(null);
-  const [actionToast, setActionToast] = useState<{ open: boolean; message: string; tone: "success" | "danger" | "warning" }>({
-    open: false,
-    message: "",
-    tone: "success",
-  });
   const [lastAutoSaveSeconds, setLastAutoSaveSeconds] = useState(4);
   const [themeMode, setThemeMode] = useState<"light" | "dark">(() => {
     if (typeof document === "undefined") return "light";
@@ -1047,15 +1142,20 @@ export default function TeacherAttendancePage() {
         isRotating={isRotating}
         onToggleRotate={handleToggleRotate}
         courseOptions={courseOptions}
-        onSelectCourse={setSelectedCourseCode}
+        onSelectCourse={handleSelectCourse}
         sectionOptions={sectionOptions}
-        onSelectSection={setSelectedSectionName}
+        onSelectSection={handleSelectSection}
       />
 
       {/* 2. MAIN SPLIT WORKSPACE (QR HUB / LIVE ROSTER TABLE) - BALANCED HEIGHTS */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch">
         {/* LEFT SECTION: LIVE QR CHECK-IN HUB */}
         <div className="lg:col-span-5 flex flex-col gap-3">
+          {!isDemoMode && activeRoutineSlot && (
+            <div className="rounded-xl bg-success-light border border-success/30 px-3.5 py-2.5 text-xs text-success font-medium">
+              Live Class Match: {activeRoutineSlot.subject_code} ({normalizeAttendanceSection(activeRoutineSlot.section || selectedSectionName)}) · {activeRoutineSlot.start_time} – {activeRoutineSlot.end_time}
+            </div>
+          )}
           {!isDemoMode && !activeRoutineSlot && (
             <div className="rounded-xl bg-surface-2 border border-line px-3.5 py-2.5 text-xs text-fg-muted">
               {isRotating

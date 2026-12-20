@@ -380,10 +380,14 @@ export function AccountMenu({ role, onOpenShortcuts }: AccountMenuProps) {
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => {
-                  logout();
+                onClick={async () => {
                   setOpen(false);
-                  router.push("/login");
+                  await logout();
+                  if (!isDemoMode && typeof window !== "undefined") {
+                    window.location.replace("/login");
+                  } else {
+                    router.replace("/login");
+                  }
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium text-danger hover:bg-danger-light transition-colors min-h-[44px] cursor-pointer"
               >

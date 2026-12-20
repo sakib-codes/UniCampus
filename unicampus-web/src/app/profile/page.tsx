@@ -7,6 +7,8 @@ import {
   Mail, 
   GraduationCap, 
   Award, 
+  BookOpen,
+  ArrowRight,
   Edit3,
   Camera,
   Copy,
@@ -49,6 +51,8 @@ import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { resolveFacultyIdentity, resolveStudentIdentity } from "@/lib/activeIdentity";
 import { resolveProgramTerminology } from "@/lib/programTerminology";
 import { resolveSafeCredits } from "@/components/progress/progressHelpers";
+import { matchesSemesterLoose } from "@/components/advising/advisingData";
+import { resolveReligionSubjectTitle } from "@/lib/gradingEngine";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
   readAdminSettings,
@@ -399,6 +403,65 @@ export default function ProfilePage() {
       ) ?? adminService.getProgramByIdOrSlug(studentIdentity.programId || studentIdentity.programSlug);
     return resolveProgramTerminology(prog);
   }, [programs, studentIdentity.programId, studentIdentity.programSlug]);
+  const studentEnrolledSubjects = useMemo(() => {
+    void syncTick;
+    if (isTeacher || currentUser?.role === "admin") return [];
+    const deptSubjects = allSubjects.filter((s) => {
+      if (studentIdentity.departmentId && s.department_id === studentIdentity.departmentId) {
+        return true;
+      }
+      const d = departments.find((dept) => dept.id === s.department_id);
+      return Boolean(
+        studentIdentity.departmentCode &&
+          d &&
+          d.code.toLowerCase() === studentIdentity.departmentCode.toLowerCase()
+      );
+    });
+    const deptSemesters = adminService.getSemesters(studentIdentity.departmentId || undefined);
+    const semMap = new Map(deptSemesters.map((s) => [s.id, s.name]));
+    const termMatched =
+      currentUser?.semester_id || studentIdentity.semester
+        ? deptSubjects.filter((s) =>
+            matchesSemesterLoose(
+              s.semester_id,
+              semMap.get(s.semester_id),
+              currentUser?.semester_id ?? undefined,
+              studentIdentity.semester
+            )
+          )
+        : [];
+    const scoped = termMatched.length > 0 ? termMatched : deptSubjects;
+
+    const sub = advisingService.getStudentSubmission(studentIdentity.studentId);
+    if (
+      studentIdentity.effectiveAdvisingState.effectiveMode !== "closed" &&
+      sub &&
+      sub.status === "approved" &&
+      sub.items.length > 0
+    ) {
+      const approvedCodes = new Set(
+        sub.items.map((item) => item.courseCode.trim().toUpperCase())
+      );
+      const fromApproved = deptSubjects.filter((s) =>
+        approvedCodes.has(s.code.trim().toUpperCase())
+      );
+      if (fromApproved.length > 0) return fromApproved;
+    }
+    return scoped;
+  }, [
+    allSubjects,
+    currentUser?.role,
+    currentUser?.semester_id,
+    departments,
+    isTeacher,
+    studentIdentity.departmentCode,
+    studentIdentity.departmentId,
+    studentIdentity.effectiveAdvisingState.effectiveMode,
+    studentIdentity.semester,
+    studentIdentity.studentId,
+    syncTick,
+  ]);
+
   const enrolledCredits = useMemo(() => {
     void syncTick;
     const sub = advisingService.getStudentSubmission(studentIdentity.studentId);
@@ -1019,6 +1082,76 @@ export default function ProfilePage() {
             )}
           </div>
         </div>
+
+        {/* Auto-Enrolled Subject List (Student only) */}
+        {!isTeacher && currentUser?.role !== "admin" && (
+          <div className="rounded-2xl bg-surface border border-line p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap pb-3 border-b border-line">
+              <div className="flex items-center gap-2 min-w-0">
+                <BookOpen className="w-4 h-4 text-brand shrink-0" aria-hidden="true" />
+                <h2 className="font-semibold text-base text-fg">
+                  My Enrolled {studentTerminology.courseLabelPlural}
+                </h2>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Badge variant="brand">
+                  {studentIdentity.gradingScale === "gpa_5"
+                    ? "BD Board GPA 5.00"
+                    : "UGC CGPA 4.00"}
+                </Badge>
+                <Badge variant="neutral">
+                  {studentIdentity.effectiveAdvisingState.effectiveMode === "closed"
+                    ? "Fixed Curriculum"
+                    : `${studentEnrolledSubjects.length} Listed`}
+                </Badge>
+              </div>
+            </div>
+
+            {studentEnrolledSubjects.length === 0 ? (
+              <p className="text-xs text-fg-muted py-2">
+                No {studentTerminology.courseLabelPlural.toLowerCase()} are assigned to your department and term yet. Once your admin adds them, they will appear here automatically.
+              </p>
+            ) : (
+              <div className="divide-y divide-line">
+                {studentEnrolledSubjects.map((subj) => (
+                  <div
+                    key={subj.id || subj.code}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs font-semibold text-brand bg-brand-soft px-2 py-0.5 rounded-md">
+                          {subj.code}
+                        </span>
+                        <Badge variant={subj.is_optional_subject ? "warning" : "neutral"}>
+                          {subj.is_optional_subject ? "Optional / 4th" : "Compulsory"}
+                        </Badge>
+                        {studentIdentity.gradingScale !== "gpa_5" && subj.credit > 0 && (
+                          <span className="text-xs text-fg-muted tabular-nums">
+                            {subj.credit.toFixed(1)} Cr
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-medium text-fg truncate">
+                        {resolveReligionSubjectTitle(subj.title, currentUser?.religion)}
+                      </p>
+                      <p className="text-xs text-fg-muted truncate">
+                        {subj.assigned_teacher_name || "Assigned Faculty"} • {subj.type || "Theory"}
+                      </p>
+                    </div>
+                    <Link
+                      href={`/materials?course=${encodeURIComponent(subj.code)}&tab=syllabus`}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-xl bg-surface-2 hover:bg-brand-soft hover:text-brand border border-line text-xs font-semibold text-fg transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    >
+                      <span>Syllabus &amp; Lessons</span>
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Contact Info */}
         <div className="rounded-2xl bg-surface border border-line p-6 space-y-4">

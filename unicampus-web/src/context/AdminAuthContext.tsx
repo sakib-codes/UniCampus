@@ -4,7 +4,10 @@ import React, { createContext, useCallback, useContext, useState, useEffect } fr
 import { Profile, UserRoleType, AdminRoleLevel } from '@/types/admin';
 import { INITIAL_PROFILES } from '@/lib/mockData';
 import { adminService } from '@/lib/services/adminService';
+import { callSignalingService } from '@/lib/services/callSignalingService';
+import { messagesService } from '@/lib/services/messagesService';
 import { notifySystem } from '@/lib/systemNotifications';
+import { getSupabaseClient } from '@/lib/supabase/client';
 import { supabaseSyncBridge } from '@/lib/supabase/syncBridge';
 import { ROLE_PREVIEW_COOKIE_NAME } from '@/lib/routeAccess';
 import {
@@ -46,7 +49,7 @@ interface AdminAuthContextType {
   previewProfile: Profile | null;
   startPreviewAs: (profile: Profile) => void;
   exitPreview: () => void;
-  logout: () => void;
+  logout: () => Promise<void>;
 }
 
 const AdminAuthContext = createContext<AdminAuthContextType | undefined>(undefined);
@@ -396,8 +399,33 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
       }
     });
 
+    let authUnsubscribe: (() => void) | null = null;
+    if (supabaseSyncBridge.isLive()) {
+      const client = getSupabaseClient();
+      if (client) {
+        const { data: authListener } = client.auth.onAuthStateChange((event) => {
+          if (cancelled || event !== 'SIGNED_OUT') return;
+          void callSignalingService.endCall().catch(() => {});
+          callSignalingService.stopListeningForIncomingCalls();
+          void messagesService.disconnect().catch(() => {});
+          adminService.clearSessionCache();
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem(AUTH_STORAGE_KEY);
+            localStorage.removeItem(SCOPE_STORAGE_KEY);
+          }
+          setActiveScopeDeptIdState('all');
+          setCurrentUser(null);
+          setHasExplicitSession(false);
+          setPreviewProfile(null);
+          clearStoredPreviewStorage();
+        });
+        authUnsubscribe = () => authListener.subscription.unsubscribe();
+      }
+    }
+
     return () => {
       cancelled = true;
+      if (authUnsubscribe) authUnsubscribe();
     };
   }, []);
 
@@ -589,10 +617,30 @@ export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
-  const logout = () => {
+  const logout = async (): Promise<void> => {
+    try {
+      await callSignalingService.endCall();
+    } catch {
+      // ignore active call teardown errors
+    }
+    callSignalingService.stopListeningForIncomingCalls();
+    try {
+      await messagesService.disconnect();
+    } catch {
+      // ignore realtime disconnect errors
+    }
     clearPreviewState();
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.removeItem(SCOPE_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    setActiveScopeDeptIdState('all');
     saveUser(null);
-    void supabaseSyncBridge.signOut();
+    adminService.clearSessionCache();
+    await supabaseSyncBridge.signOut();
     notifySystem({
       title: 'Signed out',
       message: 'Your portal session has been closed securely.',

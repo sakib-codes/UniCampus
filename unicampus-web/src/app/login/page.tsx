@@ -99,18 +99,15 @@ export default function LoginPage() {
     };
   }, []);
 
-  // Prefetch portal dashboards so post-login transition feels instantaneous
+  // Cleanup portal redirect fallback timer on unmount
   useEffect(() => {
-    router.prefetch("/dashboard");
-    router.prefetch("/teacher/dashboard");
-    router.prefetch("/admin/dashboard");
     return () => {
       if (redirectFallbackTimerRef.current !== null) {
         window.clearTimeout(redirectFallbackTimerRef.current);
         redirectFallbackTimerRef.current = null;
       }
     };
-  }, [router]);
+  }, []);
 
   const beginPortalRedirect = (href: string, label: string, userName: string) => {
     setRedirectingPortal({ label, userName });
@@ -122,6 +119,12 @@ export default function LoginPage() {
       setRedirectingPortal(null);
       setIsLoading(false);
     }, 8000);
+    if (isLiveMode && typeof window !== "undefined") {
+      // Clean document navigation carries fresh Supabase SSR cookies and bypasses
+      // any cached unauthenticated proxy redirect in Next.js App Router.
+      window.location.replace(href);
+      return;
+    }
     router.replace(href);
   };
 
@@ -204,7 +207,7 @@ export default function LoginPage() {
           result.profile.account_status ||
           (result.profile.is_approved ? "active" : "pending");
         if (status === "rejected") {
-          void supabaseSyncBridge.signOut();
+          await supabaseSyncBridge.signOut();
           setIsLoading(false);
           setAuthError(
             `Your registration was not approved: "${result.profile.rejection_reason || "Please review admin feedback"}". Use Register → Check Status to correct and re-apply.`
@@ -212,7 +215,7 @@ export default function LoginPage() {
           return;
         }
         if (status === "pending" || !result.profile.is_approved) {
-          void supabaseSyncBridge.signOut();
+          await supabaseSyncBridge.signOut();
           setIsLoading(false);
           setAuthError(
             "Your institutional account is still pending verification by Academic Administration."
@@ -220,7 +223,7 @@ export default function LoginPage() {
           return;
         }
         if (status === "suspended") {
-          void supabaseSyncBridge.signOut();
+          await supabaseSyncBridge.signOut();
           setIsLoading(false);
           setAuthError("This account is currently suspended. Contact the Registrar office.");
           return;

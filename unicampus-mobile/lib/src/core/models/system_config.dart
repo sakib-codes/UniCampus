@@ -27,23 +27,28 @@ class AcademicIdFormatItem {
     final y = year ?? DateTime.now().year;
     final yyyy = y.toString();
     final yy = yyyy.length >= 2 ? yyyy.substring(yyyy.length - 2) : yyyy;
-    final dept =
-        deptCode.trim().isEmpty ? 'GEN' : deptCode.trim().toUpperCase();
-    final safeSeq = seq < 1 ? 1 : seq;
+    final cleanedDept = deptCode
+        .trim()
+        .toUpperCase()
+        .replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    final dept = cleanedDept.isEmpty
+        ? 'GEN'
+        : (cleanedDept.length > 6 ? cleanedDept.substring(0, 6) : cleanedDept);
+    final safeSeq = seq < 0 ? 0 : seq;
     final seq3 = safeSeq.toString().padLeft(3, '0');
     final seq4 = safeSeq.toString().padLeft(4, '0');
     final seq5 = safeSeq.toString().padLeft(5, '0');
 
-    var result = pattern.trim();
-    final hasSeqToken = result.contains('{SEQ');
-    result = result
-        .replaceAll('{YYYY}', yyyy)
-        .replaceAll('{YY}', yy)
-        .replaceAll('{DEPT}', dept)
-        .replaceAll('{SEQ5}', seq5)
-        .replaceAll('{SEQ4}', seq4)
-        .replaceAll('{SEQ3}', seq3)
-        .replaceAll('{SEQ}', seq4);
+    final trimmed = pattern.trim().isEmpty ? '{YY}-{DEPT}-{SEQ4}' : pattern.trim();
+    final hasSeqToken = RegExp(r'\{SEQ[345]?\}', caseSensitive: false).hasMatch(trimmed);
+    var result = trimmed
+        .replaceAll(RegExp(r'\{YYYY\}', caseSensitive: false), yyyy)
+        .replaceAll(RegExp(r'\{YY\}', caseSensitive: false), yy)
+        .replaceAll(RegExp(r'\{DEPT\}', caseSensitive: false), dept)
+        .replaceAll(RegExp(r'\{SEQ5\}', caseSensitive: false), seq5)
+        .replaceAll(RegExp(r'\{SEQ4\}', caseSensitive: false), seq4)
+        .replaceAll(RegExp(r'\{SEQ3\}', caseSensitive: false), seq3)
+        .replaceAll(RegExp(r'\{SEQ\}', caseSensitive: false), safeSeq.toString());
 
     if (!hasSeqToken) {
       result = '$result-$seq4';
@@ -82,59 +87,59 @@ class AdminSystemSettingsData {
 
   static const List<AcademicIdFormatItem> defaultAcademicIdFormats = [
     AcademicIdFormatItem(
-      id: 'stu-bd-dash',
-      name: 'BD Standard Dash ({YY}-{DEPT}-{SEQ4})',
+      id: 'std-yy-dept-seq4',
+      name: 'Standard Institutional',
       role: 'student',
       pattern: '{YY}-{DEPT}-{SEQ4}',
+      startSeq: 1001,
+      isBuiltIn: true,
+    ),
+    AcademicIdFormatItem(
+      id: 'std-yyyy-dept-seq3',
+      name: 'Full Year Compact',
+      role: 'student',
+      pattern: '{YYYY}-{DEPT}-{SEQ3}',
       startSeq: 1,
       isBuiltIn: true,
     ),
     AcademicIdFormatItem(
-      id: 'stu-full-year',
-      name: 'Full Year Campus ({YYYY}-{DEPT}-{SEQ4})',
+      id: 'std-dept-yy-seq4',
+      name: 'Department First',
       role: 'student',
-      pattern: '{YYYY}-{DEPT}-{SEQ4}',
-      startSeq: 1,
+      pattern: '{DEPT}-{YY}-{SEQ4}',
+      startSeq: 1001,
       isBuiltIn: true,
     ),
     AcademicIdFormatItem(
-      id: 'stu-compact',
-      name: 'Compact Numeric ({YY}{DEPT}{SEQ3})',
+      id: 'std-numeric-bd',
+      name: 'Numeric Batch-Dept-Roll',
       role: 'student',
-      pattern: '{YY}{DEPT}{SEQ3}',
-      startSeq: 101,
+      pattern: '{YY}1-15-{SEQ4}',
+      startSeq: 4401,
       isBuiltIn: true,
     ),
     AcademicIdFormatItem(
-      id: 'stu-school-roll',
-      name: 'BD School Roll ({YYYY}-CLS-{SEQ4})',
-      role: 'student',
-      pattern: '{YYYY}-{DEPT}-{SEQ4}',
-      startSeq: 1,
-      isBuiltIn: true,
-    ),
-    AcademicIdFormatItem(
-      id: 'fac-std',
-      name: 'Faculty Standard (FAC-{DEPT}-{SEQ3})',
+      id: 'tch-fac-dept-seq4',
+      name: 'Standard Faculty Code',
       role: 'teacher',
-      pattern: 'FAC-{DEPT}-{SEQ3}',
-      startSeq: 101,
+      pattern: 'FAC-{DEPT}-{SEQ4}',
+      startSeq: 1040,
       isBuiltIn: true,
     ),
     AcademicIdFormatItem(
-      id: 'fac-short',
-      name: 'Teacher Code (T-{DEPT}-{SEQ3})',
+      id: 'tch-t-dept-seq3',
+      name: 'Compact Teacher Code',
       role: 'teacher',
       pattern: 'T-{DEPT}-{SEQ3}',
-      startSeq: 101,
+      startSeq: 1,
       isBuiltIn: true,
     ),
     AcademicIdFormatItem(
-      id: 'fac-year',
-      name: 'Annual Faculty ID ({YY}-FAC-{SEQ3})',
+      id: 'tch-dept-fac-seq3',
+      name: 'Department Faculty',
       role: 'teacher',
-      pattern: '{YY}-FAC-{SEQ3}',
-      startSeq: 1,
+      pattern: '{DEPT}-FAC-{SEQ3}',
+      startSeq: 101,
       isBuiltIn: true,
     ),
   ];
@@ -169,13 +174,43 @@ class AdminSystemSettingsData {
     this.institutionLogoUrl,
     this.institutionPreset = 'university',
     this.academicIdFormats = defaultAcademicIdFormats,
-    this.activeStudentIdFormatId = 'stu-bd-dash',
-    this.activeTeacherIdFormatId = 'fac-std',
+    this.activeStudentIdFormatId = 'std-yy-dept-seq4',
+    this.activeTeacherIdFormatId = 'tch-fac-dept-seq4',
     this.updatedBy,
     this.updatedAt,
   });
 
   factory AdminSystemSettingsData.defaults() => const AdminSystemSettingsData();
+
+  AcademicIdFormatItem resolveActiveAcademicIdFormat(String role) {
+    final normalizedRole = role.trim().toLowerCase() == 'teacher'
+        ? 'teacher'
+        : 'student';
+    final rawActiveId = normalizedRole == 'teacher'
+        ? activeTeacherIdFormatId
+        : activeStudentIdFormatId;
+    final aliasedId = switch (rawActiveId) {
+      'stu-bd-dash' => 'std-yy-dept-seq4',
+      'fac-std' => 'tch-fac-dept-seq4',
+      _ => rawActiveId,
+    };
+
+    for (final f in academicIdFormats) {
+      if (f.role == normalizedRole &&
+          (f.id == rawActiveId || f.id == aliasedId)) {
+        return f;
+      }
+    }
+    for (final f in academicIdFormats) {
+      if (f.role == normalizedRole) return f;
+    }
+    for (final f in defaultAcademicIdFormats) {
+      if (f.role == normalizedRole && f.id == aliasedId) return f;
+    }
+    return normalizedRole == 'teacher'
+        ? defaultAcademicIdFormats[4]
+        : defaultAcademicIdFormats[0];
+  }
 
   List<int> get activeWorkingDayIndices =>
       BdCalendar.getActiveWorkingDayIndices(weeklyHolidays);
@@ -235,9 +270,9 @@ class AdminSystemSettingsData {
       academicIdFormats:
           formats.isNotEmpty ? formats : defaultAcademicIdFormats,
       activeStudentIdFormatId:
-          (row['active_student_id_format_id'] ?? 'stu-bd-dash').toString(),
+          (row['active_student_id_format_id'] ?? 'std-yy-dept-seq4').toString(),
       activeTeacherIdFormatId:
-          (row['active_teacher_id_format_id'] ?? 'fac-std').toString(),
+          (row['active_teacher_id_format_id'] ?? 'tch-fac-dept-seq4').toString(),
       updatedBy: row['updated_by']?.toString(),
       updatedAt: row['updated_at']?.toString(),
     );

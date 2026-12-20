@@ -60,8 +60,10 @@ vi.mock("@/lib/systemNotifications", () => ({
 }));
 
 import { resolveEffectiveGradingScale } from "@/lib/academicPrograms";
+import { renderAcademicIdFromPattern } from "@/lib/academicIdFormats";
 import {
   buildPromotionPlan,
+  buildStudentTabulationSubjects,
   calculateUgcCreditWeightedGpa,
   evaluateTabulationStudent,
   filterGradesForPromotionTerm,
@@ -733,5 +735,197 @@ describe("F22 bdEducationService Live Mode integrity", () => {
       requirePublished: true,
     });
     expect(blockedUnpublished).toEqual([]);
+  });
+
+  it("buildStudentTabulationSubjects includes cross-semester submitted grades when termSubjects is empty", () => {
+    const entries = buildStudentTabulationSubjects(
+      [],
+      [
+        {
+          code: "ENGLISH",
+          title: "English literature",
+          credit: 3,
+          is_optional_subject: false,
+        },
+      ],
+      [
+        {
+          courseCode: "english",
+          courseTitle: "English literature",
+          credits: 3,
+          total: 80,
+          gpa: 4.0,
+          letterGrade: "A+",
+          isSubmitted: true,
+          cqPassed: true,
+          mcqPassed: true,
+          practicalPassed: true,
+        },
+      ],
+      {
+        gradingScale: "cgpa_4",
+        isDemoMode: false,
+        studentIndex: 0,
+      }
+    );
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      courseCode: "ENGLISH",
+      courseTitle: "English literature",
+      totalMarks: 80,
+      gpa: 4.0,
+      letterGrade: "A+",
+      isGraded: true,
+    });
+
+    const summary = evaluateTabulationStudent(entries, "cgpa_4");
+    expect(summary.finalGpa).toBe(4.0);
+    expect(summary.letterGrade).toBe("A+");
+    expect(summary.isPass).toBe(true);
+    expect(summary.totalMarks).toBe(80);
+  });
+
+  it("buildStudentTabulationSubjects merges termSubjects + extra courses without duplicates and flags drafts", () => {
+    const entries = buildStudentTabulationSubjects(
+      [
+        {
+          code: "ENG-101",
+          title: "English I",
+          credit: 3,
+          is_optional_subject: false,
+        },
+      ],
+      [
+        {
+          code: "ENG-101",
+          title: "English I",
+          credit: 3,
+          is_optional_subject: false,
+        },
+        {
+          code: "CSE-202",
+          title: "Algorithms",
+          credit: 3,
+          is_optional_subject: false,
+        },
+      ],
+      [
+        {
+          courseCode: "eng-101",
+          total: 75,
+          gpa: 3.75,
+          letterGrade: "A",
+          isSubmitted: true,
+        },
+        {
+          courseCode: "ENG-101",
+          total: 50,
+          gpa: 2.5,
+          letterGrade: "C+",
+          isSubmitted: false,
+        },
+        {
+          courseCode: "CSE-202",
+          total: 68,
+          gpa: 0,
+          letterGrade: "Draft",
+          isSubmitted: false,
+        },
+      ],
+      {
+        gradingScale: "cgpa_4",
+        isDemoMode: false,
+        studentIndex: 0,
+      }
+    );
+
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      courseCode: "ENG-101",
+      totalMarks: 75,
+      isGraded: true,
+      letterGrade: "A",
+    });
+    expect(entries[1]).toMatchObject({
+      courseCode: "CSE-202",
+      totalMarks: 0,
+      isGraded: false,
+      letterGrade: "Draft (Not Submitted)",
+    });
+  });
+
+  it("buildPromotionPlan skips occupiedTargetRolls across sequential batches and prevents duplicate rolls", () => {
+    const batch = [
+      {
+        profileId: "s-b",
+        studentId: "CSE-26-1002",
+        studentName: "Student B",
+        currentRoll: 1,
+        meritPosition: 1,
+        finalGpa: 3.9,
+        totalMarks: 88,
+      },
+      {
+        profileId: "s-c",
+        studentId: "CSE-26-1003",
+        studentName: "Student C",
+        currentRoll: 2,
+        meritPosition: 2,
+        finalGpa: 3.6,
+        totalMarks: 78,
+      },
+      {
+        profileId: "s-d",
+        studentId: "CSE-26-1004",
+        studentName: "Student D",
+        currentRoll: 223380,
+        meritPosition: null,
+        finalGpa: 0,
+        totalMarks: 0,
+      },
+    ];
+
+    const plan = buildPromotionPlan(batch, {
+      isSelected: (c) => c.profileId !== "s-d",
+      departmentId: "dept-cse",
+      fromTerm: "1st Semester",
+      toTerm: "2nd Semester",
+      autoMeritRoll: true,
+      occupiedTargetRolls: [1, 223380],
+    });
+
+    expect(plan.entries.map((e) => [e.studentId, e.status, e.toRoll])).toEqual([
+      ["CSE-26-1002", "promoted", 2],
+      ["CSE-26-1003", "promoted", 3],
+      ["CSE-26-1004", "retained", null],
+    ]);
+
+    const keepRollPlan = buildPromotionPlan(batch.slice(0, 2), {
+      isSelected: () => true,
+      departmentId: "dept-cse",
+      fromTerm: "1st Semester",
+      toTerm: "2nd Semester",
+      autoMeritRoll: false,
+      occupiedTargetRolls: [1],
+    });
+    expect(keepRollPlan.entries.map((e) => e.toRoll)).toEqual([2, 3]);
+
+    const gradPlan = buildPromotionPlan(batch.slice(0, 1), {
+      isSelected: () => true,
+      departmentId: "dept-cse",
+      fromTerm: "8th Semester",
+      toTerm: "Graduated",
+      autoMeritRoll: true,
+      occupiedTargetRolls: [1],
+    });
+    expect(gradPlan.entries[0].status).toBe("graduated");
+    expect(gradPlan.entries[0].toRoll).toBeNull();
+  });
+
+  it("renderAcademicIdFromPattern formats {DEPT}-{YY}-{SEQ4} identically for Web and Mobile", () => {
+    expect(renderAcademicIdFromPattern("{DEPT}-{YY}-{SEQ4}", "CSE", 1002, 2026)).toBe(
+      "CSE-26-1002"
+    );
   });
 });

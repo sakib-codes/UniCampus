@@ -121,6 +121,9 @@ class AdminService {
   private lastHydratedAt = 0;
   private readonly hydrateCooldownMs = 60_000;
   private realtimeSubscribed = false;
+  private realtimeChannel: ReturnType<
+    NonNullable<ReturnType<typeof getSupabaseClient>>['channel']
+  > | null = null;
   private realtimeThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
@@ -262,7 +265,7 @@ class AdminService {
       }, 600);
     };
 
-    client
+    this.realtimeChannel = client
       .channel('unicampus-live-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'academic_programs' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'departments' }, scheduleRefresh)
@@ -277,6 +280,68 @@ class AdminService {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'gradebook_policies' }, scheduleRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'system_settings' }, scheduleRefresh)
       .subscribe();
+  }
+
+  disconnectRealtime(): void {
+    if (this.realtimeThrottleTimer) {
+      clearTimeout(this.realtimeThrottleTimer);
+      this.realtimeThrottleTimer = null;
+    }
+    const ch = this.realtimeChannel;
+    this.realtimeChannel = null;
+    this.realtimeSubscribed = false;
+    this.lastHydratedAt = 0;
+    this.hydratePromise = null;
+    if (ch) {
+      const client = getSupabaseClient();
+      if (client) {
+        try {
+          void client.removeChannel(ch);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  clearSessionCache(): void {
+    this.disconnectRealtime();
+    supabaseSyncBridge.invalidate();
+    if (typeof window === 'undefined') return;
+    try {
+      const sensitiveKeys = [
+        STORAGE_KEYS.PROFILES,
+        STORAGE_KEYS.TRANSACTIONS,
+        STORAGE_KEYS.WAGES,
+        STORAGE_KEYS.AUDIT_LOGS,
+        STORAGE_KEYS.GRADEBOOK_POLICIES,
+        STORAGE_KEYS.NOTICES,
+        STORAGE_KEYS.ROUTINES,
+      ];
+      for (const key of sensitiveKeys) {
+        localStorage.removeItem(key);
+      }
+
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || key === ADMIN_SETTINGS_STORAGE_KEY) continue;
+        if (
+          key.startsWith('unicampus:messenger-v2:') ||
+          key === 'unicampus:all-student-grades' ||
+          key === 'unicampus:course-advising' ||
+          key === 'unicampus:course-lessons-v1' ||
+          key.startsWith('unicampus:saved-materials:')
+        ) {
+          toRemove.push(key);
+        }
+      }
+      for (const key of toRemove) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
   }
 
   // ===================== ACADEMIC PROGRAMS & PRESETS =====================
@@ -847,10 +912,11 @@ class AdminService {
         (p.department_id ? p.department_id.replace(/^dept-/i, '').toUpperCase() : 'GEN') ||
         'GEN';
 
-      let candidate = renderAcademicIdFromPattern(format.pattern, deptCode, seq);
+      const currentYear = new Date().getFullYear();
+      let candidate = renderAcademicIdFromPattern(format.pattern, deptCode, seq, currentYear);
       while (usedIds.has(candidate.toUpperCase())) {
         seq += 1;
-        candidate = renderAcademicIdFromPattern(format.pattern, deptCode, seq);
+        candidate = renderAcademicIdFromPattern(format.pattern, deptCode, seq, currentYear);
       }
       usedIds.add(candidate.toUpperCase());
       seq += 1;
@@ -1015,13 +1081,14 @@ class AdminService {
         ? this.getSemesters(effectiveDeptId).find((s) => s.name === effectiveSemName)
         : undefined;
 
+    const isLive = supabaseSyncBridge.isLive();
     const autoStudentId =
       data.role === 'student'
-        ? data.student_id || generateStudentAcademicId(deptCode, profiles)
+        ? data.student_id || (isLive ? undefined : generateStudentAcademicId(deptCode, profiles))
         : null;
     const autoTeacherCode =
       data.role !== 'student'
-        ? data.teacher_code || generateTeacherAcademicId(deptCode, profiles)
+        ? data.teacher_code || (isLive ? undefined : generateTeacherAcademicId(deptCode, profiles))
         : null;
 
     const draftPayload: Omit<Profile, 'id' | 'created_at'> = {
@@ -1030,8 +1097,8 @@ class AdminService {
       department_name: effectiveDeptName,
       semester_id: semMatch?.id || data.semester_id || null,
       semester_name: effectiveSemName,
-      student_id: autoStudentId,
-      teacher_code: autoTeacherCode,
+      student_id: autoStudentId ?? null,
+      teacher_code: autoTeacherCode ?? null,
       is_approved: true,
       account_status: 'active',
     };

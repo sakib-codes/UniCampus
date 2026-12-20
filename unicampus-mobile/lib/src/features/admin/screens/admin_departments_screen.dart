@@ -304,6 +304,13 @@ class _AdminDepartmentsScreenState extends State<AdminDepartmentsScreen> {
                           ),
                           const SizedBox(width: 8),
                           UcBadge(
+                            label: (d['grading_scale']?.toString() == 'gpa_5')
+                                ? 'GPA 5.00'
+                                : 'CGPA 4.00',
+                            variant: UcBadgeVariant.neutral,
+                          ),
+                          const SizedBox(width: 6),
+                          UcBadge(
                             label: status,
                             variant: status == 'Active'
                                 ? UcBadgeVariant.brand
@@ -463,10 +470,11 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
     }
     _programId = matchedProg?.id ??
         (widget.programs.isNotEmpty ? widget.programs.first.id : null);
-    final rawCreditMode = (e?['credit_mode'] ?? 'open').toString();
-    _creditMode = const ['open', 'closed', 'hybrid'].contains(rawCreditMode)
-        ? rawCreditMode
-        : 'open';
+    final rawCreditMode = (e?['credit_mode'] ?? 'inherit').toString();
+    _creditMode =
+        const ['inherit', 'open', 'closed', 'hybrid'].contains(rawCreditMode)
+            ? rawCreditMode
+            : 'inherit';
     final rawBilling = (e?['billing_model'] ?? 'inherit').toString();
     _billingModel =
         const ['inherit', 'per_credit', 'fixed_term', 'monthly']
@@ -763,6 +771,10 @@ class _DepartmentEditorSheetState extends State<_DepartmentEditorSheet> {
                 initialValue: _creditMode,
                 decoration: const InputDecoration(labelText: 'Credit Mode'),
                 items: const [
+                  DropdownMenuItem(
+                    value: 'inherit',
+                    child: Text('Inherit from Program (Recommended)'),
+                  ),
                   DropdownMenuItem(value: 'open', child: Text('Open Credit')),
                   DropdownMenuItem(value: 'closed', child: Text('Closed Credit')),
                   DropdownMenuItem(value: 'hybrid', child: Text('Hybrid')),

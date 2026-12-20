@@ -14,6 +14,7 @@ import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../../widgets/common/uc_search_input.dart';
 import '../../auth/controllers/auth_controller.dart';
+import 'materials_screen.dart';
 import 'student_payments_screen.dart';
 
 class StudentAdvisingScreen extends StatefulWidget {
@@ -365,18 +366,30 @@ class _StudentAdvisingScreenState extends State<StudentAdvisingScreen> {
 
       final termSubjects = subjects.where((s) {
         final sid = s['semester_id']?.toString();
-        if (user.semesterId != null && sid != null && sid == user.semesterId) {
+        if (user.semesterId != null &&
+            user.semesterId!.isNotEmpty &&
+            sid != null &&
+            sid == user.semesterId) {
           return true;
         }
-        final resolvedSemName =
-            (sid != null ? semNameById[sid] : null) ??
-                s['semester_name']?.toString();
-        if (user.semesterName == null ||
-            resolvedSemName == null ||
-            resolvedSemName.isEmpty) {
+        final subjectSemName =
+            ((sid != null ? semNameById[sid] : null) ??
+                    s['semester_name']?.toString() ??
+                    '')
+                .trim()
+                .toLowerCase();
+        final targetSem = (resolvedSemName ?? user.semesterName ?? '')
+            .trim()
+            .toLowerCase();
+        if (targetSem.isEmpty || subjectSemName.isEmpty) {
           return true;
         }
-        return resolvedSemName == user.semesterName;
+        if (subjectSemName == targetSem) return true;
+        final tTok = targetSem.split(RegExp(r'\s+')).first;
+        final sTok = subjectSemName.split(RegExp(r'\s+')).first;
+        if (tTok == sTok && RegExp(r'\d').hasMatch(tTok)) return true;
+        return subjectSemName.startsWith(targetSem) ||
+            targetSem.startsWith(subjectSemName);
       }).toList();
       final activeSubjects = termSubjects.isNotEmpty ? termSubjects : subjects;
 
@@ -1543,9 +1556,38 @@ class _StudentAdvisingScreenState extends State<StudentAdvisingScreen> {
             ),
           ] else ...[
             const SizedBox(height: AppSpacing.xs),
-            const UcBadge(
-              label: 'AUTO-ENROLLED',
-              variant: UcBadgeVariant.success,
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                const UcBadge(
+                  label: 'AUTO-ENROLLED',
+                  variant: UcBadgeVariant.success,
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => MaterialsScreen(
+                          initialCourseCode: course.code,
+                          initialTypeFilter: 'Syllabus',
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.menu_book_outlined, size: 16),
+                  label: const Text(
+                    'Syllabus & Lessons',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
             ),
           ],
         ],

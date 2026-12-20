@@ -61,6 +61,22 @@ export function RealtimePushBridge() {
     let reminderTimer: ReturnType<typeof setInterval> | null = null;
     let active = true;
 
+    const teardown = () => {
+      if (reminderTimer) {
+        clearInterval(reminderTimer);
+        reminderTimer = null;
+      }
+      if (channel) {
+        try {
+          void supabase.removeChannel(channel);
+        } catch {
+          // ignore
+        }
+        channel = null;
+      }
+      seenIdsRef.current.clear();
+    };
+
     async function hasActiveWebPushSubscription(): Promise<boolean> {
       if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
         return false;
@@ -77,6 +93,7 @@ export function RealtimePushBridge() {
 
     async function init() {
       if (!supabase) return;
+      teardown();
       const {
         data: { user },
       } = await supabase.auth.getUser();
@@ -273,12 +290,19 @@ export function RealtimePushBridge() {
 
     init().catch(() => {});
 
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (!active) return;
+      if (event === "SIGNED_OUT") {
+        teardown();
+      } else if (event === "SIGNED_IN" || event === "USER_UPDATED") {
+        void init().catch(() => {});
+      }
+    });
+
     return () => {
       active = false;
-      if (reminderTimer) clearInterval(reminderTimer);
-      if (channel) {
-        supabase.removeChannel(channel);
-      }
+      authListener.subscription.unsubscribe();
+      teardown();
     };
   }, []);
 

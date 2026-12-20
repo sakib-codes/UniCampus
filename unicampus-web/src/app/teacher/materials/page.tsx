@@ -27,6 +27,7 @@ import { useAdminAuth } from "@/context/AdminAuthContext";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
 import {
   Modal,
+  Tabs,
   Toast,
   EmptyState,
   Badge,
@@ -35,6 +36,7 @@ import {
   type BadgeVariant,
 } from "@/components/ui";
 import { Select } from "@/components/ui/Select";
+import { TeacherLessonPlanner } from "@/components/teacher/materials/TeacherLessonPlanner";
 
 type MaterialType = "Slides" | "Lab Manual" | "Syllabus" | "Assignment";
 type MaterialFilterType = "All" | MaterialType;
@@ -594,32 +596,67 @@ export default function TeacherMaterialsPage() {
     ]
   );
 
+  const [activeTab, setActiveTab] = useState<"syllabus" | "files">("syllabus");
+
   return (
     <div className="w-full space-y-6 pb-16">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl md:text-3xl font-semibold text-fg tracking-tight">
-            Course Materials &amp; Lecture Handouts
+            Course Syllabus &amp; Materials
           </h1>
           <p className="text-[13px] text-fg-muted mt-1">
-            {ACTIVE_TERM} • Distribute lecture slides, laboratory manuals, and problem sets
+            {ACTIVE_TERM} • Manage day-wise lesson plans, syllabus modules, slides, and lab manuals
           </p>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={isMaintenanceLocked}
-            onClick={openUploadModal}
-            className="min-h-[44px] bg-brand text-on-brand hover:bg-brand-hover disabled:opacity-40 disabled:cursor-not-allowed rounded-xl font-semibold px-4 py-2 text-xs inline-flex items-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
-          >
-            <UploadCloud className="w-4 h-4" aria-hidden="true" />
-            <span>Upload New Document</span>
-          </button>
+          {activeTab === "files" && (
+            <button
+              type="button"
+              disabled={isMaintenanceLocked}
+              onClick={openUploadModal}
+              className="min-h-[44px] bg-brand text-on-brand hover:bg-brand-hover disabled:opacity-40 disabled:cursor-not-allowed rounded-xl font-semibold px-4 py-2 text-xs inline-flex items-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-canvas"
+            >
+              <UploadCloud className="w-4 h-4" aria-hidden="true" />
+              <span>Upload New Document</span>
+            </button>
+          )}
         </div>
       </div>
 
+      <Tabs
+        tabs={[
+          { id: "syllabus", label: "Syllabus & Lesson Plan" },
+          { id: "files", label: "Course Files & Slides" },
+        ]}
+        value={activeTab}
+        onChange={(v) => setActiveTab(v as "syllabus" | "files")}
+        layoutId="teacher-materials-mode-tabs"
+        size="md"
+        ariaLabel="Switch between syllabus planner and course files"
+      />
+
+      {activeTab === "syllabus" ? (
+        <TeacherLessonPlanner
+          currentUser={currentUser}
+          facultyId={faculty.id || ""}
+          facultyName={faculty.name}
+          departmentId={faculty.departmentId || null}
+          isDemoMode={isDemoMode}
+          isMaintenanceLocked={isMaintenanceLocked}
+          onNotify={(message, tone) =>
+            showTimedToast(
+              tone === "error"
+                ? { kind: "error", message }
+                : { kind: "uploaded", title: message, courseCode: "SYLLABUS" },
+              4000
+            )
+          }
+        />
+      ) : (
+        <>
       {/* Filter Toolbar */}
       <div className="rounded-2xl bg-surface border border-line p-4 space-y-3.5">
         <div className="flex flex-col md:flex-row md:items-center gap-3">
@@ -752,6 +789,9 @@ export default function TeacherMaterialsPage() {
       )}
 
       {/* Upload Course Material Modal */}
+      </>
+      )}
+
       <Modal
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}

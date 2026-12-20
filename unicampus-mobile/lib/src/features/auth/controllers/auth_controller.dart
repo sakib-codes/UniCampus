@@ -984,6 +984,11 @@ class AuthController extends ChangeNotifier {
     await PresenceRealtimeService.instance.disconnect();
     final activeUid = SupabaseService.instance.currentUser?.id ?? _user.id;
     try {
+      await CallSignalingService.instance.endCall();
+    } catch (_) {
+      // ignore active call teardown errors during logout
+    }
+    try {
       await CallPushService.instance.unregisterDeviceToken(activeUid);
       CallSignalingService.instance.stopListeningForIncomingCalls();
       await PushNotificationService.instance.stop();
@@ -998,6 +1003,10 @@ class AuthController extends ChangeNotifier {
     } finally {
       AdaptivePortalShell.resetStaticSessionCaches();
       _isAuthenticated = false;
+      _isLoading = false;
+      _gateState = AuthGateState.unauthenticated;
+      _oauthUnregisteredEmail = null;
+      _oauthUnregisteredName = null;
       _errorMessage = null;
       _currentRole = UserRole.student;
       _user = UserProfile.studentDefault;

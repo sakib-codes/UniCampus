@@ -75,6 +75,53 @@ class AdminPromotionScreen extends StatefulWidget {
     return selectedDeptId.trim() == scopedDeptId;
   }
 
+  /// Assigns collision-free class rolls for a promotion batch while respecting
+  /// rolls already occupied in the target `(department, toTerm)` cohort.
+  /// Retained and graduating students always receive `null`.
+  @visibleForTesting
+  static List<int?> allocatePromotionRolls({
+    required List<int?> currentRolls,
+    required List<bool> isRetainedList,
+    required bool isGraduating,
+    required bool autoMeritRoll,
+    Iterable<int> occupiedTargetRolls = const [],
+  }) {
+    final usedRolls = <int>{
+      for (final r in occupiedTargetRolls)
+        if (r > 0) r,
+    };
+
+    var nextRoll = 1;
+    int allocateFree() {
+      while (usedRolls.contains(nextRoll)) {
+        nextRoll += 1;
+      }
+      final assigned = nextRoll;
+      usedRolls.add(assigned);
+      nextRoll += 1;
+      return assigned;
+    }
+
+    final out = <int?>[];
+    for (var i = 0; i < currentRolls.length; i++) {
+      final isRetained = i < isRetainedList.length && isRetainedList[i];
+      if (isRetained || isGraduating) {
+        out.add(null);
+        continue;
+      }
+      final cur = currentRolls[i];
+      if (autoMeritRoll) {
+        out.add(allocateFree());
+      } else if (cur != null && cur > 0 && !usedRolls.contains(cur)) {
+        usedRolls.add(cur);
+        out.add(cur);
+      } else {
+        out.add(allocateFree());
+      }
+    }
+    return out;
+  }
+
   @override
   State<AdminPromotionScreen> createState() => _AdminPromotionScreenState();
 }
@@ -509,15 +556,36 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
       copyWithRank: (c, rank) => c.copyWith(meritPosition: rank),
     );
 
-    var nextRoll = 1;
-    return ranked.map((c) {
-      final isRetained = _excludedIds.contains(c.student.id);
-      if (isRetained) {
-        return c.copyWith(newRoll: c.student.classRoll);
+    final candidateIds = ranked.map((c) => c.student.id).toSet();
+    final targetTermLower = _toTerm.trim().toLowerCase();
+    final occupiedTargetRolls = <int>{};
+    if (_toTerm != 'Graduated' && targetTermLower.isNotEmpty) {
+      for (final s in _students) {
+        if (s.role != UserRole.student || !s.isApproved) continue;
+        if (candidateIds.contains(s.id)) continue;
+        if (s.departmentId != _selectedDeptId) continue;
+        if ((s.semesterName ?? '').trim().toLowerCase() != targetTermLower) {
+          continue;
+        }
+        final roll = s.classRoll;
+        if (roll != null && roll > 0) {
+          occupiedTargetRolls.add(roll);
+        }
       }
-      final roll = _autoMeritRoll ? nextRoll++ : c.student.classRoll;
-      return c.copyWith(newRoll: roll);
-    }).toList();
+    }
+
+    final allocatedRolls = AdminPromotionScreen.allocatePromotionRolls(
+      currentRolls: ranked.map((c) => c.student.classRoll).toList(),
+      isRetainedList: ranked.map((c) => _excludedIds.contains(c.student.id)).toList(),
+      isGraduating: _toTerm == 'Graduated',
+      autoMeritRoll: _autoMeritRoll,
+      occupiedTargetRolls: occupiedTargetRolls,
+    );
+
+    return [
+      for (var i = 0; i < ranked.length; i++)
+        ranked[i].copyWith(newRoll: allocatedRolls[i]),
+    ];
   }
 
   Future<void> _executePromotion(List<_PromotionCandidate> candidates) async {
@@ -562,7 +630,7 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
         'from_term': _fromTerm,
         'to_term': isRetained ? _fromTerm : _toTerm,
         'from_roll': c.student.classRoll,
-        'to_roll': c.newRoll,
+        'to_roll': status == 'promoted' ? c.newRoll : null,
         'merit_position': c.meritPosition,
         'gpa': GradingEngine.sanitizeFinite(c.finalGpa),
         'total_marks': GradingEngine.sanitizeFinite(c.totalMarks),
@@ -960,50 +1028,64 @@ class _AdminPromotionScreenState extends State<AdminPromotionScreen> {
                     )
                   else
                     ..._history.take(15).map(
-                      (h) => Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-                        child: UcCard(
-                          padding: const EdgeInsets.all(AppSpacing.md),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '${h.studentName} (${h.studentId})',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                        color: colors.fg,
+                      (h) {
+                        final liveStudent = _students
+                            .where((s) => s.id == h.studentProfileId)
+                            .firstOrNull;
+                        final displayId =
+                            (liveStudent?.studentId?.trim().isNotEmpty == true)
+                                ? liveStudent!.studentId!
+                                : h.studentId;
+                        final rollSuffix =
+                            (h.status == 'promoted' && h.toRoll != null)
+                                ? ' • New Roll #${h.toRoll!.toString().padLeft(2, '0')}'
+                                : '';
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                          child: UcCard(
+                            padding: const EdgeInsets.all(AppSpacing.md),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${h.studentName} ($displayId)',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: colors.fg,
+                                        ),
                                       ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      '${h.fromTerm} → ${h.toTerm} • New Roll #${(h.toRoll ?? 0).toString().padLeft(2, '0')} (${h.academicYear})',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: colors.fgMuted,
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        '${h.fromTerm} → ${h.toTerm}$rollSuffix (${h.academicYear})',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: colors.fgMuted,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              UcBadge(
-                                label: h.status.toUpperCase(),
-                                variant: h.status == 'retained'
-                                    ? UcBadgeVariant.warning
-                                    : (h.status == 'graduated'
-                                        ? UcBadgeVariant.brand
-                                        : UcBadgeVariant.success),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                UcBadge(
+                                  label: h.status.toUpperCase(),
+                                  variant: h.status == 'retained'
+                                      ? UcBadgeVariant.warning
+                                      : (h.status == 'graduated'
+                                          ? UcBadgeVariant.brand
+                                          : UcBadgeVariant.success),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                 ],
               ),

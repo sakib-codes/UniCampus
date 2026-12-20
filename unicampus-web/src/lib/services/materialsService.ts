@@ -99,6 +99,7 @@ class MaterialsService {
     isDemoMode: boolean;
     departmentId?: string;
     departmentCode?: string;
+    enrolledSubjects?: ReadonlyArray<{ code: string; title: string }>;
   }): CourseGroup[] {
     const stored = readStoredMaterials();
     if (options.isDemoMode && stored.length === 0) {
@@ -180,11 +181,23 @@ class MaterialsService {
       }
     }
 
+    // Ensure enrolled department/term subjects appear even before files are uploaded.
+    for (const subj of options.enrolledSubjects || []) {
+      const code = subj.code.trim().toUpperCase();
+      if (!code) continue;
+      if (!grouped.has(code)) {
+        grouped.set(code, []);
+      }
+      if (!titleByCode.has(code)) {
+        titleByCode.set(code, subj.title || code);
+      }
+    }
+
     return Array.from(grouped.entries()).map(([courseCode, items]) => ({
       courseCode,
       courseName: titleByCode.get(courseCode) || courseCode,
       totalFiles: items.length,
-      modulesCount: new Set(items.map((i) => i.moduleTag)).size || 1,
+      modulesCount: items.length > 0 ? new Set(items.map((i) => i.moduleTag)).size || 1 : 0,
       items,
     }));
   }

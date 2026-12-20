@@ -1,7 +1,9 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import {
+  ArrowRight,
   BookOpen,
   Clock,
   Lock,
@@ -231,6 +233,16 @@ export function FixedCurriculumView({
                           ? `${primarySection.room} • ${primarySection.sectionName}`
                           : sectionName || "Section A"}
                       </span>
+                    </div>
+                    <div className="pt-2">
+                      <Link
+                        href={`/materials?course=${encodeURIComponent(course.code)}&tab=syllabus`}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[44px] w-full rounded-xl bg-brand-soft text-brand text-xs font-semibold hover:bg-brand/15 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>View Syllabus &amp; Lessons</span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      </Link>
                     </div>
                   </div>
                 </article>

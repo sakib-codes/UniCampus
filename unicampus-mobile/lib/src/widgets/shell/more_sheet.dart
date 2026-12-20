@@ -268,17 +268,33 @@ class _MoreSheetState extends State<MoreSheet> {
                 child: OutlinedButton.icon(
                   onPressed: () async {
                     AppHaptics.light();
-                    await AuthController.instance.logout();
-                    if (!context.mounted) return;
+                    final rootNavigator = Navigator.of(
+                      context,
+                      rootNavigator: true,
+                    );
+                    final hasLoginRoute = context
+                            .findAncestorWidgetOfExactType<MaterialApp>()
+                            ?.routes
+                            ?.containsKey('/login') ??
+                        false;
                     if (!widget.embedded && Navigator.canPop(context)) {
                       Navigator.pop(context);
                     }
-                    Navigator.of(context).pushAndRemoveUntil(
-                      MaterialPageRoute(
-                        builder: (_) => const LoginScreen(),
-                      ),
-                      (_) => false,
-                    );
+                    await AuthController.instance.logout();
+                    if (!rootNavigator.mounted) return;
+                    if (hasLoginRoute) {
+                      rootNavigator.pushNamedAndRemoveUntil(
+                        '/login',
+                        (_) => false,
+                      );
+                    } else {
+                      rootNavigator.pushAndRemoveUntil(
+                        MaterialPageRoute(
+                          builder: (_) => const LoginScreen(),
+                        ),
+                        (_) => false,
+                      );
+                    }
                   },
                   style: OutlinedButton.styleFrom(
                     foregroundColor: colors.danger,

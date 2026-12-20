@@ -84,9 +84,13 @@ export function AdminRoleGate({ children }: { children: React.ReactNode }) {
               variant="secondary"
               size="md"
               leftIcon={<LogOut className="w-4 h-4" />}
-              onClick={() => {
-                logout();
-                router.push('/login');
+              onClick={async () => {
+                await logout();
+                if (!isDemoMode && typeof window !== 'undefined') {
+                  window.location.replace('/login');
+                } else {
+                  router.replace('/login');
+                }
               }}
             >
               Sign Out
@@ -125,9 +129,13 @@ export function AdminRoleGate({ children }: { children: React.ReactNode }) {
               variant="secondary"
               size="md"
               leftIcon={<LogOut className="w-4 h-4" />}
-              onClick={() => {
-                logout();
-                router.push('/login');
+              onClick={async () => {
+                await logout();
+                if (!isDemoMode && typeof window !== 'undefined') {
+                  window.location.replace('/login');
+                } else {
+                  router.replace('/login');
+                }
               }}
             >
               Sign Out
@@ -176,9 +184,13 @@ export function AdminRoleGate({ children }: { children: React.ReactNode }) {
               variant="secondary"
               size="md"
               leftIcon={<LogOut className="w-4 h-4" />}
-              onClick={() => {
-                logout();
-                router.push('/login');
+              onClick={async () => {
+                await logout();
+                if (!isDemoMode && typeof window !== 'undefined') {
+                  window.location.replace('/login');
+                } else {
+                  router.replace('/login');
+                }
               }}
             >
               Sign In With Different Account

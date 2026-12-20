@@ -6,6 +6,9 @@ import 'package:unicampus_mobile/src/core/services/presence_realtime_service.dar
 import 'package:unicampus_mobile/src/core/services/push_notification_service.dart';
 import 'package:unicampus_mobile/src/core/services/supabase_service.dart';
 import 'package:unicampus_mobile/src/core/theme.dart';
+import 'package:unicampus_mobile/src/features/admin/screens/admin_promotion_screen.dart';
+import 'package:unicampus_mobile/src/features/admin/screens/admin_results_screen.dart';
+import 'package:unicampus_mobile/src/features/auth/controllers/auth_controller.dart';
 import 'package:unicampus_mobile/src/features/guardian/screens/guardian_portal_screen.dart';
 import 'package:unicampus_mobile/src/features/messages/screens/chat_thread_screen.dart';
 import 'package:unicampus_mobile/src/features/messages/services/call_signaling_service.dart';
@@ -298,6 +301,212 @@ void main() {
       expect(presence.isActiveCallProtected, isFalse);
       expect(presence.shouldTrackPresence, isFalse);
       presence.setAppInForeground(true);
+    });
+  });
+
+  group('Section-subject QR auto-selection, CourseLesson & BD grading', () {
+    test('AttendanceHubScreen picks live slot and auto-matches section subject', () {
+      final options = [
+        {
+          'key': 'CSE-101::a',
+          'code': 'CSE-101',
+          'title': 'Programming',
+          'section': 'Section A',
+          'dayOfWeek': '0',
+          'startTime': '09:00 AM',
+          'endTime': '10:30 AM',
+        },
+        {
+          'key': 'CSE-205::b',
+          'code': 'CSE-205',
+          'title': 'Algorithms',
+          'section': 'Section B',
+          'dayOfWeek': '0',
+          'startTime': '11:00 AM',
+          'endTime': '12:30 PM',
+        },
+      ];
+
+      final live = AttendanceHubScreen.pickLiveOrNextRoutineOption(
+        options,
+        now: DateTime(2026, 12, 20, 11, 10), // Sunday 11:10 AM
+      );
+      expect(live?['code'], 'CSE-205');
+
+      final matched = AttendanceHubScreen.resolveOptionForSection(
+        options,
+        'Section A',
+        currentCode: 'CSE-205',
+      );
+      expect(matched?['code'], 'CSE-101');
+      expect(matched?['section'], 'Section A');
+    });
+
+    test('CourseLesson.fromSupabase parses module details and status safely', () {
+      final lesson = CourseLesson.fromSupabase({
+        'id': 'lesson-1',
+        'course_code': 'cse-101',
+        'course_title': 'Programming',
+        'section': 'Section A',
+        'lesson_number': 2,
+        'day_of_week': 0,
+        'scheduled_date': '2026-12-20',
+        'module_title': 'Loops & Control Flow',
+        'topics': 'for, while, break',
+        'status': 'in_progress',
+      });
+      expect(lesson.courseCode, 'CSE-101');
+      expect(lesson.lessonNumber, 2);
+      expect(lesson.status, 'in_progress');
+    });
+
+    test('GradingEngine matches Bangladesh Board GPA 5.00 & UGC CGPA 4.00 scales', () {
+      expect(GradingEngine.calculateGradeByScale(80, scale: 'gpa_5').gpa, 5.0);
+      expect(GradingEngine.calculateGradeByScale(33, scale: 'gpa_5').letterGrade, 'D');
+      expect(GradingEngine.calculateGradeByScale(32, scale: 'gpa_5').letterGrade, 'F');
+      expect(GradingEngine.calculateGradeByScale(80, scale: 'cgpa_4').gpa, 4.0);
+      expect(GradingEngine.calculateGradeByScale(75, scale: 'cgpa_4').gpa, 3.75);
+      expect(GradingEngine.calculateGradeByScale(39, scale: 'cgpa_4').letterGrade, 'F');
+
+      final passCheck = GradingEngine.evaluateBdSubjectPass(
+        cq: 45,
+        mcq: 5,
+        practical: 10,
+        classTest: 10,
+        cqMax: 50,
+        mcqMax: 30,
+        practicalMax: 10,
+        enforceSeparatePass: true,
+      );
+      expect(passCheck.mcqPassed, isFalse);
+      expect(passCheck.letterGrade, 'F');
+    });
+
+    test('AuthController.logout resets auth gate, role, and oauth fields cleanly', () async {
+      final auth = AuthController.instance;
+      await auth.logout();
+
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.isLoading, isFalse);
+      expect(auth.gateState, AuthGateState.unauthenticated);
+      expect(auth.oauthUnregisteredEmail, isNull);
+      expect(auth.oauthUnregisteredName, isNull);
+      expect(auth.currentRole, UserRole.student);
+    });
+
+    test('AdminResultsScreen.buildStudentSubjectEntries includes cross-semester submitted grades and flags drafts', () {
+      final entries = AdminResultsScreen.buildStudentSubjectEntries(
+        termSubjects: const [],
+        allDeptSubjects: const [
+          {
+            'code': 'ENGLISH',
+            'title': 'English literature',
+            'credit': 3.0,
+            'is_optional_subject': false,
+          },
+          {
+            'code': 'HIST-101',
+            'title': 'History',
+            'credit': 3.0,
+            'is_optional_subject': false,
+          },
+        ],
+        studentGrades: const [
+          {
+            'course_code': 'english',
+            'course_title': 'English literature',
+            'credits': 3.0,
+            'total': 80.0,
+            'gpa': 4.0,
+            'letter_grade': 'A+',
+            'is_submitted': true,
+            'cq_passed': true,
+            'mcq_passed': true,
+            'practical_passed': true,
+          },
+          {
+            'course_code': 'HIST-101',
+            'total': 60.0,
+            'gpa': 3.0,
+            'letter_grade': 'B',
+            'is_submitted': false,
+          },
+        ],
+        scale: 'cgpa_4',
+        isLive: true,
+      );
+
+      expect(entries, hasLength(2));
+      expect(entries[0].courseCode, 'ENGLISH');
+      expect(entries[0].isGraded, isTrue);
+      expect(entries[0].totalMarks, 80.0);
+      expect(entries[0].gpa, 4.0);
+      expect(entries[0].letterGrade, 'A+');
+
+      expect(entries[1].courseCode, 'HIST-101');
+      expect(entries[1].isGraded, isFalse);
+      expect(entries[1].letterGrade, 'Draft (Not Submitted)');
+
+      final gradedOnly = entries.where((e) => e.isGraded).toList();
+      final summary = GradingEngine.calculateUgcCgpa(gradedOnly);
+      expect(summary.finalGpa, 4.0);
+      expect(summary.letterGrade, 'A+');
+      expect(summary.isPass, isTrue);
+    });
+
+    test('AdminSystemSettingsData resolves canonical format IDs matching Web', () {
+      const settings = AdminSystemSettingsData(
+        activeStudentIdFormatId: 'std-dept-yy-seq4',
+      );
+      final fmt = settings.resolveActiveAcademicIdFormat('student');
+      expect(fmt.pattern, '{DEPT}-{YY}-{SEQ4}');
+      expect(
+        AcademicIdFormatItem.renderAcademicIdFromPattern(
+          fmt.pattern,
+          'CSE',
+          1001,
+          year: 2026,
+        ),
+        'CSE-26-1001',
+      );
+
+      // Legacy alias compatibility
+      const legacy = AdminSystemSettingsData(
+        activeStudentIdFormatId: 'stu-bd-dash',
+      );
+      expect(
+        legacy.resolveActiveAcademicIdFormat('student').id,
+        'std-yy-dept-seq4',
+      );
+    });
+
+    test('AdminPromotionScreen.allocatePromotionRolls skips occupiedTargetRolls and nulls retained/graduated', () {
+      final rolls = AdminPromotionScreen.allocatePromotionRolls(
+        currentRolls: const [1, 2, 223380],
+        isRetainedList: const [false, false, true],
+        isGraduating: false,
+        autoMeritRoll: true,
+        occupiedTargetRolls: const [1, 223380],
+      );
+      expect(rolls, [2, 3, isNull]);
+
+      final nonMerit = AdminPromotionScreen.allocatePromotionRolls(
+        currentRolls: const [1, 2],
+        isRetainedList: const [false, false],
+        isGraduating: false,
+        autoMeritRoll: false,
+        occupiedTargetRolls: const [1],
+      );
+      expect(nonMerit, [2, 3]);
+
+      final graduated = AdminPromotionScreen.allocatePromotionRolls(
+        currentRolls: const [1],
+        isRetainedList: const [false],
+        isGraduating: true,
+        autoMeritRoll: true,
+        occupiedTargetRolls: const [1],
+      );
+      expect(graduated, [isNull]);
     });
   });
 }

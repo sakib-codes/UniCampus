@@ -365,7 +365,11 @@ class _GradebookScreenState extends State<GradebookScreen> {
           'student_id': sid,
           'student_profile_id': p.id,
           'student_name': p.name,
-          'department_id': user.departmentId ?? p.departmentId,
+          'department_id': (p.departmentId != null &&
+                  p.departmentId!.trim().isNotEmpty)
+              ? p.departmentId
+              : (activeSubject?['department_id']?.toString() ??
+                  user.departmentId),
           'semester_name':
               (p.semesterName != null && p.semesterName!.trim().isNotEmpty)
                   ? p.semesterName!.trim()
@@ -587,6 +591,10 @@ class _GradebookScreenState extends State<GradebookScreen> {
       final batch = _rows
           .map((r) => <String, dynamic>{
                 ...r,
+                if ((r['department_id'] ?? '').toString().trim().isEmpty &&
+                    user.departmentId != null &&
+                    user.departmentId!.trim().isNotEmpty)
+                  'department_id': user.departmentId,
                 'course_code': _selectedCourse,
                 'course_title': _courseTitle,
                 if (_selectedExamTermId != null)

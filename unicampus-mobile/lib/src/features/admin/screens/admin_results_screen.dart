@@ -143,6 +143,224 @@ class AdminResultsScreen extends StatefulWidget {
     return lines.join('\n');
   }
 
+  static String _normCourseCode(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return '';
+    final normalized = AdvisingEngine.normalizeCourseCode(cleaned);
+    return normalized.isNotEmpty ? normalized : cleaned.toUpperCase();
+  }
+
+  static double _parseSubjectCredit(
+    Map<String, dynamic>? gradeRow,
+    Map<String, dynamic>? subjectMeta,
+  ) {
+    final rawGrade = gradeRow?['credits'];
+    if (rawGrade != null) {
+      final parsed = rawGrade is num
+          ? rawGrade.toDouble()
+          : double.tryParse(rawGrade.toString());
+      if (parsed != null && parsed.isFinite && parsed >= 0) {
+        return parsed;
+      }
+    }
+    final rawSub = subjectMeta?['credit'];
+    if (rawSub != null) {
+      final parsed = rawSub is num
+          ? rawSub.toDouble()
+          : double.tryParse(rawSub.toString());
+      if (parsed != null && parsed.isFinite && parsed >= 0) {
+        return parsed;
+      }
+    }
+    return 3.0;
+  }
+
+  static BdSubjectScoreEntry _entryFromGradeRow(
+    Map<String, dynamic> gradeRow, {
+    required String displayCode,
+    required String displayTitle,
+    required double credits,
+    required bool defaultOptional,
+    required String scale,
+    required bool isLive,
+  }) {
+    final isSubmitted = gradeRow['is_submitted'] == true;
+    final rawTotal = gradeRow['total'];
+    final total = GradingEngine.sanitizeFinite(
+      rawTotal is num
+          ? rawTotal.toDouble()
+          : double.tryParse(rawTotal?.toString() ?? '') ?? 0.0,
+    );
+
+    if (isLive && !isSubmitted) {
+      return BdSubjectScoreEntry(
+        courseCode: displayCode,
+        courseTitle: displayTitle,
+        totalMarks: 0.0,
+        gpa: 0.0,
+        letterGrade: total > 0 ? 'Draft (Not Submitted)' : 'Not Graded',
+        isOptionalSubject:
+            gradeRow['is_optional_subject'] == true || defaultOptional,
+        passedComponents: false,
+        isGraded: false,
+        credits: credits,
+      );
+    }
+
+    final cqOk = gradeRow['cq_passed'] != false;
+    final mcqOk = gradeRow['mcq_passed'] != false;
+    final pracOk = gradeRow['practical_passed'] != false;
+    final compOk = cqOk && mcqOk && pracOk;
+    final calc = GradingEngine.calculateGradeByScale(total, scale: scale);
+    final rawGpa = gradeRow['gpa'];
+    final parsedGpa = rawGpa is num
+        ? GradingEngine.sanitizeFinite(rawGpa.toDouble())
+        : (double.tryParse(rawGpa?.toString() ?? '') ?? calc.gpa);
+    final effectiveGpa = compOk ? parsedGpa : 0.0;
+    final letter = compOk
+        ? (gradeRow['letter_grade']?.toString() ?? calc.letterGrade)
+        : 'F';
+
+    return BdSubjectScoreEntry(
+      courseCode: displayCode,
+      courseTitle: displayTitle,
+      totalMarks: total,
+      gpa: effectiveGpa,
+      letterGrade: letter,
+      isOptionalSubject:
+          gradeRow['is_optional_subject'] == true || defaultOptional,
+      passedComponents: compOk,
+      isGraded: true,
+      credits: credits,
+    );
+  }
+
+  /// Builds the full subject list for a student's tabulation & marksheet.
+  /// Keeps `termSubjects` first, then appends any additional cross-semester,
+  /// retake, or unmapped graded subjects for that student so submitted marks
+  /// never vanish when the subject's semester differs from the student's.
+  @visibleForTesting
+  static List<BdSubjectScoreEntry> buildStudentSubjectEntries({
+    required List<Map<String, dynamic>> termSubjects,
+    required List<Map<String, dynamic>> allDeptSubjects,
+    required List<Map<String, dynamic>> studentGrades,
+    String? studentReligion,
+    required String scale,
+    required bool isLive,
+  }) {
+    final seenCodes = <String>{};
+    final deptByCode = <String, Map<String, dynamic>>{};
+    for (final sub in allDeptSubjects) {
+      final key = _normCourseCode((sub['code'] ?? '').toString());
+      if (key.isNotEmpty) {
+        deptByCode.putIfAbsent(key, () => sub);
+      }
+    }
+
+    Map<String, dynamic>? findBestGrade(String normalizedCode) {
+      Map<String, dynamic>? fallback;
+      for (final g in studentGrades) {
+        if (_normCourseCode((g['course_code'] ?? '').toString()) !=
+            normalizedCode) {
+          continue;
+        }
+        if (g['is_submitted'] == true) return g;
+        fallback ??= g;
+      }
+      return fallback;
+    }
+
+    final entries = <BdSubjectScoreEntry>[];
+    for (final sub in termSubjects) {
+      final code = (sub['code'] ?? '').toString();
+      final norm = _normCourseCode(code);
+      if (norm.isNotEmpty) seenCodes.add(norm);
+      final rawTitle = (sub['title'] ?? code).toString();
+      final title =
+          GradingEngine.resolveReligionSubjectTitle(rawTitle, studentReligion);
+      final isOpt = sub['is_optional_subject'] == true;
+      final gradeRow = norm.isNotEmpty ? findBestGrade(norm) : null;
+      final credits = _parseSubjectCredit(gradeRow, sub);
+
+      if (gradeRow == null) {
+        entries.add(
+          BdSubjectScoreEntry(
+            courseCode: code,
+            courseTitle: title,
+            totalMarks: 0.0,
+            gpa: 0.0,
+            letterGrade: isLive ? 'Not Graded' : 'F',
+            isOptionalSubject: isOpt,
+            passedComponents: !isLive,
+            isGraded: false,
+            credits: credits,
+          ),
+        );
+      } else {
+        entries.add(
+          _entryFromGradeRow(
+            gradeRow,
+            displayCode: code,
+            displayTitle: title,
+            credits: credits,
+            defaultOptional: isOpt,
+            scale: scale,
+            isLive: isLive,
+          ),
+        );
+      }
+    }
+
+    // Append any extra graded subjects not present in `termSubjects`
+    final orderedGrades = <Map<String, dynamic>>[
+      ...studentGrades.where((g) => g['is_submitted'] == true),
+      ...studentGrades.where((g) => g['is_submitted'] != true),
+    ];
+    for (final g in orderedGrades) {
+      final rawCode = (g['course_code'] ?? '').toString();
+      final norm = _normCourseCode(rawCode);
+      if (norm.isEmpty || seenCodes.contains(norm)) continue;
+      seenCodes.add(norm);
+
+      final meta = deptByCode[norm];
+      final displayCode = (meta?['code'] ?? rawCode).toString();
+      final rawTitle = (meta?['title'] ??
+              (g['course_title']?.toString().trim().isNotEmpty == true
+                  ? g['course_title']
+                  : displayCode))
+          .toString();
+      final displayTitle =
+          GradingEngine.resolveReligionSubjectTitle(rawTitle, studentReligion);
+      final credits = _parseSubjectCredit(g, meta);
+      final defaultOpt = meta?['is_optional_subject'] == true;
+
+      final isSubmitted = g['is_submitted'] == true;
+      final rawTotal = g['total'];
+      final total = GradingEngine.sanitizeFinite(
+        rawTotal is num
+            ? rawTotal.toDouble()
+            : double.tryParse(rawTotal?.toString() ?? '') ?? 0.0,
+      );
+      if (isLive && !isSubmitted && total <= 0) {
+        continue;
+      }
+
+      entries.add(
+        _entryFromGradeRow(
+          g,
+          displayCode: displayCode,
+          displayTitle: displayTitle,
+          credits: credits,
+          defaultOptional: defaultOpt,
+          scale: scale,
+          isLive: isLive,
+        ),
+      );
+    }
+
+    return entries;
+  }
+
   @override
   State<AdminResultsScreen> createState() => _AdminResultsScreenState();
 }
@@ -269,10 +487,9 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode || supabase.client == null) return;
     try {
-      final rows = await supabase.fetchStudentGrades(
-        examTermId: _selectedExamTermId.isEmpty ? null : _selectedExamTermId,
-        departmentId: _selectedDeptId.isEmpty ? null : _selectedDeptId,
-      );
+      // Fetch without SQL departmentId/examTermId filter so rows saved by
+      // cross-department teachers or matched by exam_term_name are included.
+      final rows = await supabase.fetchStudentGrades();
       if (!mounted) return;
       setState(() => _grades = rows);
     } catch (_) {}
@@ -421,8 +638,11 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
       }
     }
 
-    final termSubjects = _subjects.where((sub) {
-      if (sub['department_id']?.toString() != deptId) return false;
+    final allDeptSubjects = _subjects
+        .where((sub) => sub['department_id']?.toString() == deptId)
+        .toList();
+
+    final termSubjects = allDeptSubjects.where((sub) {
       var semName = sub['semester_name']?.toString().trim();
       if (semName == null || semName.isEmpty) {
         final semId = sub['semester_id']?.toString();
@@ -438,93 +658,42 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
       return true;
     }).toList();
 
+    final activeTermNameLower =
+        (_activeExamTerm?.name ?? '').trim().toLowerCase();
+
     final rows = <TabulationStudentRow>[];
     for (final student in deptStudents) {
-      final sid = student.studentId ?? student.campusId;
-      final entries = <BdSubjectScoreEntry>[];
-      var gradedCount = 0;
+      final sid = (student.studentId ?? student.campusId).trim();
+      final sidLower = sid.toLowerCase();
+      final pidLower = student.id.trim().toLowerCase();
 
-      for (final sub in termSubjects) {
-        final code = (sub['code'] ?? '').toString();
-        final rawTitle = (sub['title'] ?? code).toString();
-        final title =
-            GradingEngine.resolveReligionSubjectTitle(rawTitle, student.religion);
-        final isOpt = sub['is_optional_subject'] == true;
-        final credits = GradingEngine.sanitizeFinite(
-          sub['credit'] is num
-              ? (sub['credit'] as num).toDouble()
-              : double.tryParse(sub['credit']?.toString() ?? '') ?? 3.0,
-          fallback: 3.0,
-        );
-
-        Map<String, dynamic>? gradeRow;
-        for (final g in _grades) {
-          final gSid = (g['student_id'] ?? '').toString();
-          final gPid = (g['student_profile_id'] ?? '').toString();
-          final gCode = (g['course_code'] ?? '').toString();
-          final gTerm = (g['exam_term_id'] ?? '').toString();
-          final sameStu = gSid == sid || (gPid.isNotEmpty && gPid == student.id);
-          final sameTerm = _selectedExamTermId.isEmpty ||
-              gTerm.isEmpty ||
-              gTerm == _selectedExamTermId;
-          if (sameStu && gCode == code && sameTerm) {
-            gradeRow = g;
-            break;
-          }
+      final studentGrades = _grades.where((g) {
+        final gSid = (g['student_id'] ?? '').toString().trim().toLowerCase();
+        final gPid =
+            (g['student_profile_id'] ?? '').toString().trim().toLowerCase();
+        final sameStu = (sidLower.isNotEmpty && gSid == sidLower) ||
+            (pidLower.isNotEmpty && gPid == pidLower);
+        if (!sameStu) return false;
+        if (_selectedExamTermId.isEmpty) return true;
+        final gTerm = (g['exam_term_id'] ?? '').toString().trim();
+        final gTermName =
+            (g['exam_term_name'] ?? '').toString().trim().toLowerCase();
+        if (gTerm.isNotEmpty) return gTerm == _selectedExamTermId;
+        if (activeTermNameLower.isNotEmpty && gTermName.isNotEmpty) {
+          return gTermName == activeTermNameLower;
         }
+        return false;
+      }).toList();
 
-        if (gradeRow == null) {
-          entries.add(
-            BdSubjectScoreEntry(
-              courseCode: code,
-              courseTitle: title,
-              totalMarks: 0.0,
-              gpa: 0.0,
-              letterGrade: isLive ? 'Not Graded' : 'F',
-              isOptionalSubject: isOpt,
-              passedComponents: !isLive,
-              isGraded: false,
-              credits: credits,
-            ),
-          );
-        } else {
-          gradedCount++;
-          final rawTotal = gradeRow['total'];
-          final total = GradingEngine.sanitizeFinite(
-            rawTotal is num
-                ? rawTotal.toDouble()
-                : double.tryParse(rawTotal?.toString() ?? '') ?? 0.0,
-          );
-          final cqOk = gradeRow['cq_passed'] != false;
-          final mcqOk = gradeRow['mcq_passed'] != false;
-          final pracOk = gradeRow['practical_passed'] != false;
-          final compOk = cqOk && mcqOk && pracOk;
-          final calc = GradingEngine.calculateGradeByScale(total, scale: scale);
-          final rawGpa = gradeRow['gpa'];
-          final parsedGpa = rawGpa is num
-              ? GradingEngine.sanitizeFinite(rawGpa.toDouble())
-              : calc.gpa;
-          final effectiveGpa = compOk ? parsedGpa : 0.0;
-          final letter = compOk
-              ? (gradeRow['letter_grade']?.toString() ?? calc.letterGrade)
-              : 'F';
-
-          entries.add(
-            BdSubjectScoreEntry(
-              courseCode: code,
-              courseTitle: title,
-              totalMarks: total,
-              gpa: effectiveGpa,
-              letterGrade: letter,
-              isOptionalSubject:
-                  gradeRow['is_optional_subject'] == true || isOpt,
-              passedComponents: compOk,
-              isGraded: true,
-              credits: credits,
-            ),
-          );
-        }
-      }
+      final entries = AdminResultsScreen.buildStudentSubjectEntries(
+        termSubjects: termSubjects,
+        allDeptSubjects: allDeptSubjects,
+        studentGrades: studentGrades,
+        studentReligion: student.religion,
+        scale: scale,
+        isLive: isLive,
+      );
+      final gradedCount = entries.where((e) => e.isGraded).length;
 
       final hasIncomplete =
           entries.isNotEmpty && GradingEngine.hasIncompleteCoverage(entries);

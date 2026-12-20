@@ -170,6 +170,7 @@ export default function AdvisingPage() {
       semesters,
       departmentId: student.departmentId,
       departmentCode: student.departmentCode,
+      semesterId: currentUser?.semester_id ?? undefined,
       semesterName: student.semester,
       effectiveMode: effectiveAdvisingState.effectiveMode,
       lockedCourseCodes: effectiveAdvisingState.lockedCourseCodes,

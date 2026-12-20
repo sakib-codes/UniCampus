@@ -5,7 +5,9 @@ import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
+import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
@@ -13,11 +15,13 @@ import '../utils/external_link_helper.dart';
 class MaterialsScreen extends StatefulWidget {
   final String? initialCourseCode;
   final String? initialTypeFilter;
+  final int? initialTab; // 0 = Syllabus & Lessons, 1 = Files & Slides
 
   const MaterialsScreen({
     super.key,
     this.initialCourseCode,
     this.initialTypeFilter,
+    this.initialTab,
   });
 
   @override
@@ -44,8 +48,15 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
   bool _isSearchFocused = false;
   String _searchQuery = '';
   List<CourseMaterial> _materials = [];
+  List<CourseLesson> _lessons = [];
+  List<Map<String, dynamic>> _deptSubjects = [];
+  int _activeTab = 1; // 0 = Syllabus & Lessons, 1 = Files & Slides
   bool _isLoading = false;
   String? _loadError;
+
+  static const List<String> _dayLabels = [
+    'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat',
+  ];
 
   static String _normCode(String raw) {
     final norm = AdvisingEngine.normalizeCourseCode(raw);
@@ -58,6 +69,8 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
   void initState() {
     super.initState();
     _searchFocusNode.addListener(_onSearchFocusChanged);
+    _activeTab = widget.initialTab ??
+        ((widget.initialTypeFilter?.trim().toLowerCase() == 'syllabus') ? 0 : 1);
     if (SupabaseService.instance.isLiveMode) {
       _loadLiveMaterials();
     } else {
@@ -120,14 +133,25 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
         });
         return;
       }
-      final rows = await supabase.fetchCourseMaterials(
-        departmentId: user.departmentId,
-      );
+      final results = await Future.wait([
+        supabase.fetchCourseMaterials(departmentId: user.departmentId),
+        supabase.fetchCourseLessons(departmentId: user.departmentId),
+        supabase.fetchSubjects(departmentId: user.departmentId),
+      ]);
       if (!mounted) return;
+      final rows = results[0];
+      final lessonRows = results[1];
+      final subjectRows = results[2];
       final loaded = rows.map(CourseMaterial.fromSupabase).toList();
+      final loadedLessons = lessonRows.map(CourseLesson.fromSupabase).toList();
       final codesByNorm = <String, String>{};
       for (final m in loaded) {
         final raw = m.courseCode.trim();
+        if (raw.isEmpty) continue;
+        codesByNorm.putIfAbsent(_normCode(raw), () => raw);
+      }
+      for (final s in subjectRows) {
+        final raw = SchemaNormalizer.subjectCode(s, normalize: false).trim();
         if (raw.isEmpty) continue;
         codesByNorm.putIfAbsent(_normCode(raw), () => raw);
       }
@@ -147,6 +171,8 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
       }
       setState(() {
         _materials = loaded;
+        _lessons = loadedLessons;
+        _deptSubjects = subjectRows;
         _courseFilters = ['All Courses', ...codes];
         _typeFilters = ['All Types', ...typesByLower.values];
         _applyInitialFilters();
@@ -302,6 +328,21 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // Top Mode Switcher: Syllabus & Lessons vs Files & Slides
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.md,
+                    AppSpacing.lg,
+                    0,
+                  ),
+                  child: UcSegmentedTabs(
+                    tabs: const ['Syllabus & Lessons', 'Files & Slides'],
+                    selectedIndex: _activeTab,
+                    onSelected: (idx) => setState(() => _activeTab = idx),
+                  ),
+                ),
+
                 // Search Input (clean pill surface with single brand focus border)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
@@ -368,15 +409,16 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
                 ),
                 const SizedBox(height: AppSpacing.xs),
 
-                // Level 2: Material Category Underline Tabs
-                _buildTypeTabStrip(
-                  colors,
-                  items: _typeFilters,
-                  selectedIndex: typeIdx,
-                  onSelected: (idx) {
-                    setState(() => _selectedTypeFilter = idx);
-                  },
-                ),
+                // Level 2: Material Category Underline Tabs (Files tab only)
+                if (_activeTab == 1)
+                  _buildTypeTabStrip(
+                    colors,
+                    items: _typeFilters,
+                    selectedIndex: typeIdx,
+                    onSelected: (idx) {
+                      setState(() => _selectedTypeFilter = idx);
+                    },
+                  ),
 
                 // Hide redundant "0 items · Clear filters" bar when the empty
                 // state already renders a primary "Show All Materials" CTA.
@@ -437,7 +479,24 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
             ),
           ),
 
-          // Resources SliverList
+          // Resources / Syllabus SliverList
+          if (_activeTab == 0)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.xs,
+                AppSpacing.lg,
+                AppSpacing.xxl,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: _buildSyllabusSection(
+                  colors,
+                  selectedCourseCode:
+                      courseIdx > 0 ? _courseFilters[courseIdx] : null,
+                ),
+              ),
+            )
+          else
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
             sliver: _isLoading && _materials.isEmpty
@@ -497,6 +556,225 @@ class _MaterialsScreenState extends State<MaterialsScreen> {
         ],
       ),
     ),
+    );
+  }
+
+  Widget _buildSyllabusSection(
+    AppColors colors, {
+    required String? selectedCourseCode,
+  }) {
+    final user = AuthController.instance.user;
+    final userSec = (user.sectionName ?? '')
+        .trim()
+        .toLowerCase()
+        .replaceFirst(RegExp(r'^section\s+'), '')
+        .replaceFirst(RegExp(r'^sec\.?\s*'), '');
+
+    final query = _searchQuery.trim().toLowerCase();
+    final subjectMap = <String, Map<String, dynamic>>{};
+    for (final s in _deptSubjects) {
+      final code = SchemaNormalizer.subjectCode(s, normalize: false).trim();
+      if (code.isNotEmpty) {
+        subjectMap[_normCode(code)] = s;
+      }
+    }
+    for (final l in _lessons) {
+      subjectMap.putIfAbsent(
+        _normCode(l.courseCode),
+        () => <String, dynamic>{
+          'code': l.courseCode,
+          'title': l.courseTitle,
+          'assigned_teacher_name': l.teacherName,
+        },
+      );
+    }
+
+    final visibleEntries = subjectMap.entries.where((e) {
+      final code = SchemaNormalizer.subjectCode(e.value, normalize: false);
+      final title = SchemaNormalizer.subjectTitle(e.value, fallback: code);
+      if (selectedCourseCode != null && !_sameCourse(code, selectedCourseCode)) {
+        return false;
+      }
+      if (query.isNotEmpty &&
+          !code.toLowerCase().contains(query) &&
+          !title.toLowerCase().contains(query)) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    if (visibleEntries.isEmpty) {
+      return UcEmptyState(
+        icon: Icons.menu_book_outlined,
+        title: 'No syllabus subjects yet',
+        subtitle:
+            'Once your admin assigns subjects and teachers post lesson plans, they will appear here automatically.',
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: visibleEntries.map((entry) {
+        final s = entry.value;
+        final code = SchemaNormalizer.subjectCode(s, normalize: false);
+        final title = SchemaNormalizer.subjectTitle(s, fallback: code);
+        final teacher = (s['assigned_teacher_name'] ?? 'Assigned Faculty').toString();
+        final isOptional = s['is_optional_subject'] == true;
+        final courseLessons = _lessons.where((l) {
+          if (!_sameCourse(l.courseCode, code)) return false;
+          if (userSec.isEmpty) return true;
+          final lSec = l.section
+              .trim()
+              .toLowerCase()
+              .replaceFirst(RegExp(r'^section\s+'), '')
+              .replaceFirst(RegExp(r'^sec\.?\s*'), '');
+          return lSec.isEmpty ||
+              lSec == 'all' ||
+              lSec == 'general' ||
+              lSec == userSec;
+        }).toList()
+          ..sort((a, b) => a.lessonNumber.compareTo(b.lessonNumber));
+
+        final completed =
+            courseLessons.where((l) => l.status == 'completed').length;
+
+        return Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.md),
+          child: UcCard(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    UcBadge(label: code, variant: UcBadgeVariant.brand),
+                    UcBadge(
+                      label: isOptional ? 'Optional / 4th' : 'Compulsory',
+                      variant: isOptional
+                          ? UcBadgeVariant.warning
+                          : UcBadgeVariant.neutral,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: colors.fg,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  courseLessons.isNotEmpty
+                      ? '$teacher • $completed/${courseLessons.length} completed'
+                      : teacher,
+                  style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                if (courseLessons.isEmpty)
+                  Text(
+                    'No day-wise lessons posted by your teacher yet.',
+                    style: TextStyle(fontSize: 12, color: colors.fgSubtle),
+                  )
+                else
+                  ...courseLessons.map((lesson) {
+                    final variant = lesson.status == 'completed'
+                        ? UcBadgeVariant.success
+                        : lesson.status == 'in_progress'
+                            ? UcBadgeVariant.warning
+                            : UcBadgeVariant.neutral;
+                    return Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.all(AppSpacing.sm),
+                      decoration: BoxDecoration(
+                        color: colors.surface2,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        border: Border.all(color: colors.line),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                'Lesson ${lesson.lessonNumber}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.brand,
+                                ),
+                              ),
+                              UcBadge(
+                                label: lesson.status == 'completed'
+                                    ? 'Done'
+                                    : lesson.status == 'in_progress'
+                                        ? 'Active'
+                                        : 'Planned',
+                                variant: variant,
+                              ),
+                              if (lesson.dayOfWeek != null ||
+                                  (lesson.scheduledDate?.isNotEmpty ?? false))
+                                Text(
+                                  [
+                                    if (lesson.dayOfWeek != null)
+                                      _dayLabels[lesson.dayOfWeek!.clamp(0, 6)],
+                                    if (lesson.scheduledDate?.isNotEmpty ?? false)
+                                      lesson.scheduledDate!,
+                                  ].join(' · '),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: colors.fgMuted,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            lesson.moduleTitle,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: colors.fg,
+                            ),
+                          ),
+                          if (lesson.topics.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              lesson.topics,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.fgMuted,
+                              ),
+                            ),
+                          ],
+                          if (lesson.homeworkOrNotes?.isNotEmpty ?? false) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Notes: ${lesson.homeworkOrNotes}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: colors.fg,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          ),
+        );
+      }).toList(),
     );
   }
 

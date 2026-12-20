@@ -362,6 +362,68 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
     );
   }
 
+  Future<void> _applyActiveFormatToExisting(String role) async {
+    final activeFormat = _settings.resolveActiveAcademicIdFormat(role);
+    final roleLabel = role == 'teacher' ? 'faculty' : 'student';
+    final sample = AcademicIdFormatItem.renderAcademicIdFromPattern(
+      activeFormat.pattern,
+      'CSE',
+      activeFormat.startSeq,
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Update Existing ${role == 'teacher' ? 'Faculty' : 'Student'} IDs?'),
+        content: Text(
+          'This will save your current settings and re-format all existing $roleLabel IDs using "${activeFormat.name}" (e.g. $sample).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Apply'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final supabase = SupabaseService.instance;
+    if (!supabase.isLiveMode || supabase.client == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Active $roleLabel format set to ${activeFormat.pattern} (Demo Mode).',
+          ),
+        ),
+      );
+      return;
+    }
+
+    await _saveSettings();
+    if (!mounted) return;
+    setState(() => _isSaving = true);
+    try {
+      final result = await supabase.reformatExistingAcademicIds(role, activeFormat);
+      if (!mounted) return;
+      final msg = result.failed > 0
+          ? 'Updated ${result.updated} $roleLabel IDs (${result.failed} failed).'
+          : 'Updated ${result.updated} $roleLabel IDs${result.sample != null ? ' (e.g. ${result.sample})' : ''}.';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to update IDs: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
   Future<void> _saveSettings() async {
     final parsedTimeout =
         int.tryParse(_timeoutCtrl.text.trim()) ?? _settings.sessionTimeoutMinutes;
@@ -830,6 +892,18 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> {
           height: 44,
           variant: UcButtonVariant.outline,
           onPressed: _openAddIdFormatSheet,
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        UcButton(
+          label: _idRoleTab == 'teacher'
+              ? 'Apply Active Format to Existing Faculty'
+              : 'Apply Active Format to Existing Students',
+          height: 44,
+          variant: UcButtonVariant.secondary,
+          isLoading: _isSaving,
+          onPressed: _isSaving
+              ? null
+              : () => _applyActiveFormatToExisting(_idRoleTab),
         ),
         const SizedBox(height: AppSpacing.md),
         ...roleFormats.map((fmt) {

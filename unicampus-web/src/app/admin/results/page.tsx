@@ -27,26 +27,22 @@ import {
   BD_ERP_UPDATED_EVENT,
 } from "@/lib/services/bdEducationService";
 import {
-  calculateGradeByScale,
   rankTabulationStudents,
-  resolveReligionSubjectTitle,
-  type BdSubjectScoreEntry,
 } from "@/lib/gradingEngine";
 import { resolveEffectiveGradingScale } from "@/lib/academicPrograms";
-import { evaluateTabulationStudent } from "@/lib/tabulationUtils";
 import {
-  isUuid,
+  buildStudentTabulationSubjects,
+  evaluateTabulationStudent,
+  type TabulationSubjectEntry,
+} from "@/lib/tabulationUtils";
+import { getSupabaseClient } from "@/lib/supabase/client";
+import {
   supabaseSyncBridge,
   type SyncStudentGradeRow,
 } from "@/lib/supabase/syncBridge";
 import { useInstitutionBranding } from "@/hooks/useInstitutionBranding";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { ExamTerm, ExamTermType } from "@/types/admin";
-
-interface TabulationSubjectEntry extends BdSubjectScoreEntry {
-  credits: number;
-  isGraded: boolean;
-}
 
 interface TabulationStudentRow {
   profileId: string;
@@ -107,11 +103,30 @@ export default function AdminResultsPage() {
     const bump = () => setTick((t) => t + 1);
     window.addEventListener(BD_ERP_UPDATED_EVENT, bump);
     window.addEventListener("unicampus:grades-updated", bump);
+
+    const client = isDemoMode ? null : getSupabaseClient();
+    const gradesChannel = client
+      ? client
+          .channel("admin-results-grades-sync")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "student_grades" },
+            () => {
+              supabaseSyncBridge.invalidate("grades:");
+              setTick((t) => t + 1);
+            }
+          )
+          .subscribe()
+      : null;
+
     return () => {
       window.removeEventListener(BD_ERP_UPDATED_EVENT, bump);
       window.removeEventListener("unicampus:grades-updated", bump);
+      if (client && gradesChannel) {
+        void client.removeChannel(gradesChannel);
+      }
     };
-  }, []);
+  }, [isDemoMode]);
 
   const branding = useInstitutionBranding();
   const lockedDeptId = isDeptAdmin ? currentUser?.department_id || null : null;
@@ -145,10 +160,23 @@ export default function AdminResultsPage() {
     return adminService.getDepartmentTermLabels(activeDeptId);
   }, [activeDeptId, tick]);
 
-  const activeTermName =
-    selectedTermName && termLabels.includes(selectedTermName)
-      ? selectedTermName
-      : termLabels[0] || "";
+  const activeTermName = useMemo(() => {
+    void tick;
+    if (selectedTermName && termLabels.includes(selectedTermName)) {
+      return selectedTermName;
+    }
+    const profiles = adminService.getProfiles();
+    const withStudents = termLabels.find((label) =>
+      profiles.some(
+        (p) =>
+          p.role === "student" &&
+          p.is_approved &&
+          (!activeDeptId || p.department_id === activeDeptId) &&
+          p.semester_name?.trim().toLowerCase() === label.trim().toLowerCase()
+      )
+    );
+    return withStudents || termLabels[0] || "";
+  }, [activeDeptId, selectedTermName, termLabels, tick]);
 
   const examTerms = useMemo<ExamTerm[]>(() => {
     void tick;
@@ -177,9 +205,9 @@ export default function AdminResultsPage() {
         return;
       }
 
-      const grades = await supabaseSyncBridge.fetchStudentGrades(
-        activeExamId && isUuid(activeExamId) ? { examTermId: activeExamId } : undefined
-      );
+      // Fetch without SQL examTermId restriction so rows matched by exam_term_name
+      // (when exam_term_id is null) or cross-department teachers are included.
+      const grades = await supabaseSyncBridge.fetchStudentGrades();
       if (active) setLiveGrades(grades);
     };
     void loadGrades();
@@ -190,30 +218,42 @@ export default function AdminResultsPage() {
 
   const gradingScale = resolveEffectiveGradingScale(parentProgram);
 
+  const allDeptSubjects = useMemo(() => {
+    void tick;
+    if (!activeDeptId) return [];
+    return adminService.getSubjects(activeDeptId);
+  }, [activeDeptId, tick]);
+
   const termSubjects = useMemo(() => {
     void tick;
     if (!activeDeptId) return [];
     const sems = adminService.getSemesters(activeDeptId);
     const semMap = new Map(sems.map((s) => [s.id, s.name]));
-    return adminService
-      .getSubjects(activeDeptId)
-      .filter((s) => !activeTermName || semMap.get(s.semester_id) === activeTermName);
-  }, [activeDeptId, activeTermName, tick]);
+    return allDeptSubjects.filter(
+      (s) => !activeTermName || semMap.get(s.semester_id) === activeTermName
+    );
+  }, [activeDeptId, activeTermName, allDeptSubjects, tick]);
 
   const tabulationRows = useMemo<TabulationStudentRow[]>(() => {
     void tick;
     if (isDeptAdmin && !activeDeptId) return [];
     const termFilteredGrades = liveGrades.filter((g) => {
-      if (activeDeptId && g.departmentId && g.departmentId !== activeDeptId) {
-        return false;
-      }
       if (!activeExam) return true;
-      if (g.examTermId) return g.examTermId === activeExam.id;
-      if (g.examTermName) {
-        return (
-          g.examTermName.trim().toLowerCase() ===
+      if (g.examTermId && g.examTermId === activeExam.id) return true;
+      if (
+        !g.examTermId &&
+        g.examTermName &&
+        g.examTermName.trim().toLowerCase() ===
           activeExam.name.trim().toLowerCase()
-        );
+      ) {
+        return true;
+      }
+      if (
+        g.examTermName &&
+        g.examTermName.trim().toLowerCase() ===
+          activeExam.name.trim().toLowerCase()
+      ) {
+        return g.examTermId === activeExam.id || !g.examTermId;
       }
       return false;
     });
@@ -269,76 +309,17 @@ export default function AdminResultsPage() {
         ...(gradesByStudent.get(pidKey) || []),
       ].filter((row, index, arr) => arr.indexOf(row) === index);
 
-      const subjectScores: TabulationSubjectEntry[] = termSubjects.map((sub, sIdx) => {
-        const matched = studentGrades.find(
-          (g) => g.courseCode.toUpperCase() === sub.code.toUpperCase()
-        );
-        const resolvedCredits =
-          matched &&
-          typeof matched.credits === "number" &&
-          Number.isFinite(matched.credits) &&
-          matched.credits >= 0
-            ? matched.credits
-            : typeof sub.credit === "number" &&
-                Number.isFinite(sub.credit) &&
-                sub.credit >= 0
-              ? sub.credit
-              : 3;
-
-        if (isDemoMode) {
-          const total = matched ? matched.total : 72 + ((idx * 7 + sIdx * 5) % 24);
-          const calc = calculateGradeByScale(total, gradingScale);
-          const gpa = matched ? matched.gpa : calc.gpa;
-          return {
-            courseCode: sub.code,
-            courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
-            totalMarks: total,
-            gpa,
-            credits: resolvedCredits,
-            letterGrade: matched ? matched.letterGrade : calc.letterGrade,
-            isOptionalSubject: Boolean(sub.is_optional_subject),
-            passedComponents:
-              gpa > 0 &&
-              matched?.cqPassed !== false &&
-              matched?.mcqPassed !== false &&
-              matched?.practicalPassed !== false,
-            isGraded: true,
-          };
+      const subjectScores: TabulationSubjectEntry[] = buildStudentTabulationSubjects(
+        termSubjects,
+        allDeptSubjects,
+        studentGrades,
+        {
+          studentReligion: st.religion,
+          gradingScale,
+          isDemoMode,
+          studentIndex: idx,
         }
-
-        if (!matched || !matched.isSubmitted) {
-          return {
-            courseCode: sub.code,
-            courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
-            totalMarks: 0,
-            gpa: 0,
-            credits: resolvedCredits,
-            letterGrade:
-              matched && !matched.isSubmitted && matched.total > 0
-                ? "Draft (Not Submitted)"
-                : "Not Graded",
-            isOptionalSubject: Boolean(sub.is_optional_subject),
-            passedComponents: false,
-            isGraded: false,
-          };
-        }
-
-        return {
-          courseCode: sub.code,
-          courseTitle: resolveReligionSubjectTitle(sub.title, st.religion),
-          totalMarks: matched.total,
-          gpa: matched.gpa,
-          credits: resolvedCredits,
-          letterGrade: matched.letterGrade,
-          isOptionalSubject: Boolean(matched.isOptionalSubject ?? sub.is_optional_subject),
-          passedComponents:
-            matched.gpa > 0 &&
-            matched.cqPassed !== false &&
-            matched.mcqPassed !== false &&
-            matched.practicalPassed !== false,
-          isGraded: true,
-        };
-      });
+      );
 
       const gradedSubjects = subjectScores.filter((s) => s.isGraded);
       if (!isDemoMode && gradedSubjects.length === 0) {
@@ -388,7 +369,7 @@ export default function AdminResultsPage() {
     });
 
     return rankTabulationStudents(built);
-  }, [activeDeptId, activeExam, activeTermName, gradingScale, isDemoMode, isDeptAdmin, liveGrades, termSubjects, tick]);
+  }, [activeDeptId, activeExam, activeTermName, allDeptSubjects, gradingScale, isDemoMode, isDeptAdmin, liveGrades, termSubjects, tick]);
 
   const stats = useMemo(() => {
     const evaluated = isDemoMode

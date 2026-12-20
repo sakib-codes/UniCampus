@@ -325,10 +325,14 @@ export function MoreSheet({
 
               <button
                 type="button"
-                onClick={() => {
-                  logout();
+                onClick={async () => {
                   onClose();
-                  router.push("/login");
+                  await logout();
+                  if (!isDemoMode && typeof window !== "undefined") {
+                    window.location.replace("/login");
+                  } else {
+                    router.replace("/login");
+                  }
                 }}
                 className="w-full flex items-center gap-3 px-3 min-h-[44px] rounded-xl text-[15px] font-medium text-danger hover:bg-danger-light transition-colors cursor-pointer"
               >

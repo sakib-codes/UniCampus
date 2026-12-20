@@ -654,11 +654,24 @@ export default function TeacherGradesPage() {
         : selectedSemester.trim() || "1st Semester";
       const normalizedExamTermId =
         activeExamTerm && isUuid(activeExamTerm.id) ? activeExamTerm.id : null;
-      const syncRows: SyncStudentGradeRow[] = entries.map((r) => ({
-        studentId: r.studentId,
-        studentProfileId: r.id,
-        studentName: r.name,
-        departmentId: faculty.departmentId || null,
+      const allProfiles = adminService.getProfiles();
+      const syncRows: SyncStudentGradeRow[] = entries.map((r) => {
+        const studentProfile = allProfiles.find(
+          (p) =>
+            p.id === r.id ||
+            (r.studentId &&
+              p.student_id?.trim().toLowerCase() ===
+                r.studentId.trim().toLowerCase())
+        );
+        return {
+          studentId: r.studentId,
+          studentProfileId: r.id,
+          studentName: r.name,
+          departmentId:
+            studentProfile?.department_id ||
+            subjectObj?.department_id ||
+            faculty.departmentId ||
+            null,
         semesterName: resolvedTermName,
         courseCode: activeCourseCode,
         courseTitle: subjectObj?.title || activeCourseTitle,
@@ -690,9 +703,10 @@ export default function TeacherGradesPage() {
         examTermName: activeExamTerm?.name ?? null,
         isOptionalSubject: Boolean(subjectObj?.is_optional_subject),
         cqPassed: r.cqPassed ?? true,
-        mcqPassed: r.mcqPassed ?? true,
-        practicalPassed: r.practicalPassed ?? true,
-      }));
+          mcqPassed: r.mcqPassed ?? true,
+          practicalPassed: r.practicalPassed ?? true,
+        };
+      });
 
       try {
         localStorage.setItem(

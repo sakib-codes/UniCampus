@@ -196,6 +196,30 @@ function parseTimeMinutes(hhmm: string): number {
 /**
  * Builds dynamic Course Advising Offerings from live Supabase subjects & routines
  */
+export function matchesSemesterLoose(
+  subjectSemesterId: string | undefined,
+  subjectSemesterName: string | undefined,
+  targetSemesterId: string | undefined,
+  targetSemesterName: string | undefined
+): boolean {
+  const tId = (targetSemesterId || "").trim();
+  const sId = (subjectSemesterId || "").trim();
+  if (tId && sId && tId === sId) return true;
+
+  const tName = (targetSemesterName || "").trim().toLowerCase();
+  const sName = (subjectSemesterName || "").trim().toLowerCase();
+  if (!tName || !sName) return false;
+  if (tName === sName) return true;
+
+  const tTokens = tName.split(/\s+/).filter(Boolean);
+  const sTokens = sName.split(/\s+/).filter(Boolean);
+  if (tTokens.length === 0 || sTokens.length === 0) return false;
+  // Match "1st" <-> "1st Semester", "class 9" <-> "class 9 (science)"
+  if (tTokens[0] === sTokens[0] && /\d/.test(tTokens[0])) return true;
+  if (sName.startsWith(tName) || tName.startsWith(sName)) return true;
+  return false;
+}
+
 export function buildLiveAdvisingOfferings(options: {
   subjects: Subject[];
   routines: ClassRoutine[];
@@ -203,6 +227,7 @@ export function buildLiveAdvisingOfferings(options: {
   semesters?: Semester[];
   departmentId?: string;
   departmentCode?: string;
+  semesterId?: string;
   semesterName?: string;
   effectiveMode?: CreditMode;
   lockedCourseCodes?: readonly string[];
@@ -219,6 +244,7 @@ export function buildLiveAdvisingOfferings(options: {
     semesters = [],
     departmentId,
     departmentCode,
+    semesterId,
     semesterName,
     effectiveMode,
     lockedCourseCodes,
@@ -264,12 +290,17 @@ export function buildLiveAdvisingOfferings(options: {
   });
 
   const pool = deptSubjects.length > 0 ? deptSubjects : subjects;
-  const semFiltered = semesterName
-    ? pool.filter((s) => {
-        const sName = semMap.get(s.semester_id);
-        return sName === semesterName;
-      })
-    : [];
+  const semFiltered =
+    semesterId || semesterName
+      ? pool.filter((s) =>
+          matchesSemesterLoose(
+            s.semester_id,
+            semMap.get(s.semester_id),
+            semesterId,
+            semesterName
+          )
+        )
+      : [];
 
   const finalSubjects = semFiltered.length > 0 ? semFiltered : pool;
 

@@ -3,13 +3,14 @@ import 'dart:math';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import '../../../core/i18n.dart';
+import '../../../core/models/mock_data.dart';
 import '../../../core/models/user_role.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_academic_id_card.dart';
 import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_avatar_crop_screen.dart';
+import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
@@ -19,6 +20,7 @@ import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
 import 'id_card_request_screen.dart';
+import 'materials_screen.dart';
 import 'student_attendance_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -38,6 +40,8 @@ class _ProfileScreenState extends State<ProfileScreen>
   bool _isUploadingDoc = false;
   List<Map<String, dynamic>> _affiliations = [];
   List<Map<String, dynamic>> _academicDocs = [];
+  List<Map<String, dynamic>> _enrolledSubjects = [];
+  String _gradingScale = 'cgpa_4';
   String? _liveAdvisorName;
   String? _assetsError;
   int _attPresentCount = 0;
@@ -90,14 +94,68 @@ class _ProfileScreenState extends State<ProfileScreen>
       ]);
       List<Map<String, dynamic>> attRecords = const [];
       List<Map<String, dynamic>> liveSessions = const [];
+      List<Map<String, dynamic>> deptSubjects = const [];
+      String resolvedScale = 'cgpa_4';
       if (user.role != UserRole.admin) {
         try {
           final attResults = await Future.wait<List<Map<String, dynamic>>>([
             supabase.fetchAttendanceRecords(studentProfileId: uid),
             supabase.fetchAttendanceSessions(activeOnly: true),
+            supabase.fetchSubjects(departmentId: user.departmentId),
+            supabase.fetchSemesters(),
+            supabase.fetchAcademicPrograms(activeOnly: false),
           ]);
           attRecords = attResults[0];
           liveSessions = attResults[1];
+          final allDeptSubjects = attResults[2];
+          final semesters = attResults[3];
+          final programs = attResults[4];
+          final semNameById = <String, String>{
+            for (final s in semesters)
+              if (s['id'] != null && s['name'] != null)
+                s['id'].toString(): s['name'].toString(),
+          };
+          final termFiltered = allDeptSubjects.where((s) {
+            final sid = s['semester_id']?.toString() ?? '';
+            if (user.semesterId != null &&
+                user.semesterId!.isNotEmpty &&
+                sid == user.semesterId) {
+              return true;
+            }
+            final sName =
+                (semNameById[sid] ?? s['semester_name']?.toString() ?? '')
+                    .trim()
+                    .toLowerCase();
+            final targetSem = (user.semesterName ?? '').trim().toLowerCase();
+            if (targetSem.isEmpty || sName.isEmpty) return true;
+            if (sName == targetSem) return true;
+            final tTok = targetSem.split(RegExp(r'\s+')).first;
+            final sTok = sName.split(RegExp(r'\s+')).first;
+            if (tTok == sTok && RegExp(r'\d').hasMatch(tTok)) return true;
+            return sName.startsWith(targetSem) || targetSem.startsWith(sName);
+          }).toList();
+          deptSubjects = termFiltered.isNotEmpty ? termFiltered : allDeptSubjects;
+
+          final deptsList = List<Map<String, dynamic>>.from(results[2] as List);
+          Map<String, dynamic>? matchedDept;
+          for (final d in deptsList) {
+            if ((user.departmentId != null &&
+                    d['id']?.toString() == user.departmentId) ||
+                (user.departmentCode != null &&
+                    d['code']?.toString() == user.departmentCode)) {
+              matchedDept = d;
+              break;
+            }
+          }
+          final matchedProg = AdvisingEngine.resolveStudentProgram(
+            programs,
+            userProgramId: user.programId,
+            department: matchedDept,
+          );
+          resolvedScale = resolveEffectiveGradingScaleFromMap(
+            program: matchedProg,
+            department: matchedDept,
+          );
         } catch (_) {}
       }
       int attTotal = 0;
@@ -143,6 +201,8 @@ class _ProfileScreenState extends State<ProfileScreen>
       setState(() {
         _affiliations = List<Map<String, dynamic>>.from(results[0] as List);
         _academicDocs = List<Map<String, dynamic>>.from(results[1] as List);
+        _enrolledSubjects = deptSubjects;
+        _gradingScale = resolvedScale;
         _attPresentCount = attPresent;
         _attTotalCount = attTotal;
         _liveSessionCount = liveSessions.where((s) => s['is_live'] == true).length;
@@ -505,6 +565,10 @@ class _ProfileScreenState extends State<ProfileScreen>
 
                     // Academic / Administrative Registry Information
                     _buildAcademicRegistryCard(colors, user),
+                    if (user.role == UserRole.student) ...[
+                      const SizedBox(height: AppSpacing.md),
+                      _buildEnrolledSubjectsCard(colors, user),
+                    ],
                     UcPersonalIdentitySection(user: user),
                     if (!isAdmin) UcParentsGuardianSection(user: user),
                     const SizedBox(height: AppSpacing.md),
@@ -703,6 +767,142 @@ class _ProfileScreenState extends State<ProfileScreen>
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEnrolledSubjectsCard(AppColors colors, UserProfile user) {
+    final isGpa5 = _gradingScale == 'gpa_5';
+    return UcCard(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Text(
+                AppLocale.pick('My Enrolled Subjects', 'আমার বিষয়সমূহ'),
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.1,
+                  color: colors.fg,
+                ),
+              ),
+              UcBadge(
+                label: isGpa5 ? 'BD GPA 5.00' : 'UGC CGPA 4.00',
+                variant: UcBadgeVariant.brand,
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          if (_enrolledSubjects.isEmpty)
+            Text(
+              'No subjects are listed for your department and term yet. Newly added curriculum subjects appear here automatically.',
+              style: TextStyle(fontSize: 12, color: colors.fgMuted),
+            )
+          else
+            ..._enrolledSubjects.asMap().entries.map((entry) {
+              final s = entry.value;
+              final code = SchemaNormalizer.subjectCode(s, normalize: false);
+              final rawTitle = SchemaNormalizer.subjectTitle(s, fallback: code);
+              final title =
+                  GradingEngine.resolveReligionSubjectTitle(rawTitle, user.religion);
+              final isOptional = s['is_optional_subject'] == true;
+              final teacher =
+                  (s['assigned_teacher_name'] ?? 'Assigned Faculty').toString();
+              final credit = SchemaNormalizer.credit(s, fallback: isGpa5 ? 0 : 3);
+              return Container(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                decoration: BoxDecoration(
+                  border: entry.key > 0
+                      ? Border(top: BorderSide(color: colors.line))
+                      : null,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          code,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: colors.brand,
+                          ),
+                        ),
+                        UcBadge(
+                          label: isOptional ? 'Optional / 4th' : 'Compulsory',
+                          variant: isOptional
+                              ? UcBadgeVariant.warning
+                              : UcBadgeVariant.neutral,
+                        ),
+                        if (!isGpa5 && credit > 0)
+                          Text(
+                            '${credit.toStringAsFixed(1)} Cr',
+                            style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            teacher,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                          ),
+                        ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => MaterialsScreen(
+                                  initialCourseCode: code,
+                                  initialTypeFilter: 'Syllabus',
+                                ),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.menu_book_outlined, size: 16),
+                          label: const Text(
+                            'Syllabus',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
         ],
       ),
     );

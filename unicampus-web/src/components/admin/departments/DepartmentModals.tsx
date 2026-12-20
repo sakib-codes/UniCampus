@@ -874,6 +874,20 @@ export function DepartmentModals({
 
           return (
               <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-brand-soft text-brand font-semibold">
+                    {isCurriculumSchoolOrCollege
+                      ? "BD Board GPA 5.00 · Separate 33% Pass & 4th Subject Bonus"
+                      : "UGC Uniform CGPA 4.00"}
+                  </span>
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-surface-2 text-fg-muted border border-line font-medium">
+                    {selectedCurriculumDept.effectiveCreditMode === "closed"
+                      ? "Fixed Syllabus (Auto-Enrolled)"
+                      : selectedCurriculumDept.effectiveCreditMode === "hybrid"
+                      ? "Hybrid (Locked Core + Open Electives)"
+                      : "Open Credit"}
+                  </span>
+                </div>
                 {onUpdateSemesterCount && isCurriculumSemesterBased && (
                   <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-2 border border-line">
                     <span className="text-xs font-semibold text-fg-muted">

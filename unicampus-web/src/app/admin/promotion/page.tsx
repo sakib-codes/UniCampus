@@ -310,6 +310,33 @@ export default function AdminPromotionPage() {
     [excludedIds, overrideIncludedIds]
   );
 
+  const profilesById = useMemo(() => {
+    void tick;
+    const map = new Map<string, ReturnType<typeof adminService.getProfiles>[number]>();
+    for (const p of adminService.getProfiles()) {
+      map.set(p.id, p);
+    }
+    return map;
+  }, [tick]);
+
+  const occupiedTargetRolls = useMemo(() => {
+    void tick;
+    if (!activeToTerm || activeToTerm === "Graduated") return [];
+    const candidateIds = new Set(candidates.map((c) => c.profileId));
+    const targetLower = activeToTerm.trim().toLowerCase();
+    const rolls: number[] = [];
+    for (const p of adminService.getProfiles()) {
+      if (p.role !== "student" || !p.is_approved) continue;
+      if (candidateIds.has(p.id)) continue;
+      if (activeDeptId && p.department_id !== activeDeptId) continue;
+      if (p.semester_name?.trim().toLowerCase() !== targetLower) continue;
+      if (typeof p.class_roll === "number" && Number.isInteger(p.class_roll) && p.class_roll > 0) {
+        rolls.push(p.class_roll);
+      }
+    }
+    return rolls;
+  }, [activeDeptId, activeToTerm, candidates, tick]);
+
   const promotionPlan = useMemo(
     () =>
       buildPromotionPlan(candidates, {
@@ -318,8 +345,17 @@ export default function AdminPromotionPage() {
         fromTerm: activeFromTerm,
         toTerm: activeToTerm,
         autoMeritRoll,
+        occupiedTargetRolls,
       }),
-    [activeDeptId, activeFromTerm, activeToTerm, autoMeritRoll, candidates, isCandidateSelected]
+    [
+      activeDeptId,
+      activeFromTerm,
+      activeToTerm,
+      autoMeritRoll,
+      candidates,
+      isCandidateSelected,
+      occupiedTargetRolls,
+    ]
   );
 
   const toggleStudent = (c: { profileId: string; isPass: boolean }) => {
@@ -659,29 +695,43 @@ export default function AdminPromotionPage() {
             <span>Recent Promotion History</span>
           </div>
           <div className="divide-y divide-line">
-            {history.slice(0, 8).map((rec) => (
-              <div
-                key={rec.id}
-                className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-              >
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
-                  <span className="font-semibold text-fg">{rec.student_name}</span>
-                  <span className="font-mono text-fg-muted">({rec.student_id})</span>
+            {history.slice(0, 8).map((rec) => {
+              const liveId =
+                profilesById.get(rec.student_profile_id)?.student_id || rec.student_id;
+              const isRetained = rec.status === "retained";
+              const isGraduated = rec.status === "graduated";
+              return (
+                <div
+                  key={rec.id}
+                  className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    {isRetained ? (
+                      <AlertTriangle className="w-4 h-4 text-warning shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+                    )}
+                    <span className="font-semibold text-fg">{rec.student_name}</span>
+                    <span className="font-mono text-fg-muted">({liveId})</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-fg-muted">
+                    <span>
+                      {rec.from_term} → <strong className="text-fg">{rec.to_term}</strong>
+                    </span>
+                    {isRetained ? (
+                      <Badge variant="warning">Retained</Badge>
+                    ) : isGraduated ? (
+                      <Badge variant="success">Graduated</Badge>
+                    ) : rec.to_roll ? (
+                      <Badge variant="brand">
+                        <Award className="w-3 h-3 mr-1 inline" />
+                        New Roll #{String(rec.to_roll).padStart(2, "0")}
+                      </Badge>
+                    ) : null}
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 text-fg-muted">
-                  <span>
-                    {rec.from_term} → <strong className="text-fg">{rec.to_term}</strong>
-                  </span>
-                  {rec.to_roll && (
-                    <Badge variant="brand">
-                      <Award className="w-3 h-3 mr-1 inline" />
-                      New Roll #{String(rec.to_roll).padStart(2, "0")}
-                    </Badge>
-                  )}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

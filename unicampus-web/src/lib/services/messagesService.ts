@@ -234,6 +234,9 @@ function profileToRoleLabel(p: Profile): string {
 
 class MessagesService {
   private realtimeUserId: string | null = null;
+  private dmChannel: ReturnType<
+    NonNullable<ReturnType<typeof getSupabaseClient>>["channel"]
+  > | null = null;
   private presenceChannel: ReturnType<
     NonNullable<ReturnType<typeof getSupabaseClient>>["channel"]
   > | null = null;
@@ -257,6 +260,49 @@ class MessagesService {
 
   getActiveChatPeerId(): string | null {
     return this.activeChatPeerId;
+  }
+
+  async disconnect(): Promise<void> {
+    if (this.remotePresenceGraceTimer) {
+      clearTimeout(this.remotePresenceGraceTimer);
+      this.remotePresenceGraceTimer = null;
+    }
+    const client = getSupabaseClient();
+    const presenceCh = this.presenceChannel;
+    const dmCh = this.dmChannel;
+    this.presenceChannel = null;
+    this.dmChannel = null;
+    this.realtimeUserId = null;
+    this.activeChatPeerId = null;
+    this.onlineUserIds = new Set();
+    this.lastSeenOnlineAt.clear();
+    this.pendingPinByPeer.clear();
+
+    if (client) {
+      if (presenceCh) {
+        try {
+          await presenceCh.untrack();
+        } catch {
+          // ignore offline untrack errors
+        }
+        try {
+          await client.removeChannel(presenceCh);
+        } catch {
+          // ignore
+        }
+      }
+      if (dmCh) {
+        try {
+          await client.removeChannel(dmCh);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(MESSAGES_UPDATED_EVENT));
+    }
   }
 
   private readLocal(userKey: string): Conversation[] | null {
@@ -596,8 +642,12 @@ class MessagesService {
     }
     const client = getSupabaseClient();
     if (!client) return;
+    if (this.dmChannel) {
+      void client.removeChannel(this.dmChannel);
+      this.dmChannel = null;
+    }
     this.realtimeUserId = currentUser.id;
-    client
+    this.dmChannel = client
       .channel(`unicampus-dm-${currentUser.id}`)
       .on(
         "postgres_changes",

@@ -310,6 +310,134 @@ class CourseMaterial {
   }
 }
 
+class CourseLesson {
+  final String id;
+  final String? departmentId;
+  final String? semesterName;
+  final String courseCode;
+  final String courseTitle;
+  final String section;
+  final String? teacherId;
+  final String teacherName;
+  final String? routineId;
+  final int lessonNumber;
+  final int? dayOfWeek;
+  final String? scheduledDate;
+  final String moduleTitle;
+  final String topics;
+  final String? homeworkOrNotes;
+  final String status; // planned | in_progress | completed
+
+  const CourseLesson({
+    required this.id,
+    this.departmentId,
+    this.semesterName,
+    required this.courseCode,
+    required this.courseTitle,
+    this.section = 'Section A',
+    this.teacherId,
+    this.teacherName = 'Department Faculty',
+    this.routineId,
+    this.lessonNumber = 1,
+    this.dayOfWeek,
+    this.scheduledDate,
+    required this.moduleTitle,
+    this.topics = '',
+    this.homeworkOrNotes,
+    this.status = 'planned',
+  });
+
+  CourseLesson copyWith({
+    String? id,
+    String? section,
+    int? lessonNumber,
+    int? dayOfWeek,
+    String? scheduledDate,
+    String? moduleTitle,
+    String? topics,
+    String? homeworkOrNotes,
+    String? status,
+  }) {
+    return CourseLesson(
+      id: id ?? this.id,
+      departmentId: departmentId,
+      semesterName: semesterName,
+      courseCode: courseCode,
+      courseTitle: courseTitle,
+      section: section ?? this.section,
+      teacherId: teacherId,
+      teacherName: teacherName,
+      routineId: routineId,
+      lessonNumber: lessonNumber ?? this.lessonNumber,
+      dayOfWeek: dayOfWeek ?? this.dayOfWeek,
+      scheduledDate: scheduledDate ?? this.scheduledDate,
+      moduleTitle: moduleTitle ?? this.moduleTitle,
+      topics: topics ?? this.topics,
+      homeworkOrNotes: homeworkOrNotes ?? this.homeworkOrNotes,
+      status: status ?? this.status,
+    );
+  }
+
+  factory CourseLesson.fromSupabase(Map<String, dynamic> row) {
+    final rawNum = row['lesson_number'];
+    final rawDow = row['day_of_week'];
+    final rawStatus = (row['status'] ?? 'planned').toString().trim();
+    final safeStatus =
+        (rawStatus == 'completed' || rawStatus == 'in_progress')
+            ? rawStatus
+            : 'planned';
+    final code = (row['course_code'] ?? '').toString().trim().toUpperCase();
+    return CourseLesson(
+      id: (row['id'] ?? '').toString(),
+      departmentId: row['department_id']?.toString(),
+      semesterName: row['semester_name']?.toString(),
+      courseCode: code,
+      courseTitle: (row['course_title'] ?? code).toString(),
+      section: (row['section'] ?? 'Section A').toString().trim(),
+      teacherId: row['teacher_id']?.toString(),
+      teacherName: (row['teacher_name'] ?? 'Department Faculty').toString(),
+      routineId: row['routine_id']?.toString(),
+      lessonNumber: rawNum is int
+          ? rawNum
+          : int.tryParse(rawNum?.toString() ?? '') ?? 1,
+      dayOfWeek: rawDow is int
+          ? rawDow
+          : int.tryParse(rawDow?.toString() ?? ''),
+      scheduledDate: row['scheduled_date']?.toString(),
+      moduleTitle: (row['module_title'] ?? '').toString(),
+      topics: (row['topics'] ?? '').toString(),
+      homeworkOrNotes: row['homework_or_notes']?.toString(),
+      status: safeStatus,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return <String, dynamic>{
+      if (id.isNotEmpty) 'id': id,
+      if (departmentId != null && departmentId!.isNotEmpty)
+        'department_id': departmentId,
+      if (semesterName != null && semesterName!.isNotEmpty)
+        'semester_name': semesterName,
+      'course_code': courseCode,
+      'course_title': courseTitle,
+      'section': section,
+      if (teacherId != null && teacherId!.isNotEmpty) 'teacher_id': teacherId,
+      'teacher_name': teacherName,
+      if (routineId != null && routineId!.isNotEmpty) 'routine_id': routineId,
+      'lesson_number': lessonNumber,
+      if (dayOfWeek != null) 'day_of_week': dayOfWeek,
+      if (scheduledDate != null && scheduledDate!.isNotEmpty)
+        'scheduled_date': scheduledDate,
+      'module_title': moduleTitle,
+      'topics': topics,
+      if (homeworkOrNotes != null && homeworkOrNotes!.isNotEmpty)
+        'homework_or_notes': homeworkOrNotes,
+      'status': status,
+      'updated_at': DateTime.now().toIso8601String(),
+    };
+  }
+}
+
 class PeerStudent {
   final String id;
   final String name;
