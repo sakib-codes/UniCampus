@@ -8,6 +8,7 @@ import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_empty_state.dart';
+import '../../student/screens/notice_detail_screen.dart';
 
 class GuardianPortalScreen extends StatefulWidget {
   const GuardianPortalScreen({super.key});
@@ -138,8 +139,14 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
       });
     } catch (e) {
       if (!mounted) return;
+      final cleaned = e
+          .toString()
+          .replaceFirst(RegExp(r'^(Bad state|Invalid argument\(s\)|Exception):\s*'), '')
+          .trim();
       setState(() {
-        _apiError = e.toString();
+        _apiError = cleaned.isEmpty
+            ? 'Unable to load student records right now. Please try again.'
+            : cleaned;
         _result = null;
       });
     } finally {
@@ -945,14 +952,69 @@ class _GuardianPortalScreenState extends State<GuardianPortalScreen> {
           for (final n in res.notices) ...[
             UcCard(
               padding: const EdgeInsets.all(AppSpacing.md),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => NoticeDetailScreen(
+                      notice: n,
+                      showRoleAction: false,
+                    ),
+                  ),
+                );
+              },
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  UcBadge(label: n.category),
-                  const SizedBox(height: 4),
-                  Text(n.title, style: AppTypography.cardTitle(context)),
-                  const SizedBox(height: 2),
-                  Text(n.date, style: AppTypography.metadata(context)),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: AppSpacing.xs,
+                          runSpacing: AppSpacing.xs,
+                          children: [
+                            if (n.isPinned)
+                              const UcBadge(
+                                label: 'Pinned',
+                                variant: UcBadgeVariant.brand,
+                              ),
+                            UcBadge(label: n.category),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(n.title, style: AppTypography.cardTitle(context)),
+                        if (n.content.trim().isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            n.content.trim(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.fgMuted,
+                              height: 1.4,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Text(
+                          n.author.trim().isNotEmpty
+                              ? '${n.date} • ${n.author.trim()}'
+                              : n.date,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.metadata(context),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: colors.fgMuted,
+                    size: 20,
+                  ),
                 ],
               ),
             ),

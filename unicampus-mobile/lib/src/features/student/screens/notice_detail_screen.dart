@@ -13,16 +13,23 @@ import '../utils/notice_action_resolver.dart';
 
 class NoticeDetailScreen extends StatelessWidget {
   final NoticeItem notice;
+  final bool showRoleAction;
 
-  const NoticeDetailScreen({super.key, required this.notice});
+  const NoticeDetailScreen({
+    super.key,
+    required this.notice,
+    this.showRoleAction = true,
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
-    final action = resolveNoticeAction(
-      notice,
-      AuthController.instance.currentRole,
-    );
+    final action = showRoleAction
+        ? resolveNoticeAction(
+            notice,
+            AuthController.instance.currentRole,
+          )
+        : null;
 
     return ValueListenableBuilder<String>(
       valueListenable: AppLocale.localeNotifier,
@@ -67,26 +74,38 @@ class NoticeDetailScreen extends StatelessWidget {
                 children: [
                   Row(
                     children: [
-                      Text(
-                        notice.category.trim().isEmpty
-                            ? 'Notice'
-                            : '${notice.category.trim()[0].toUpperCase()}${notice.category.trim().substring(1).toLowerCase()}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color:
-                              notice.isUrgent ? colors.danger : colors.brand,
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                notice.category.trim().isEmpty
+                                    ? 'Notice'
+                                    : '${notice.category.trim()[0].toUpperCase()}${notice.category.trim().substring(1).toLowerCase()}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: notice.isUrgent
+                                      ? colors.danger
+                                      : colors.brand,
+                                ),
+                              ),
+                            ),
+                            if (notice.isPinned) ...[
+                              const SizedBox(width: 6),
+                              Icon(
+                                Icons.push_pin_rounded,
+                                size: 13,
+                                color: colors.fgSubtle,
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                      if (notice.isPinned) ...[
-                        const SizedBox(width: 6),
-                        Icon(
-                          Icons.push_pin_rounded,
-                          size: 13,
-                          color: colors.fgSubtle,
-                        ),
-                      ],
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       Text(
                         notice.date,
                         style: TextStyle(

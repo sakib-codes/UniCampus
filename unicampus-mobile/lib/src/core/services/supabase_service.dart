@@ -3181,11 +3181,11 @@ class SupabaseService {
     final httpClient = HttpClient();
     try {
       final request =
-          await httpClient.postUrl(uri).timeout(const Duration(seconds: 12));
+          await httpClient.postUrl(uri).timeout(const Duration(seconds: 20));
       request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
       request.add(utf8.encode(jsonEncode(body)));
       final response =
-          await request.close().timeout(const Duration(seconds: 12));
+          await request.close().timeout(const Duration(seconds: 20));
       final rawText = await utf8.decodeStream(response);
       final decoded = rawText.trim().isNotEmpty ? jsonDecode(rawText) : null;
       final map = decoded is Map
@@ -3198,6 +3198,14 @@ class SupabaseService {
         );
       }
       return map;
+    } on TimeoutException {
+      throw StateError(
+        'Server took too long to respond. Please check your internet connection and try again.',
+      );
+    } on SocketException {
+      throw StateError(
+        'Unable to reach the UniCampus server. Please check your internet connection.',
+      );
     } finally {
       httpClient.close(force: true);
     }

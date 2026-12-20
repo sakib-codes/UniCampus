@@ -9,15 +9,18 @@ import {
   Bell,
   CalendarCheck2,
   CheckCircle2,
+  ChevronRight,
   CreditCard,
+  FileText,
   GraduationCap,
   Phone,
+  Pin,
   Receipt,
   Search,
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { Badge, BilingualToggle, Button, EmptyState, MotionSection, Toast } from "@/components/ui";
+import { Badge, BilingualToggle, Button, EmptyState, Modal, MotionSection, Toast } from "@/components/ui";
 import { useLanguage } from "@/context/LanguageContext";
 import { calculateGradeByScale } from "@/lib/gradingEngine";
 import { filterStudentPublishedGrades, resolveSafeCredits } from "@/components/progress/progressHelpers";
@@ -45,7 +48,16 @@ interface LiveGuardianPayload {
   feesByChild: Record<string, GuardianFeeSummary>;
   notices: Pick<
     Notice,
-    "id" | "title" | "body" | "category" | "target_role" | "department_name" | "pinned" | "created_at" | "author_name"
+    | "id"
+    | "title"
+    | "body"
+    | "category"
+    | "target_role"
+    | "department_name"
+    | "attachments"
+    | "pinned"
+    | "created_at"
+    | "author_name"
   >[];
 }
 
@@ -60,6 +72,9 @@ export default function GuardianPortalPage() {
   const [ackingAlertId, setAckingAlertId] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [liveData, setLiveData] = useState<LiveGuardianPayload | null>(null);
+  const [selectedNotice, setSelectedNotice] = useState<
+    LiveGuardianPayload["notices"][number] | null
+  >(null);
   const [toast, setToast] = useState<{
     open: boolean;
     message: string;
@@ -1056,19 +1071,113 @@ export default function GuardianPortalPage() {
               ) : (
                 <div className="divide-y divide-line">
                   {notices.map((n) => (
-                    <div key={n.id} className="py-3 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-fg">
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => setSelectedNotice(n)}
+                      className="w-full min-h-[44px] py-3 px-2 -mx-2 rounded-xl text-left flex items-center justify-between gap-3 hover:bg-surface-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {n.pinned && (
+                            <Badge variant="brand">
+                              <Pin className="w-3 h-3 mr-1 inline" />
+                              Pinned
+                            </Badge>
+                          )}
+                          <Badge variant="neutral">{n.category}</Badge>
+                          <span className="text-xs text-fg-muted">
+                            {n.created_at
+                              ? new Date(n.created_at).toLocaleDateString()
+                              : ""}
+                          </span>
+                        </div>
+                        <div className="text-sm font-semibold text-fg">
                           {n.title}
-                        </span>
-                        <Badge variant="neutral">{n.category}</Badge>
+                        </div>
+                        <p className="text-xs text-fg-muted line-clamp-2">
+                          {n.body}
+                        </p>
                       </div>
-                      <p className="text-xs text-fg-muted line-clamp-2">{n.body}</p>
-                    </div>
+                      <ChevronRight
+                        className="w-4 h-4 text-fg-muted shrink-0"
+                        aria-hidden="true"
+                      />
+                    </button>
                   ))}
                 </div>
               )}
             </section>
+
+            <Modal
+              open={Boolean(selectedNotice)}
+              onClose={() => setSelectedNotice(null)}
+              title={selectedNotice?.title || "Institutional Notice"}
+              size="lg"
+            >
+              {selectedNotice && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {selectedNotice.pinned && (
+                      <Badge variant="brand">
+                        <Pin className="w-3 h-3 mr-1 inline" />
+                        Pinned
+                      </Badge>
+                    )}
+                    <Badge variant="neutral">{selectedNotice.category}</Badge>
+                    {selectedNotice.department_name && (
+                      <Badge variant="neutral">
+                        {selectedNotice.department_name}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="text-xs text-fg-muted">
+                    {selectedNotice.author_name || "Institutional Administration"}
+                    {selectedNotice.created_at
+                      ? ` • ${new Date(selectedNotice.created_at).toLocaleDateString()}`
+                      : ""}
+                  </div>
+                  <div className="border-t border-line pt-4 text-sm text-fg leading-relaxed whitespace-pre-line">
+                    {selectedNotice.body}
+                  </div>
+                  {Array.isArray(selectedNotice.attachments) &&
+                    selectedNotice.attachments.length > 0 && (
+                      <div className="border-t border-line pt-4 space-y-2">
+                        <div className="text-xs font-semibold text-fg">
+                          Attachments
+                        </div>
+                        <div className="flex flex-col gap-2">
+                          {selectedNotice.attachments.map((att, idx) => {
+                            const url =
+                              typeof att === "string"
+                                ? att.trim()
+                                : (att as { url?: string })?.url?.trim() || "";
+                            if (!url) return null;
+                            const label =
+                              typeof att === "string"
+                                ? url.split("/").pop()?.split("?")[0] ||
+                                  `Attachment ${idx + 1}`
+                                : (att as { name?: string })?.name ||
+                                  `Attachment ${idx + 1}`;
+                            return (
+                              <a
+                                key={`${url}-${idx}`}
+                                href={url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="min-h-[44px] px-3 py-2 rounded-xl border border-line bg-surface-2 hover:border-brand/50 flex items-center gap-2 text-xs font-medium text-brand transition-colors"
+                              >
+                                <FileText className="w-4 h-4 shrink-0" />
+                                <span className="truncate">{label}</span>
+                              </a>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                </div>
+              )}
+            </Modal>
           </div>
         ) : null}
       </main>

@@ -12,6 +12,7 @@ import 'package:unicampus_mobile/src/features/auth/controllers/auth_controller.d
 import 'package:unicampus_mobile/src/features/guardian/screens/guardian_portal_screen.dart';
 import 'package:unicampus_mobile/src/features/messages/screens/chat_thread_screen.dart';
 import 'package:unicampus_mobile/src/features/messages/services/call_signaling_service.dart';
+import 'package:unicampus_mobile/src/features/student/screens/notice_detail_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/routine_screen.dart';
 import 'package:unicampus_mobile/src/features/student/screens/student_attendance_screen.dart';
 import 'package:unicampus_mobile/src/features/teacher/screens/attendance_hub_screen.dart';
@@ -507,6 +508,34 @@ void main() {
         occupiedTargetRolls: const [1],
       );
       expect(graduated, [isNull]);
+    });
+
+    testWidgets('NoticeDetailScreen renders full circular without role action at 320x568', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      const notice = NoticeItem(
+        id: 'notice-1',
+        title: 'Winter Vacation Circular',
+        category: 'Administrative',
+        date: '20 Dec 2026',
+        author: 'Registrar Office',
+        authorRole: 'Admin',
+        content: 'The university will remain closed from 25 Dec to 02 Jan.',
+        isPinned: true,
+      );
+
+      await tester.pumpWidget(
+        _wrap(const NoticeDetailScreen(notice: notice, showRoleAction: false)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Winter Vacation Circular'), findsOneWidget);
+      expect(
+        find.text('The university will remain closed from 25 Dec to 02 Jan.'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
     });
   });
 }

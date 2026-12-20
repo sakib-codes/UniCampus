@@ -271,7 +271,7 @@ export async function POST(req: NextRequest) {
       supabaseAdmin
         .from("notices")
         .select(
-          "id, title, body, category, target_role, department_id, department_name, pinned, created_at, author_name"
+          "id, title, body, category, target_role, department_id, department_name, attachments, pinned, created_at, author_name"
         )
         .in("target_role", ["all", "student"])
         .order("pinned", { ascending: false })
