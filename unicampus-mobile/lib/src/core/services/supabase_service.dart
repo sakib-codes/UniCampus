@@ -1109,6 +1109,84 @@ class SupabaseService {
     return List<Map<String, dynamic>>.from(rows);
   }
 
+  /// Exact allowlisted columns in `public.student_grades`.
+  /// Prevents PGRST204 schema cache errors from UI-only fields such as
+  /// `passed_components` or joined `exam_terms` payloads.
+  static const Set<String> _studentGradesAllowedColumns = <String>{
+    'id',
+    'student_id',
+    'student_profile_id',
+    'student_name',
+    'department_id',
+    'semester_name',
+    'course_code',
+    'course_title',
+    'credits',
+    'section',
+    'instructor_name',
+    'grading_scale',
+    'attendance',
+    'quiz',
+    'midterm',
+    'lab',
+    'final_exam',
+    'cq_marks',
+    'mcq_marks',
+    'practical_marks',
+    'class_test_marks',
+    'total',
+    'gpa',
+    'letter_grade',
+    'is_submitted',
+    'exam_term_id',
+    'exam_term_name',
+    'is_optional_subject',
+    'cq_passed',
+    'mcq_passed',
+    'practical_passed',
+    'updated_at',
+  };
+
+  @visibleForTesting
+  static Map<String, dynamic> sanitizeStudentGradePayload(
+    Map<String, dynamic> raw, {
+    String? courseCode,
+    String? examTermId,
+    bool keepId = true,
+  }) {
+    final payload = Map<String, dynamic>.from(raw);
+    if (courseCode != null && courseCode.isNotEmpty) {
+      payload['course_code'] = courseCode;
+    }
+    final existingTitle = (payload['course_title'] ?? '').toString().trim();
+    if (existingTitle.isEmpty) {
+      final resolvedTitle = SchemaNormalizer.subjectTitle(payload);
+      if (resolvedTitle.isNotEmpty) {
+        payload['course_title'] = resolvedTitle;
+      }
+    }
+    if (payload.containsKey('credits') || payload.containsKey('credit')) {
+      payload['credits'] = SchemaNormalizer.credit(payload);
+    }
+    if (examTermId != null && isValidUuid(examTermId)) {
+      payload['exam_term_id'] = examTermId;
+    } else if (!isValidUuid(payload['exam_term_id']?.toString())) {
+      payload.remove('exam_term_id');
+    }
+    if (!isValidUuid(payload['department_id']?.toString())) {
+      payload.remove('department_id');
+    }
+    if (!isValidUuid(payload['student_profile_id']?.toString())) {
+      payload.remove('student_profile_id');
+    }
+    if (!keepId || !isValidUuid(payload['id']?.toString())) {
+      payload.remove('id');
+    }
+    payload['updated_at'] ??= DateTime.now().toIso8601String();
+    payload.removeWhere((key, _) => !_studentGradesAllowedColumns.contains(key));
+    return payload;
+  }
+
   /// Safely inserts or updates `student_grades` rows respecting the
   /// expression unique index `idx_student_grades_course_student_term` on
   /// `(course_code, student_id, COALESCE(exam_term_id, '00000000-...'))`.
@@ -1156,42 +1234,16 @@ class SupabaseService {
       final toInsert = <Map<String, dynamic>>[];
       for (final item in batch) {
         final sid = (item['student_id'] ?? '').toString().trim();
-        final payload = Map<String, dynamic>.from(item);
-        payload['course_code'] = courseCode;
-        final existingTitle = (payload['course_title'] ?? '').toString().trim();
-        if (existingTitle.isEmpty) {
-          final resolvedTitle = SchemaNormalizer.subjectTitle(payload);
-          if (resolvedTitle.isNotEmpty) {
-            payload['course_title'] = resolvedTitle;
-          }
-        }
-        payload.remove('subject_code');
-        payload.remove('subject_title');
-        payload['updated_at'] ??= DateTime.now().toIso8601String();
-        if (!hasTerm) {
-          payload.remove('exam_term_id');
-        } else {
-          payload['exam_term_id'] = rawTermId;
-        }
-        if (!isValidUuid(payload['department_id']?.toString())) {
-          payload.remove('department_id');
-        }
-        if (!isValidUuid(payload['student_profile_id']?.toString())) {
-          payload.remove('student_profile_id');
-        }
-        if (payload.containsKey('credits') || payload.containsKey('credit')) {
-          payload['credits'] = SchemaNormalizer.credit(payload);
-          payload.remove('credit');
-        }
         final existingId = existingByStudent[sid];
+        final payload = sanitizeStudentGradePayload(
+          item,
+          courseCode: courseCode,
+          examTermId: hasTerm ? rawTermId : null,
+          keepId: existingId == null,
+        );
         if (existingId != null) {
-          payload.remove('id');
           await c.from('student_grades').update(payload).eq('id', existingId);
         } else {
-          final idVal = payload['id']?.toString();
-          if (!isValidUuid(idVal)) {
-            payload.remove('id');
-          }
           toInsert.add(payload);
         }
       }

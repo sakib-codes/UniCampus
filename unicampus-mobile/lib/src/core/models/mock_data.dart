@@ -150,6 +150,7 @@ class RoutineSlot {
   final String courseTitle;
   final String room;
   final String teacher;
+  final String? teacherId;
   final bool isLab;
   final String batch;
   final String? meetingUrl;
@@ -165,6 +166,7 @@ class RoutineSlot {
     required this.courseTitle,
     required this.room,
     required this.teacher,
+    this.teacherId,
     this.isLab = false,
     this.batch = 'General',
     this.meetingUrl,
@@ -188,11 +190,13 @@ class RoutineSlot {
     );
     final sec = (row['section'] ?? 'Section A').toString();
     final rawMeeting = row['meeting_url']?.toString().trim();
+    final rawTeacherId = row['teacher_id']?.toString().trim();
 
     return RoutineSlot(
       id: (row['id'] ?? '').toString(),
       day: BdCalendar.fullDayName(dayIdx),
       dayOfWeek: dayIdx,
+      teacherId: rawTeacherId != null && rawTeacherId.isNotEmpty ? rawTeacherId : null,
       startTime: (row['start_time'] ?? '09:00 AM').toString(),
       endTime: (row['end_time'] ?? '10:30 AM').toString(),
       courseCode: code,
@@ -1113,6 +1117,7 @@ class GuardianChildInfo {
   final String departmentCode;
   final String semesterName;
   final String sectionName;
+  final String? avatarUrl;
   final double? cgpa;
   final bool academicHold;
   final bool financialHold;
@@ -1125,10 +1130,31 @@ class GuardianChildInfo {
     required this.departmentCode,
     required this.semesterName,
     required this.sectionName,
+    this.avatarUrl,
     this.cgpa,
     this.academicHold = false,
     this.financialHold = false,
   });
+
+  static String _deriveDeptCode(String name, String? explicitCode) {
+    final clean = (explicitCode ?? '').trim().toUpperCase();
+    if (clean.isNotEmpty && clean != 'GEN') return clean;
+    final cleanName = name.trim();
+    if (cleanName.isEmpty || cleanName.toLowerCase() == 'general') return '';
+    const stopWords = {'of', 'and', 'in', 'the', 'for', '&'};
+    final words = cleanName
+        .split(RegExp(r'\s+'))
+        .where((w) => w.isNotEmpty && !stopWords.contains(w.toLowerCase()))
+        .toList();
+    if (words.isEmpty) return '';
+    if (words.length == 1) {
+      return words.first.substring(0, words.first.length.clamp(0, 4)).toUpperCase();
+    }
+    return words.map((w) => w[0]).join().toUpperCase().substring(
+          0,
+          words.length.clamp(0, 6),
+        );
+  }
 
   factory GuardianChildInfo.fromJson(Map<String, dynamic> json) {
     final dept = json['departments'] is Map
@@ -1138,20 +1164,23 @@ class GuardianChildInfo {
         ? Map<String, dynamic>.from(json['semesters'] as Map)
         : null;
     final rawCgpa = json['cgpa'];
+    final deptName = (dept?['name'] ??
+            json['department_name'] ??
+            json['department'] ??
+            'General')
+        .toString();
+    final rawDeptCode = (dept?['code'] ?? json['department_code'] ?? '').toString();
+    final rawAvatar = (json['avatar_url'] ?? '').toString().trim();
     return GuardianChildInfo(
       id: (json['id'] ?? '').toString(),
       fullName: (json['full_name'] ?? json['name'] ?? 'Student').toString(),
       studentId: (json['student_id'] ?? '').toString(),
-      departmentName: (dept?['name'] ??
-              json['department_name'] ??
-              json['department'] ??
-              'General')
-          .toString(),
-      departmentCode:
-          (dept?['code'] ?? json['department_code'] ?? 'GEN').toString(),
+      departmentName: deptName,
+      departmentCode: _deriveDeptCode(deptName, rawDeptCode),
       semesterName:
           (sem?['name'] ?? json['semester_name'] ?? 'Enrolled').toString(),
       sectionName: (json['section_name'] ?? 'Section A').toString(),
+      avatarUrl: rawAvatar.isNotEmpty ? rawAvatar : null,
       cgpa: rawCgpa is num
           ? rawCgpa.toDouble()
           : double.tryParse(rawCgpa?.toString() ?? ''),
@@ -1166,14 +1195,18 @@ class GuardianAttendanceInfo {
   final int present;
   final int late;
   final int absent;
+  final int excused;
   final int rate;
+  final List<Map<String, dynamic>> recentRecords;
 
   const GuardianAttendanceInfo({
     required this.total,
     required this.present,
     required this.late,
     required this.absent,
+    this.excused = 0,
     required this.rate,
+    this.recentRecords = const [],
   });
 
   factory GuardianAttendanceInfo.fromJson(Map<String, dynamic> json) {
@@ -1181,12 +1214,21 @@ class GuardianAttendanceInfo {
         ? v
         : (v is num ? v.round() : int.tryParse(v?.toString() ?? '') ?? 0);
     final rawRate = json['attendancePct'] ?? json['rate'];
+    final rawRecent = json['recentRecords'];
+    final recent = rawRecent is List
+        ? rawRecent
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : const <Map<String, dynamic>>[];
     return GuardianAttendanceInfo(
       total: toInt(json['totalClasses'] ?? json['total']),
       present: toInt(json['presentCount'] ?? json['present']),
       late: toInt(json['lateCount'] ?? json['late']),
       absent: toInt(json['absentCount'] ?? json['absent']),
+      excused: toInt(json['excusedCount'] ?? json['excused']),
       rate: rawRate != null ? toInt(rawRate) : 0,
+      recentRecords: recent,
     );
   }
 }

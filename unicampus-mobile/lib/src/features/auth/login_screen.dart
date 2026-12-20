@@ -9,6 +9,7 @@ import '../../core/services/supabase_service.dart';
 import '../../core/theme.dart';
 import '../../widgets/brand_logo.dart';
 import '../../widgets/common/uc_button.dart';
+import '../../widgets/common/uc_loading_indicator.dart';
 import '../../widgets/shell/adaptive_portal_shell.dart';
 import '../guardian/screens/guardian_portal_screen.dart';
 import 'account_status_screen.dart';
@@ -32,6 +33,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _isPasswordStep = false;
   bool _isSubmitting = false;
+  bool _isTransitioningToPortal = false;
   StreamSubscription<AuthState>? _authSub;
 
   @override
@@ -46,6 +48,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 await AuthController.instance.evaluateCurrentSession();
             if (!mounted) return;
             if (state == AuthGateState.authenticated) {
+              setState(() => _isTransitioningToPortal = true);
               _navigateToPortal();
             } else if (state == AuthGateState.notFound) {
               final auth = AuthController.instance;
@@ -112,7 +115,14 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
     Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const AdaptivePortalShell()),
+      PageRouteBuilder<void>(
+        pageBuilder: (_, _, _) => const AdaptivePortalShell(),
+        transitionDuration: const Duration(milliseconds: 180),
+        transitionsBuilder: (_, animation, _, child) => FadeTransition(
+          opacity: animation,
+          child: child,
+        ),
+      ),
       (_) => false,
     );
   }
@@ -161,11 +171,12 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _isSubmitting = true);
     final ok = await AuthController.instance.signInWithEmail(email, password);
     if (!mounted) return;
-    setState(() => _isSubmitting = false);
 
     if (ok) {
+      setState(() => _isTransitioningToPortal = true);
       _navigateToPortal();
     } else {
+      setState(() => _isSubmitting = false);
       final gate = AuthController.instance.gateState;
       if (gate == AuthGateState.pendingApproval ||
           gate == AuthGateState.rejected) {
@@ -193,9 +204,11 @@ class _LoginScreenState extends State<LoginScreen> {
 
     return Scaffold(
       backgroundColor: colors.canvas,
-      body: SafeArea(
-        child: Column(
-          children: [
+      body: Stack(
+        children: [
+          SafeArea(
+            child: Column(
+              children: [
             // Custom Back Navigation
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
@@ -293,6 +306,58 @@ class _LoginScreenState extends State<LoginScreen> {
             ),
           ],
         ),
+      ),
+          if (_isTransitioningToPortal)
+            Positioned.fill(
+              child: ColoredBox(
+                color: colors.canvas,
+                child: SafeArea(
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Container(
+                        width: double.infinity,
+                        constraints: const BoxConstraints(maxWidth: 340),
+                        padding: const EdgeInsets.all(28),
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: colors.line),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const BrandLogo(size: 64, withOuterContainer: true),
+                            const SizedBox(height: 20),
+                            const UcLoadingIndicator(),
+                            const SizedBox(height: 16),
+                            Text(
+                              'Opening your workspace...',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: colors.fg,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Preparing your campus dashboard',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: colors.fgMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

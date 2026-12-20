@@ -12,6 +12,7 @@ import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../messages/services/call_push_service.dart';
 import '../../messages/services/call_signaling_service.dart';
+import '../../../widgets/shell/adaptive_portal_shell.dart';
 
 enum AuthGateState {
   authenticated,
@@ -383,7 +384,16 @@ class AuthController extends ChangeNotifier {
 
   Future<void> resetAndSignOut() async {
     await PresenceRealtimeService.instance.disconnect();
-    await SupabaseService.instance.signOut();
+    final activeUid = SupabaseService.instance.currentUser?.id ?? _user.id;
+    try {
+      await CallPushService.instance.unregisterDeviceToken(activeUid);
+      CallSignalingService.instance.stopListeningForIncomingCalls();
+      await PushNotificationService.instance.stop();
+      await PushNotificationService.instance.cancelClassReminders();
+      await SupabaseService.instance.signOut();
+    } catch (_) {}
+    AdaptivePortalShell.resetStaticSessionCaches();
+    PushNotificationService.instance.setDoNotDisturb(false);
     _isAuthenticated = false;
     _gateState = AuthGateState.unauthenticated;
     _pendingOrRejectedProfile = null;
@@ -977,6 +987,7 @@ class AuthController extends ChangeNotifier {
       await CallPushService.instance.unregisterDeviceToken(activeUid);
       CallSignalingService.instance.stopListeningForIncomingCalls();
       await PushNotificationService.instance.stop();
+      await PushNotificationService.instance.cancelClassReminders();
       if (isLiveMode) {
         await SupabaseService.instance.signOut();
       } else {
@@ -985,6 +996,7 @@ class AuthController extends ChangeNotifier {
     } catch (_) {
       // Complete local sign-out even if network signOut fails.
     } finally {
+      AdaptivePortalShell.resetStaticSessionCaches();
       _isAuthenticated = false;
       _errorMessage = null;
       _currentRole = UserRole.student;

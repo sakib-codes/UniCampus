@@ -21,7 +21,14 @@ import '../utils/call_log_format.dart';
 import 'chat_thread_screen.dart';
 
 class MessagesScreen extends StatefulWidget {
-  const MessagesScreen({super.key});
+  final String? initialPeerId;
+  final String? initialThreadId;
+
+  const MessagesScreen({
+    super.key,
+    this.initialPeerId,
+    this.initialThreadId,
+  });
 
   @override
   State<MessagesScreen> createState() => _MessagesScreenState();
@@ -38,6 +45,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   List<Map<String, dynamic>> _latestDmRows = const [];
   StreamSubscription<List<Map<String, dynamic>>>? _dmSub;
   bool _isLoading = false;
+  bool _openedInitialTarget = false;
   String? _loadError;
 
   String get _currentUid =>
@@ -53,6 +61,76 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _conversations = const [];
       _activePeers = const [];
       _initLiveMessaging();
+    } else if (_hasInitialTarget) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _tryOpenInitialTarget();
+      });
+    }
+  }
+
+  bool get _hasInitialTarget =>
+      (widget.initialPeerId?.trim().isNotEmpty ?? false) ||
+      (widget.initialThreadId?.trim().isNotEmpty ?? false);
+
+  void _tryOpenInitialTarget() {
+    if (_openedInitialTarget || !mounted || !_hasInitialTarget) return;
+    final targetPeer = widget.initialPeerId?.trim() ?? '';
+    final targetThread = widget.initialThreadId?.trim() ?? '';
+    final onlineIds = PresenceRealtimeService.instance.onlineUserIds.value;
+
+    Conversation? match;
+    for (final c in _conversations) {
+      if (targetPeer.isNotEmpty &&
+          (c.id == targetPeer || c.peerId == targetPeer)) {
+        match = c;
+        break;
+      }
+      if (targetThread.isNotEmpty && c.threadId == targetThread) {
+        match = c;
+        break;
+      }
+    }
+
+    if (match == null && targetPeer.isNotEmpty) {
+      final profile = _directory.where((p) => p.id == targetPeer).firstOrNull;
+      final uid = _currentUid;
+      final threadId = targetThread.isNotEmpty
+          ? targetThread
+          : (SupabaseService.isValidUuid(uid) &&
+                  SupabaseService.isValidUuid(targetPeer))
+              ? SupabaseService.buildCanonicalThreadId(uid, targetPeer)
+              : targetPeer;
+      final presence = PresenceStatus.resolveEffective(
+        rawStatus: profile?.availabilityStatus,
+        role: profile?.role,
+        isRealtimeOnline: onlineIds.contains(targetPeer),
+      );
+      match = Conversation(
+        id: targetPeer,
+        peerId: targetPeer,
+        threadId: threadId,
+        peerName: (profile?.name.isNotEmpty ?? false)
+            ? profile!.name
+            : 'Campus Member',
+        peerRole: profile != null
+            ? (profile.designation ??
+                '${profile.role.label} • ${profile.department}')
+            : 'UniCampus Directory',
+        avatar: profile?.avatarUrl ?? '',
+        lastMessage: '',
+        timestamp: '',
+        unreadCount: 0,
+        isOnline: presence.isOnline,
+        peerPresenceStatus: presence.toDbValue(),
+      );
+    }
+
+    if (match != null) {
+      _openedInitialTarget = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _openConversation(match!);
+      });
     }
   }
 
@@ -96,6 +174,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _directory = dir.where((p) => p.id != uid).toList();
       _refreshActivePeers();
       _rebuildLiveConversations(messages);
+      _tryOpenInitialTarget();
       if (mounted) {
         setState(() => _loadError = null);
       }

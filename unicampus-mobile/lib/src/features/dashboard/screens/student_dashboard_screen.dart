@@ -14,8 +14,8 @@ import '../../../widgets/common/uc_viewfinder_scanner.dart';
 import '../../../widgets/shell/adaptive_portal_shell.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../../messages/screens/chat_thread_screen.dart';
-import '../../student/screens/materials_screen.dart';
 import '../../student/screens/notice_detail_screen.dart';
+import '../../student/screens/student_attendance_screen.dart';
 
 class StudentDashboardScreen extends StatefulWidget {
   final ValueChanged<String>? onNavigate;
@@ -123,7 +123,12 @@ class StudentDashboardScreen extends StatefulWidget {
     for (final r in sessions) {
       if (r['is_live'] != true) continue;
       final expiresAt = parseExpiresAt(r['expires_at']);
-      if (expiresAt != null && !expiresAt.isAfter(checkTime)) continue;
+      final updatedAt = parseExpiresAt(r['updated_at']);
+      final recentlyUpdated = updatedAt != null &&
+          checkTime.difference(updatedAt).inMinutes.abs() <= 180;
+      if (expiresAt != null && !expiresAt.isAfter(checkTime) && !recentlyUpdated) {
+        continue;
+      }
 
       final sessDeptId = (r['department_id'] ?? '').toString().trim();
       if (sessDeptId.isNotEmpty &&
@@ -1058,7 +1063,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
               else
                 const SizedBox.shrink(),
               Text(
-                '$minutes min remaining',
+                minutes >= 1 ? '$minutes min remaining' : 'Live Check-In Open',
                 style: TextStyle(
                   fontFamily: 'monospace',
                   fontSize: 12,
@@ -1185,38 +1190,35 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
             children: [
               Expanded(
                 child: UcButton(
-                  label: 'Course Syllabus',
-                  icon: const Icon(Icons.auto_stories_outlined, size: 18),
+                  label: 'Scan Attendance QR',
+                  icon: const Icon(Icons.qr_code_scanner, size: 18),
                   variant: UcButtonVariant.primary,
                   onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => MaterialsScreen(
-                          initialCourseCode: nextSlot?.courseCode,
-                          initialTypeFilter: 'Syllabus',
-                        ),
-                      ),
+                    AttendanceCheckInHelper.openQrScannerAndSubmit(
+                      context: context,
+                      preferredCourseCode: nextSlot?.courseCode,
+                      preferredCourseTitle: nextSlot?.courseTitle,
+                      preferredInstructor: nextSlot?.teacher,
+                      preferredRoom: nextSlot?.room,
+                      onSuccess: _refreshLiveData,
                     );
                   },
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
               UcButton(
-                label: 'Materials',
-                icon: const Icon(Icons.folder_open, size: 18),
+                label: 'PIN',
+                icon: const Icon(Icons.pin_outlined, size: 18),
                 variant: UcButtonVariant.secondary,
                 onPressed: () {
-                  if (nextSlot != null && nextSlot.courseCode.isNotEmpty) {
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => MaterialsScreen(
-                          initialCourseCode: nextSlot.courseCode,
-                        ),
-                      ),
-                    );
-                  } else if (widget.onNavigate != null) {
-                    widget.onNavigate!('/materials');
-                  }
+                  AttendanceCheckInHelper.openPinSheetAndSubmit(
+                    context: context,
+                    preferredCourseCode: nextSlot?.courseCode,
+                    preferredCourseTitle: nextSlot?.courseTitle,
+                    preferredInstructor: nextSlot?.teacher,
+                    preferredRoom: nextSlot?.room,
+                    onSuccess: _refreshLiveData,
+                  );
                 },
               ),
             ],
@@ -1538,6 +1540,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
 
   Widget _buildQuickActionStrip(BuildContext context, AppColors colors) {
     final actions = [
+      {'icon': Icons.qr_code_scanner, 'label': 'Attendance', 'route': '/student/attendance'},
       {'icon': Icons.bar_chart_rounded, 'label': 'Progress', 'route': '/student/progress'},
       {'icon': Icons.payments_outlined, 'label': 'Payments', 'route': '/student/payments'},
       {'icon': Icons.playlist_add_check_outlined, 'label': 'Advising', 'route': '/student/advising'},
@@ -1770,7 +1773,7 @@ class _StudentDashboardScreenState extends State<StudentDashboardScreen>
               padding: const EdgeInsets.all(AppSpacing.md),
               onTap: () {
                 AppHaptics.light();
-                widget.onNavigate?.call('/student/admit-card');
+                widget.onNavigate?.call('/student/attendance');
               },
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

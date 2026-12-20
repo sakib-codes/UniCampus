@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_avatar.dart';
@@ -13,12 +15,14 @@ import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../auth/controllers/auth_controller.dart';
 import 'materials_screen.dart';
+import 'student_attendance_screen.dart';
 
 class _DayInfo {
   final int dayOfWeek;
   final String dayName;
   final String shortName;
   final int dateNumber;
+  final DateTime date;
   final int classCount;
 
   const _DayInfo({
@@ -26,6 +30,7 @@ class _DayInfo {
     required this.dayName,
     required this.shortName,
     required this.dateNumber,
+    required this.date,
     required this.classCount,
   });
 }
@@ -70,10 +75,45 @@ class RoutineScreen extends StatefulWidget {
     return totalMinutes / 60.0;
   }
 
-  @visibleForTesting
+  static String formatIsoDate(DateTime date) {
+    final y = date.year.toString().padLeft(4, '0');
+    final m = date.month.toString().padLeft(2, '0');
+    final d = date.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  static String formatMonthDay(DateTime date) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${months[date.month - 1]} ${date.day}';
+  }
+
+  static String formatWeekRange(DateTime sunday) {
+    final saturday = sunday.add(const Duration(days: 6));
+    return '${formatMonthDay(sunday)} – ${formatMonthDay(saturday)}, ${saturday.year}';
+  }
+
+  static String _normalizeSemesterKey(String raw) {
+    return raw
+        .toLowerCase()
+        .replaceAll(RegExp(r'\b(semester|sem|level|term|class)\b'), '')
+        .replaceAll(RegExp(r'(st|nd|rd|th)\b'), '')
+        .replaceAll(RegExp(r'[^a-z0-9]'), '')
+        .trim();
+  }
+
+  static String _normalizeDeptKey(String raw) {
+    return raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '').trim();
+  }
+
   static List<RoutineSlot> filterRoutinesForStudent(
     List<Map<String, dynamic>> rawRows, {
     String? sectionName,
+    String? departmentName,
+    String? departmentCode,
+    String? semesterName,
     List<Map<String, dynamic>> advisingSubmissions = const [],
   }) {
     final advisedSectionByCourse = <String, String>{};
@@ -99,10 +139,47 @@ class RoutineScreen extends StatefulWidget {
         ? AdvisingEngine.deriveSectionSlug(studentSec)
         : '';
 
+    final normDeptName = _normalizeDeptKey(departmentName ?? '');
+    final normDeptCode = _normalizeDeptKey(departmentCode ?? '');
+    final hasDeptFilter =
+        (normDeptName.isNotEmpty && normDeptName != 'general') ||
+            normDeptCode.isNotEmpty;
+    final normSem = _normalizeSemesterKey(semesterName ?? '');
+
     final filtered = <RoutineSlot>[];
     for (final row in rawRows) {
       final slot = RoutineSlot.fromSupabase(row);
       final normCode = AdvisingEngine.normalizeCourseCode(slot.courseCode);
+
+      // Loose department filter (unless explicitly advised into the course)
+      if (hasDeptFilter && !advisedSectionByCourse.containsKey(normCode)) {
+        final rowDept = _normalizeDeptKey(
+          (row['department_name'] ?? '').toString(),
+        );
+        final rowDeptCode = _normalizeDeptKey(
+          (row['department_code'] ?? '').toString(),
+        );
+        final hasRowDept = rowDept.isNotEmpty || rowDeptCode.isNotEmpty;
+        if (hasRowDept) {
+          final matchesName =
+              normDeptName.isNotEmpty && (rowDept == normDeptName || rowDeptCode == normDeptName);
+          final matchesCode =
+              normDeptCode.isNotEmpty && (rowDept == normDeptCode || rowDeptCode == normDeptCode || rowDept.contains(normDeptCode));
+          final coursePrefix = normCode.split('-').first.toLowerCase();
+          final matchesPrefix =
+              normDeptCode.isNotEmpty && coursePrefix == normDeptCode;
+          if (!matchesName && !matchesCode && !matchesPrefix) continue;
+        }
+      }
+
+      // Loose semester filter (unless explicitly advised into the course)
+      if (normSem.isNotEmpty && !advisedSectionByCourse.containsKey(normCode)) {
+        final rowSem = _normalizeSemesterKey(
+          (row['semester_name'] ?? '').toString(),
+        );
+        if (rowSem.isNotEmpty && rowSem != normSem) continue;
+      }
+
       final rawSec = (row['section'] ?? '').toString().trim();
       final rowSecSlug =
           rawSec.isNotEmpty ? AdvisingEngine.deriveSectionSlug(rawSec) : '';
@@ -127,18 +204,26 @@ class RoutineScreen extends StatefulWidget {
 
 class _RoutineScreenState extends State<RoutineScreen> {
   int _selectedDayOfWeek = 4; // Defaults to Thursday
+  int _weekOffset = 0; // 0 = current week, -1 = last week, +1 = next week
   int _modeIndex = 0; // 0 = Classes, 1 = Peer Circles
   bool _hasUserSelectedDay = false;
 
   late final List<_StudyCircleItem> _studyCircles;
   List<RoutineSlot> _liveRoutines = const [];
   List<Map<String, dynamic>> _swapRequests = [];
+  List<Map<String, dynamic>> _attendanceRecords = const [];
+  List<Map<String, dynamic>> _liveSessions = const [];
   StreamSubscription<List<Map<String, dynamic>>>? _swapsSub;
   bool _isLoading = false;
 
-  List<_DayInfo> _buildDays(List<String> weeklyHolidays) {
+  DateTime _currentWeekSunday() {
     final now = DateTime.now();
-    final sunday = now.subtract(Duration(days: now.weekday % 7));
+    final today = DateTime(now.year, now.month, now.day);
+    return today.subtract(Duration(days: today.weekday % 7)).add(Duration(days: _weekOffset * 7));
+  }
+
+  List<_DayInfo> _buildDays(List<String> weeklyHolidays) {
+    final sunday = _currentWeekSunday();
     final isLive = SupabaseService.instance.isLiveMode;
     final sourceSlots = isLive ? _liveRoutines : MockData.todayRoutine;
     final activeIndices = BdCalendar.getActiveWorkingDayIndices(weeklyHolidays);
@@ -157,6 +242,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
           dayName: BdCalendar.fullDayName(dayIdx),
           shortName: BdCalendar.shortDayName(dayIdx),
           dateNumber: sunday.add(Duration(days: dayIdx)).day,
+          date: sunday.add(Duration(days: dayIdx)),
           classCount: sourceSlots.where((r) => r.dayOfWeek == dayIdx).length,
         ),
     ];
@@ -189,14 +275,21 @@ class _RoutineScreenState extends State<RoutineScreen> {
     setState(() => _isLoading = true);
     try {
       final results = await Future.wait([
-        supabase.fetchClassRoutines(
-          departmentName: user.department != 'General' ? user.department : null,
-          semesterName: user.semesterName,
-        ),
+        supabase.fetchClassRoutines(),
         supabase.fetchSectionSwapRequests(studentProfileId: uid),
         supabase.fetchAdvisingSubmissions(studentProfileId: uid),
         supabase.fetchSystemSettings(),
       ]);
+      List<Map<String, dynamic>> attRows = const [];
+      List<Map<String, dynamic>> liveSessRows = const [];
+      try {
+        final extra = await Future.wait<List<Map<String, dynamic>>>([
+          supabase.fetchAttendanceRecords(studentProfileId: uid),
+          supabase.fetchAttendanceSessions(activeOnly: true),
+        ]);
+        attRows = extra[0];
+        liveSessRows = extra[1];
+      } catch (_) {}
       if (!mounted) return;
       final rows = results[0] as List<Map<String, dynamic>>;
       final swaps = results[1] as List<Map<String, dynamic>>;
@@ -204,11 +297,16 @@ class _RoutineScreenState extends State<RoutineScreen> {
       final loaded = RoutineScreen.filterRoutinesForStudent(
         rows,
         sectionName: user.sectionName,
+        departmentName: user.department,
+        departmentCode: user.departmentCode,
+        semesterName: user.semesterName,
         advisingSubmissions: advisingSubs,
       );
       setState(() {
         _liveRoutines = loaded;
         _swapRequests = List<Map<String, dynamic>>.from(swaps);
+        _attendanceRecords = attRows;
+        _liveSessions = liveSessRows;
         if (!_hasUserSelectedDay) {
           final todayIdx = DateTime.now().weekday % 7;
           final active = BdCalendar.getActiveWorkingDayIndices(
@@ -220,6 +318,14 @@ class _RoutineScreenState extends State<RoutineScreen> {
               : (active.isNotEmpty ? active.first : 0);
         }
       });
+
+      unawaited(
+        PushNotificationService.instance.scheduleClassReminders(
+          loaded,
+          role: UserRole.student,
+          weeklyHolidays: supabase.weeklyHolidays,
+        ),
+      );
 
       _swapsSub?.cancel();
       _swapsSub = supabase
@@ -260,13 +366,28 @@ class _RoutineScreenState extends State<RoutineScreen> {
 
         return Scaffold(
           backgroundColor: colors.canvas,
-          body: CustomScrollView(
+          body: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragEnd: (details) {
+              final v = details.primaryVelocity ?? 0;
+              if (v < -300) {
+                AppHaptics.selection();
+                setState(() => _weekOffset += 1);
+              } else if (v > 300) {
+                AppHaptics.selection();
+                setState(() => _weekOffset -= 1);
+              }
+            },
+            child: CustomScrollView(
             slivers: [
               SliverToBoxAdapter(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const SizedBox(height: AppSpacing.md),
+                    // 0. Week Range & Navigation Bar (Prev / Range / Today / Next)
+                    _buildWeekNavigatorBar(colors, _currentWeekSunday()),
+                    const SizedBox(height: AppSpacing.sm),
                     // 1. Weekday Pill Strip
                     _buildWeekdayPillStrip(colors, days, safeIdx, allSlots),
                     const SizedBox(height: AppSpacing.md),
@@ -285,7 +406,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
                           Expanded(
                             child: Text(
                               _modeIndex == 0
-                                  ? '${currentDay.dayName} Schedule'
+                                  ? '${currentDay.dayName}, ${RoutineScreen.formatMonthDay(currentDay.date)}'
                                   : 'Peer Study Circles',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -321,7 +442,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
 
               // Content body based on mode
               if (_modeIndex == 0)
-                _buildClassesSliverList(colors, daySlots)
+                _buildClassesSliverList(colors, daySlots, currentDay.date)
               else
                 _buildPeerCirclesSliverList(colors),
 
@@ -333,8 +454,109 @@ class _RoutineScreenState extends State<RoutineScreen> {
               ),
             ],
           ),
+          ),
         );
       },
+    );
+  }
+
+  Widget _buildWeekNavigatorBar(AppColors colors, DateTime sunday) {
+    final rangeLabel = RoutineScreen.formatWeekRange(sunday);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+      child: Row(
+        children: [
+          Material(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              onTap: () {
+                AppHaptics.selection();
+                setState(() => _weekOffset -= 1);
+              },
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  border: Border.all(color: colors.line),
+                ),
+                child: Icon(Icons.chevron_left_rounded, size: 22, color: colors.fg),
+              ),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text(
+                  rangeLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colors.fg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (_weekOffset != 0)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      _weekOffset < 0
+                          ? '${_weekOffset.abs()} week${_weekOffset.abs() == 1 ? '' : 's'} ago'
+                          : 'In $_weekOffset week${_weekOffset == 1 ? '' : 's'}',
+                      style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (_weekOffset != 0) ...[
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                foregroundColor: colors.brand,
+              ),
+              onPressed: () {
+                AppHaptics.selection();
+                final todayIdx = DateTime.now().weekday % 7;
+                setState(() {
+                  _weekOffset = 0;
+                  _selectedDayOfWeek = todayIdx;
+                  _hasUserSelectedDay = true;
+                });
+              },
+              child: const Text('Today', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+            const SizedBox(width: 4),
+          ],
+          Material(
+            color: colors.surface,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              onTap: () {
+                AppHaptics.selection();
+                setState(() => _weekOffset += 1);
+              },
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  border: Border.all(color: colors.line),
+                ),
+                child: Icon(Icons.chevron_right_rounded, size: 22, color: colors.fg),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -571,10 +793,47 @@ class _RoutineScreenState extends State<RoutineScreen> {
     );
   }
 
-  Widget _buildClassesSliverList(AppColors colors, List<RoutineSlot> slots) {
+  Map<String, dynamic>? _findAttendanceForSlot(RoutineSlot slot, DateTime date) {
+    final targetIso = RoutineScreen.formatIsoDate(date);
+    final normCode = AdvisingEngine.normalizeCourseCode(slot.courseCode);
+    for (final rec in _attendanceRecords) {
+      final recCode = AdvisingEngine.normalizeCourseCode(
+        (rec['course_code'] ?? '').toString(),
+      );
+      if (recCode != normCode) continue;
+      final recDate = (rec['attendance_date'] ?? rec['date_str'] ?? '').toString();
+      if (recDate.startsWith(targetIso)) return rec;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findLiveSessionForSlot(RoutineSlot slot, DateTime date) {
+    final now = DateTime.now();
+    if (date.year != now.year || date.month != now.month || date.day != now.day) {
+      return null;
+    }
+    final normCode = AdvisingEngine.normalizeCourseCode(slot.courseCode);
+    for (final s in _liveSessions) {
+      if (s['is_live'] != true) continue;
+      final sCode = AdvisingEngine.normalizeCourseCode(
+        (s['course_code'] ?? '').toString(),
+      );
+      if (sCode == normCode) return s;
+    }
+    return null;
+  }
+
+  Widget _buildClassesSliverList(
+    AppColors colors,
+    List<RoutineSlot> slots,
+    DateTime selectedDate,
+  ) {
     if (_isLoading && slots.isEmpty) {
       return const UcSliverLoadingIndicator();
     }
+    final selectedIso = RoutineScreen.formatIsoDate(selectedDate);
+    final today = DateTime.now();
+    final isPastOrToday = !selectedDate.isAfter(DateTime(today.year, today.month, today.day));
 
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
@@ -630,6 +889,12 @@ class _RoutineScreenState extends State<RoutineScreen> {
             )
           else
             ...slots.map((slot) {
+              final attRec = isPastOrToday ? _findAttendanceForSlot(slot, selectedDate) : null;
+              final attStatus = (attRec?['status'] ?? '').toString().toLowerCase();
+              final liveSession = _findLiveSessionForSlot(slot, selectedDate);
+              final isCorrectionEligible =
+                  attStatus == 'absent' || attStatus == 'late';
+
               return Padding(
                 padding: const EdgeInsets.only(bottom: AppSpacing.md),
                 child: UcCard(
@@ -640,26 +905,44 @@ class _RoutineScreenState extends State<RoutineScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                slot.courseCode,
-                                style: TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: colors.brand,
+                          Flexible(
+                            child: Wrap(
+                              spacing: AppSpacing.xs,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  slot.courseCode,
+                                  style: TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.brand,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: AppSpacing.xs),
-                              UcBadge(
-                                label: slot.isLab ? 'LAB' : 'THEORY',
-                                variant: slot.isLab
-                                    ? UcBadgeVariant.warning
-                                    : UcBadgeVariant.neutral,
-                              ),
-                            ],
+                                UcBadge(
+                                  label: slot.isLab ? 'LAB' : 'THEORY',
+                                  variant: slot.isLab
+                                      ? UcBadgeVariant.warning
+                                      : UcBadgeVariant.neutral,
+                                ),
+                                if (liveSession != null)
+                                  const UcBadge(
+                                    label: 'LIVE NOW',
+                                    variant: UcBadgeVariant.success,
+                                  )
+                                else if (attStatus.isNotEmpty && attStatus != 'unscanned')
+                                  UcBadge(
+                                    label: attStatus.toUpperCase(),
+                                    variant: switch (attStatus) {
+                                      'present' => UcBadgeVariant.success,
+                                      'late' => UcBadgeVariant.warning,
+                                      'excused' => UcBadgeVariant.brand,
+                                      _ => UcBadgeVariant.danger,
+                                    },
+                                  ),
+                              ],
+                            ),
                           ),
                           const SizedBox(width: 8),
                           Flexible(
@@ -761,6 +1044,26 @@ class _RoutineScreenState extends State<RoutineScreen> {
                         ],
                       ),
                       const SizedBox(height: AppSpacing.md),
+                      if (liveSession != null) ...[
+                        UcButton(
+                          label: 'Scan Attendance QR',
+                          height: 44,
+                          width: double.infinity,
+                          icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                          onPressed: () {
+                            AttendanceCheckInHelper.openQrScannerAndSubmit(
+                              context: context,
+                              preferredSessionId: (liveSession['id'] ?? '').toString(),
+                              preferredCourseCode: slot.courseCode,
+                              preferredCourseTitle: slot.courseTitle,
+                              preferredInstructor: slot.teacher,
+                              preferredRoom: slot.room,
+                              onSuccess: _loadLiveRoutine,
+                            );
+                          },
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                      ],
                       Wrap(
                         spacing: 8,
                         runSpacing: 6,
@@ -786,6 +1089,25 @@ class _RoutineScreenState extends State<RoutineScreen> {
                             colors,
                             onTap: () => _openClassroomLink(slot, colors),
                           ),
+                          if (isCorrectionEligible)
+                            _buildQuickResourcePill(
+                              'Request Correction',
+                              Icons.edit_note_outlined,
+                              colors,
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => StudentAttendanceScreen(
+                                      initialCourseCode: slot.courseCode,
+                                      initialCorrectionDate: selectedIso,
+                                    ),
+                                  ),
+                                ).then((_) {
+                                  if (mounted) _loadLiveRoutine();
+                                });
+                              },
+                            ),
                           if (slot.isLab)
                             _buildQuickResourcePill(
                               'Lab Manual',

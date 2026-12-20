@@ -115,7 +115,10 @@ class CallPushService {
               CallSignalingService.instance.handleForegroundPushInvite(invite),
             );
           }
+          return;
         }
+        // Forward non-call foreground FCM pushes to PushNotificationService for deduped single banner.
+        PushNotificationService.instance.handleForegroundFcmMessage(msg);
       });
 
       FirebaseMessaging.onMessageOpenedApp.listen((msg) {
@@ -182,6 +185,7 @@ class CallPushService {
     await _tokenRefreshSub?.cancel();
     _tokenRefreshSub = null;
     _registeredUserId = null;
+    PushNotificationService.instance.markFcmActive(false);
     try {
       await _storage.delete(key: _activePushUserKey);
     } catch (_) {}
@@ -216,6 +220,20 @@ class CallPushService {
     if (client == null) return;
     final platform = Platform.isIOS ? 'ios' : 'android';
     try {
+      await client.rpc(
+        'claim_fcm_token',
+        params: {
+          'p_fcm_token': token,
+          'p_platform': platform,
+          'p_device_label': 'UniCampus Mobile',
+        },
+      );
+      PushNotificationService.instance.markFcmActive(true);
+      return;
+    } catch (_) {
+      // Fallback when claim_fcm_token RPC is not yet deployed.
+    }
+    try {
       final existing = await client
           .from('push_subscriptions')
           .select('id')
@@ -235,6 +253,7 @@ class CallPushService {
           'is_active': true,
         });
       }
+      PushNotificationService.instance.markFcmActive(true);
     } catch (_) {}
   }
 

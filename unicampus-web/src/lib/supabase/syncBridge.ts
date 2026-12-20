@@ -235,6 +235,7 @@ export interface SupabaseAuthResult {
   profile: Profile | null;
   error: string | null;
   needsEmailConfirmation?: boolean;
+  mustChangePassword?: boolean;
 }
 
 export interface SyncSystemSettings {
@@ -805,7 +806,11 @@ export const supabaseSyncBridge = {
         };
       }
 
-      return { profile: normalizeProfileRow(profileRow as Record<string, unknown>), error: null };
+      return {
+        profile: normalizeProfileRow(profileRow as Record<string, unknown>),
+        error: null,
+        mustChangePassword: Boolean(data.user.user_metadata?.must_change_password),
+      };
     } catch (err) {
       return {
         profile: null,
@@ -4189,6 +4194,43 @@ export const supabaseSyncBridge = {
     );
   },
 
+  async updateAttendanceSessionToken(params: {
+    sessionKey: string;
+    currentToken: string;
+    validTokens: string[];
+    rotationCount: number;
+    expiresAt: number;
+    isRotating?: boolean;
+    isLive?: boolean;
+  }): Promise<boolean> {
+    const client = getSupabaseClient();
+    if (!client || !params.sessionKey.trim()) return false;
+
+    return supabaseCircuitBreaker.execute(
+      async () => {
+        const patch: Record<string, unknown> = {
+          current_token: params.currentToken,
+          valid_tokens: params.validTokens,
+          rotation_count: params.rotationCount,
+          expires_at: params.expiresAt,
+          updated_at: new Date().toISOString(),
+        };
+        if (typeof params.isRotating === "boolean") {
+          patch.is_rotating = params.isRotating;
+        }
+        if (typeof params.isLive === "boolean") {
+          patch.is_live = params.isLive;
+        }
+        const { error } = await client
+          .from("attendance_sessions")
+          .update(patch)
+          .eq("id", params.sessionKey);
+        return !error;
+      },
+      () => false
+    );
+  },
+
   async upsertActiveAttendanceSession(
     session: SyncAttendanceSessionPayload,
     roster: unknown[]
@@ -4540,7 +4582,14 @@ export const supabaseSyncBridge = {
             ? sel.eq("exam_term_id", grp.examTermId)
             : sel.is("exam_term_id", null);
           const { data: existingRows, error: selErr } = await sel;
-          if (selErr) return false;
+          if (selErr) {
+            console.error(
+              "[syncBridge.upsertStudentGradesBatch] select existing failed:",
+              selErr.message,
+              selErr
+            );
+            return false;
+          }
           for (const existing of (existingRows || []) as Record<string, unknown>[]) {
             const key = `${String(existing.course_code)}::${String(existing.student_id)}::${
               existing.exam_term_id ? String(existing.exam_term_id) : "NULL"
@@ -4605,7 +4654,14 @@ export const supabaseSyncBridge = {
           const { error: insErr } = await client
             .from("student_grades")
             .insert(toInsert);
-          if (insErr) return false;
+          if (insErr) {
+            console.error(
+              "[syncBridge.upsertStudentGradesBatch] insert failed:",
+              insErr.message,
+              insErr
+            );
+            return false;
+          }
         }
 
         if (toUpdate.length > 0) {
@@ -4614,7 +4670,15 @@ export const supabaseSyncBridge = {
               client.from("student_grades").update(u.payload).eq("id", u.id)
             )
           );
-          if (updateResults.some((res) => Boolean(res.error))) return false;
+          const failedUpdate = updateResults.find((res) => Boolean(res.error));
+          if (failedUpdate?.error) {
+            console.error(
+              "[syncBridge.upsertStudentGradesBatch] update failed:",
+              failedUpdate.error.message,
+              failedUpdate.error
+            );
+            return false;
+          }
         }
 
         invalidateQueryCache("grades:");
@@ -4880,7 +4944,7 @@ export const supabaseSyncBridge = {
               preview ||
               (payload.attachmentUrl ? "Sent an attachment" : "Sent a message"),
             category: "message",
-            action_url: "/messages",
+            action_url: `/messages?peer=${encodeURIComponent(payload.senderId)}&thread=${encodeURIComponent(payload.threadId)}`,
             target_type: "user",
             target_user_id: payload.recipientId,
           }).catch(() => {});

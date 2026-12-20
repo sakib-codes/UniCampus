@@ -391,7 +391,6 @@ class _GradebookScreenState extends State<GradebookScreen> {
           'cq_passed': true,
           'mcq_passed': true,
           'practical_passed': true,
-          'passed_components': true,
           'total': 0.0,
           'gpa': 0.0,
           'letter_grade': 'F',
@@ -622,9 +621,18 @@ class _GradebookScreenState extends State<GradebookScreen> {
       setState(() {
         _rows = batch;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Grades published officially')),
-      );
+      final selectedTerm = _examTerms
+          .where((t) => (t['id'] ?? '').toString() == (_selectedExamTermId ?? ''))
+          .firstOrNull;
+      final isTermPublished = selectedTerm?['is_published'] == true;
+      final msg = selectedTerm == null
+          ? 'Marks submitted successfully for $_selectedCourse.'
+          : isTermPublished
+              ? 'Grades submitted & live on Student Portal (${selectedTerm['name']}).'
+              : 'Marks submitted (${selectedTerm['name']}). Waiting for Admin to publish the exam term.';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(msg)));
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1175,7 +1183,6 @@ class _GradeEditorSheetState extends State<_GradeEditorSheet> {
                     next['cq_passed'] = passEval.cqPassed;
                     next['mcq_passed'] = passEval.mcqPassed;
                     next['practical_passed'] = passEval.practicalPassed;
-                    next['passed_components'] = passEval.passedAllComponents;
                   } else {
                     next['attendance'] = v1;
                     next['quiz'] = v2;

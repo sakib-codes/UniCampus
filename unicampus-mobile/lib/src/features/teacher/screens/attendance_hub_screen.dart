@@ -11,6 +11,8 @@ import '../../../widgets/common/uc_avatar.dart';
 import '../../../widgets/common/uc_badge.dart';
 import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
+import '../../../widgets/common/uc_empty_state.dart';
+import '../../../widgets/common/uc_segmented_tabs.dart';
 import '../../../widgets/common/uc_viewfinder_scanner.dart';
 import '../../auth/controllers/auth_controller.dart';
 
@@ -64,19 +66,33 @@ class AttendanceHubScreen extends StatefulWidget {
     required String courseCode,
     String section = '',
     String semesterName = '',
+    String courseDepartmentName = '',
+    bool includeAllDeptStudents = false,
     List<Map<String, dynamic>> advisingSubmissions = const [],
+    List<Map<String, dynamic>> existingRecords = const [],
   }) {
     final deptId = (teacher.departmentId ?? '').trim();
     final deptName = teacher.department.trim().toLowerCase();
+    final courseDept = courseDepartmentName.trim().toLowerCase();
+
     final deptStudents = directory.where((p) {
       if (p.role != UserRole.student || !p.isApproved) return false;
+      final pDept = p.department.trim().toLowerCase();
+      final pDeptCode = (p.departmentCode ?? '').trim().toLowerCase();
+      if (courseDept.isNotEmpty &&
+          courseDept != 'campus wide' &&
+          courseDept != 'general' &&
+          (pDept == courseDept || pDeptCode == courseDept)) {
+        return true;
+      }
       if (deptId.isNotEmpty && (p.departmentId ?? '').trim().isNotEmpty) {
         return p.departmentId!.trim() == deptId;
       }
       if (deptName.isNotEmpty &&
           deptName != 'campus wide' &&
-          p.department.trim().isNotEmpty) {
-        return p.department.trim().toLowerCase() == deptName;
+          deptName != 'general' &&
+          pDept.isNotEmpty) {
+        return pDept == deptName || pDeptCode == deptName;
       }
       return deptId.isEmpty;
     }).toList();
@@ -88,7 +104,9 @@ class AttendanceHubScreen extends StatefulWidget {
 
     final enrolledProfileIds = <String>{};
     final enrolledStudentIds = <String>{};
-    if (normCourse.isNotEmpty && advisingSubmissions.isNotEmpty) {
+    if (!includeAllDeptStudents &&
+        normCourse.isNotEmpty &&
+        advisingSubmissions.isNotEmpty) {
       for (final raw in advisingSubmissions) {
         final st = (raw['status'] ?? '').toString().trim().toLowerCase();
         if (st != 'approved' && st != 'submitted') continue;
@@ -116,41 +134,89 @@ class AttendanceHubScreen extends StatefulWidget {
       }
     }
 
-    final hasAdvisingFilter =
-        enrolledProfileIds.isNotEmpty || enrolledStudentIds.isNotEmpty;
+    final hasAdvisingFilter = !includeAllDeptStudents &&
+        (enrolledProfileIds.isNotEmpty || enrolledStudentIds.isNotEmpty);
     final normSem = semesterName.trim().toLowerCase();
+    final semPrefix = normSem.isNotEmpty ? normSem.split(' ').first : '';
 
-    final scoped = deptStudents.where((p) {
-      final sid = (p.studentId ?? p.campusId).trim();
-      if (hasAdvisingFilter) {
+    bool matchesSemester(UserProfile p) {
+      if (normSem.isEmpty) return true;
+      final pSem = (p.semesterName ?? '').trim().toLowerCase();
+      if (pSem.isEmpty) return true;
+      return pSem == normSem || (semPrefix.isNotEmpty && pSem.startsWith(semPrefix));
+    }
+
+    bool matchesSection(UserProfile p) {
+      if (targetSecSlug.isEmpty || targetSecSlug == 'general') return true;
+      final pSec = (p.sectionName ?? '').trim();
+      if (pSec.isEmpty) return true;
+      return AdvisingEngine.deriveSectionSlug(pSec) == targetSecSlug;
+    }
+
+    List<UserProfile> scoped;
+    if (includeAllDeptStudents) {
+      scoped = deptStudents;
+    } else if (hasAdvisingFilter) {
+      scoped = deptStudents.where((p) {
+        final sid = (p.studentId ?? p.campusId).trim();
         return enrolledProfileIds.contains(p.id.trim()) ||
             (sid.isNotEmpty && enrolledStudentIds.contains(sid));
+      }).toList();
+    } else {
+      scoped = deptStudents
+          .where((p) => matchesSemester(p) && matchesSection(p))
+          .toList();
+      if (scoped.isEmpty && deptStudents.isNotEmpty) {
+        scoped = deptStudents.where(matchesSemester).toList();
       }
-      if (normSem.isNotEmpty &&
-          (p.semesterName ?? '').trim().isNotEmpty &&
-          p.semesterName!.trim().toLowerCase() != normSem) {
-        return false;
-      }
-      if (targetSecSlug.isNotEmpty &&
-          (p.sectionName ?? '').trim().isNotEmpty &&
-          AdvisingEngine.deriveSectionSlug(p.sectionName!) != targetSecSlug) {
-        return false;
-      }
-      return true;
-    }).toList();
+    }
 
-    return scoped
-        .map((p) => <String, dynamic>{
-              'id': p.id,
-              'name': p.name,
-              'studentId': p.studentId ?? p.campusId,
-              'guardianPhone': p.emergencyPhone ?? '',
-              'avatarText': p.name.isNotEmpty ? p.name[0].toUpperCase() : 'S',
-              'checkInTime': '--',
-              'checkInMethod': '--',
-              'status': 'unscanned',
-            })
-        .toList();
+    final existingByPid = <String, Map<String, dynamic>>{};
+    final existingBySid = <String, Map<String, dynamic>>{};
+    for (final rec in existingRecords) {
+      final pid = (rec['student_profile_id'] ?? '').toString().trim();
+      final sid = (rec['student_id'] ?? '').toString().trim();
+      if (pid.isNotEmpty) existingByPid[pid] = rec;
+      if (sid.isNotEmpty) existingBySid[sid] = rec;
+    }
+
+    final seenPids = <String>{};
+    final rows = <Map<String, dynamic>>[];
+    for (final p in scoped) {
+      seenPids.add(p.id.trim());
+      final sid = (p.studentId ?? p.campusId).trim();
+      final rec = existingByPid[p.id.trim()] ?? existingBySid[sid];
+      rows.add(<String, dynamic>{
+        'id': p.id,
+        'name': p.name,
+        'studentId': sid,
+        'guardianPhone': p.emergencyPhone ?? '',
+        'avatarText': p.name.isNotEmpty ? p.name[0].toUpperCase() : 'S',
+        'checkInTime': (rec?['check_in_time'] ?? '--').toString(),
+        'checkInMethod': (rec?['check_in_method'] ?? '--').toString(),
+        'status': (rec?['status'] ?? 'unscanned').toString(),
+      });
+    }
+
+    // Include any students who already checked in via QR/PIN even if outside default filter
+    for (final rec in existingRecords) {
+      final pid = (rec['student_profile_id'] ?? '').toString().trim();
+      if (pid.isEmpty || seenPids.contains(pid)) continue;
+      seenPids.add(pid);
+      final name = (rec['student_name'] ?? 'Student').toString();
+      rows.add(<String, dynamic>{
+        'id': pid,
+        'name': name,
+        'studentId': (rec['student_id'] ?? pid).toString(),
+        'guardianPhone': '',
+        'avatarText': name.isNotEmpty ? name[0].toUpperCase() : 'S',
+        'checkInTime': (rec['check_in_time'] ?? '--').toString(),
+        'checkInMethod': (rec['check_in_method'] ?? 'QR').toString(),
+        'status': (rec['status'] ?? 'present').toString(),
+      });
+    }
+
+    return rows;
   }
 
   @visibleForTesting
@@ -235,17 +301,20 @@ class AttendanceHubScreen extends StatefulWidget {
 
 class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   final Random _random = Random();
-  bool _isGeneratingQr = true;
+  int _activeTab = 0; // 0 = QR Hub, 1 = Manual Roll-Call, 2 = Corrections
+  bool get _isGeneratingQr => _activeTab == 0;
   bool _isSessionLive = true;
   final bool _isRotating = true;
   int _rotationCount = 1;
   int _secondsLeft = 15;
   Timer? _rotationTimer;
   StreamSubscription<List<Map<String, dynamic>>>? _sessionsSub;
+  StreamSubscription<List<Map<String, dynamic>>>? _correctionsSub;
 
   String _selectedOptionKey = '';
   String _courseCode = '';
   String _courseTitle = '';
+  String _courseDepartmentName = '';
   String _section = '';
   String _semesterName = '';
   String _room = '';
@@ -260,6 +329,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   List<UserProfile> _cachedDirectory = const [];
   List<Map<String, dynamic>> _cachedAdvisingSubmissions = const [];
   List<Map<String, dynamic>> _historySessions = const [];
+  List<Map<String, dynamic>> _correctionRequests = const [];
   String? _loadError;
 
   @override
@@ -332,7 +402,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         setState(() {
           _rotateTokenOnly();
         });
-        _syncSessionToSupabase();
+        _syncSessionToSupabase(tokenOnly: true);
       } else {
         setState(() => _secondsLeft--);
       }
@@ -356,6 +426,9 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         supabase.fetchAdvisingSubmissions(
           departmentCode: user.departmentCode,
         ),
+        supabase.fetchStudentInquiries(
+          teacherProfileId: SupabaseService.isValidUuid(uid) ? uid : null,
+        ),
       ]);
 
       final routines = results[0] as List<Map<String, dynamic>>;
@@ -363,6 +436,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
       final directory = results[2] as List<UserProfile>;
       final sessions = results[3] as List<Map<String, dynamic>>;
       final advisingSubs = results[4] as List<Map<String, dynamic>>;
+      final inquiryRows = results[5] as List<Map<String, dynamic>>;
 
       if (!mounted) return;
 
@@ -379,6 +453,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
           'key': optKey,
           'code': code,
           'title': SchemaNormalizer.subjectTitle(r, fallback: code),
+          'departmentName': (r['department_name'] ?? '').toString().trim(),
           'section': sec,
           'semesterName': (r['semester_name'] ?? '').toString().trim(),
           'room': (r['room'] ?? 'TBA').toString(),
@@ -395,6 +470,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
             'key': optKey,
             'code': code,
             'title': SchemaNormalizer.subjectTitle(s, fallback: code),
+            'departmentName': user.department,
             'section': 'Section A',
             'semesterName': (s['semester_name'] ?? '').toString().trim(),
             'room': 'Academic Room',
@@ -406,6 +482,21 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
       final activeCode = activeOpt?['code'] ?? '';
       final activeSection = activeOpt?['section'] ?? '';
       final activeSem = activeOpt?['semesterName'] ?? '';
+      final activeDept = activeOpt?['departmentName'] ?? '';
+      final activeShortSec = activeSection.replaceAll('Section ', '').trim();
+      final now = DateTime.now();
+      final todayYmd =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final initialSessionId = activeCode.isNotEmpty
+          ? '$activeCode::Section ${activeShortSec.isEmpty ? 'A' : activeShortSec}::$todayYmd'
+          : '';
+      List<Map<String, dynamic>> existingRecs = const [];
+      if (initialSessionId.isNotEmpty) {
+        try {
+          existingRecs =
+              await supabase.fetchAttendanceRecords(sessionId: initialSessionId);
+        } catch (_) {}
+      }
 
       final studentRoster = AttendanceHubScreen.buildScopedRoster(
         directory: directory,
@@ -413,7 +504,9 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         courseCode: activeCode,
         section: activeSection,
         semesterName: activeSem,
+        courseDepartmentName: activeDept,
         advisingSubmissions: advisingSubs,
+        existingRecords: existingRecs,
       );
 
       final courseCodesSet = options
@@ -441,14 +534,31 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
 
       final scopedSessions = sessions.where(isScopedSession).toList();
 
+      bool isCorrectionInquiry(Map<String, dynamic> r) {
+        final subj = (r['subject'] ?? '').toString().toLowerCase();
+        final type = (r['inquiry_type'] ?? '').toString().toLowerCase();
+        if (!subj.contains('attendance correction') && type != 'medical') {
+          return false;
+        }
+        final tid = (r['teacher_profile_id'] ?? '').toString().trim();
+        final code = AdvisingEngine.normalizeCourseCode(
+          (r['course_code'] ?? '').toString(),
+        );
+        return (SupabaseService.isValidUuid(uid) && tid == uid) ||
+            (code.isNotEmpty && courseCodesSet.contains(code)) ||
+            tid.isEmpty;
+      }
+
       setState(() {
         _cachedDirectory = directory;
         _cachedAdvisingSubmissions = advisingSubs;
         _courseOptions = options;
+        _correctionRequests = inquiryRows.where(isCorrectionInquiry).toList();
         if (activeOpt != null) {
           _selectedOptionKey = activeOpt['key']!;
           _courseCode = activeOpt['code']!;
           _courseTitle = activeOpt['title']!;
+          _courseDepartmentName = activeOpt['departmentName'] ?? '';
           _section = activeOpt['section']!;
           _semesterName = activeOpt['semesterName'] ?? '';
           _room = activeOpt['room']!;
@@ -461,6 +571,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
           _selectedOptionKey = '';
           _courseCode = '';
           _courseTitle = '';
+          _courseDepartmentName = '';
           _section = '';
           _semesterName = '';
           _room = '';
@@ -473,6 +584,14 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         _roster = studentRoster;
         _historySessions = scopedSessions;
       });
+
+      _correctionsSub?.cancel();
+      _correctionsSub = supabase.streamStudentInquiries().listen((rows) {
+        if (!mounted) return;
+        setState(() {
+          _correctionRequests = rows.where(isCorrectionInquiry).toList();
+        });
+      }, onError: (_) {});
 
       _sessionsSub?.cancel();
       _sessionsSub = supabase.streamAttendanceSessions().listen((rows) {
@@ -509,7 +628,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
     }
   }
 
-  Future<void> _syncSessionToSupabase() async {
+  Future<void> _syncSessionToSupabase({bool tokenOnly = false}) async {
     final supabase = SupabaseService.instance;
     if (!supabase.isLiveMode ||
         supabase.client == null ||
@@ -518,9 +637,27 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
     }
     final user = AuthController.instance.user;
     final uid = supabase.currentUser?.id ?? user.id;
-    final expiresAtMs = DateTime.now().millisecondsSinceEpoch + 15000;
+    // Rolling 90-min session window so students never lose LIVE NOW on 15s token rotation.
+    final expiresAtMs = DateTime.now().millisecondsSinceEpoch +
+        const Duration(minutes: 90).inMilliseconds;
 
     try {
+      if (tokenOnly) {
+        await supabase.client!
+            .from('attendance_sessions')
+            .update({
+              'current_token': _currentToken,
+              'current_pin': _currentPin,
+              'valid_tokens': _validTokens,
+              'rotation_count': _rotationCount,
+              'expires_at': expiresAtMs,
+              'is_live': _isSessionLive,
+              'updated_at': DateTime.now().toIso8601String(),
+            })
+            .eq('id', _sessionId);
+        return;
+      }
+
       await supabase.upsertAttendanceSession({
         'id': _sessionId,
         'session_id': _sessionId,
@@ -547,6 +684,99 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
         'updated_at': DateTime.now().toIso8601String(),
       });
     } catch (_) {}
+  }
+
+  Future<void> _decideCorrection(
+    Map<String, dynamic> req, {
+    required String decision, // 'present', 'excused', 'declined'
+  }) async {
+    final supabase = SupabaseService.instance;
+    final reqId = (req['id'] ?? '').toString();
+    if (!supabase.isLiveMode || supabase.client == null) {
+      setState(() {
+        _correctionRequests = _correctionRequests.map((r) {
+          if (r['id'] == reqId) {
+            return {
+              ...r,
+              'status': decision == 'declined' ? 'closed' : 'approved',
+              'reply_text': decision == 'declined'
+                  ? 'Request declined.'
+                  : 'Approved as ${decision.toUpperCase()}.',
+            };
+          }
+          return r;
+        }).toList();
+      });
+      return;
+    }
+
+    try {
+      final isApprove = decision == 'present' || decision == 'excused';
+      final subj = (req['subject'] ?? '').toString();
+      final dateMatch = RegExp(r'(\d{4}-\d{2}-\d{2})').firstMatch(subj);
+      final targetDate = dateMatch?.group(1) ??
+          DateTime.now().toIso8601String().split('T').first;
+      final courseCode = (req['course_code'] ?? _courseCode).toString().trim();
+      final studentPid = (req['student_profile_id'] ?? '').toString().trim();
+      final studentId = (req['student_id'] ?? studentPid).toString().trim();
+      final studentName = (req['student_name'] ?? 'Student').toString().trim();
+
+      if (isApprove && SupabaseService.isValidUuid(studentPid) && courseCode.isNotEmpty) {
+        final sessionKey = '$courseCode::Section $_shortSection::$targetDate';
+        await supabase.upsertAttendanceRecords([
+          {
+            'session_id': sessionKey,
+            'course_code': courseCode,
+            'course_title': _courseTitle.isNotEmpty ? _courseTitle : courseCode,
+            'section': 'Section $_shortSection',
+            'date_str': targetDate,
+            'student_profile_id': studentPid,
+            'student_id': studentId,
+            'student_name': studentName,
+            'status': decision,
+            'check_in_method': 'MANUAL',
+            'checked_in_at': DateTime.now().toIso8601String(),
+          },
+        ]);
+        // Acknowledge matching absent alert if one exists
+        try {
+          final alerts = await supabase.fetchAbsentAlerts(
+            studentProfileId: studentPid,
+            courseCode: courseCode,
+            dateStr: targetDate,
+          );
+          for (final a in alerts) {
+            final aid = (a['id'] ?? '').toString();
+            if (aid.isNotEmpty) await supabase.acknowledgeAbsentAlert(aid);
+          }
+        } catch (_) {}
+      }
+
+      await supabase.client!.from('student_inquiries').update({
+        'status': isApprove ? 'approved' : 'closed',
+        'reply_text': isApprove
+            ? 'Attendance updated to ${decision.toUpperCase()} for $targetDate.'
+            : 'Correction request declined after attendance verification.',
+        'replied_at': DateTime.now().toIso8601String(),
+      }).eq('id', reqId);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isApprove
+                ? 'Updated $studentName to ${decision.toUpperCase()}.'
+                : 'Correction request declined.',
+          ),
+        ),
+      );
+      await _loadLiveHub();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to process correction: $e')),
+      );
+    }
   }
 
   Future<void> _setStudentStatus(int index, String status) async {
@@ -762,6 +992,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
   void dispose() {
     _rotationTimer?.cancel();
     _sessionsSub?.cancel();
+    _correctionsSub?.cancel();
     _topicCtrl.dispose();
     super.dispose();
   }
@@ -796,7 +1027,9 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
           AppSpacing.lg,
           AppSpacing.lg,
           AppSpacing.lg,
-          widget.embedded ? 96 : AppSpacing.lg,
+          widget.embedded
+              ? MediaQuery.paddingOf(context).bottom + 116
+              : MediaQuery.paddingOf(context).bottom + 24,
         ),
         child: Column(
           children: [
@@ -920,6 +1153,8 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                                 courseCode: match['code']!,
                                 section: match['section']!,
                                 semesterName: match['semesterName'] ?? '',
+                                courseDepartmentName:
+                                    match['departmentName'] ?? '',
                                 advisingSubmissions: _cachedAdvisingSubmissions,
                               )
                             : _roster;
@@ -927,6 +1162,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                           _selectedOptionKey = match['key']!;
                           _courseCode = match['code']!;
                           _courseTitle = match['title']!;
+                          _courseDepartmentName = match['departmentName'] ?? '';
                           _section = match['section']!;
                           _semesterName = match['semesterName'] ?? '';
                           _room = match['room']!;
@@ -995,34 +1231,14 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                     ),
                   ],
                   const SizedBox(height: AppSpacing.lg),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: UcButton(
-                          label: 'Dynamic QR Hub',
-                          variant: _isGeneratingQr
-                              ? UcButtonVariant.primary
-                              : UcButtonVariant.outline,
-                          height: 44,
-                          onPressed: () {
-                            setState(() => _isGeneratingQr = true);
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: UcButton(
-                          label: 'Manual Roll-Call',
-                          variant: !_isGeneratingQr
-                              ? UcButtonVariant.primary
-                              : UcButtonVariant.outline,
-                          height: 44,
-                          onPressed: () {
-                            setState(() => _isGeneratingQr = false);
-                          },
-                        ),
-                      ),
+                  UcSegmentedTabs(
+                    tabs: [
+                      'QR Hub',
+                      'Roll-Call',
+                      'Requests (${_correctionRequests.where((r) => (r['status'] ?? 'open').toString() == 'open').length})',
                     ],
+                    selectedIndex: _activeTab,
+                    onSelected: (idx) => setState(() => _activeTab = idx),
                   ),
                 ],
               ),
@@ -1083,7 +1299,7 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                                 ? null
                                 : () {
                                     setState(() => _rotateTokenOnly());
-                                    _syncSessionToSupabase();
+                                    _syncSessionToSupabase(tokenOnly: true);
                                   },
                             child: ConstrainedBox(
                               constraints: const BoxConstraints(
@@ -1154,95 +1370,230 @@ class _AttendanceHubScreenState extends State<AttendanceHubScreen> {
                   ],
                 ),
               ),
-            ] else ...[
+            ] else if (_activeTab == 1) ...[
               // Manual Roster List
-              UcCard(
-                padding: EdgeInsets.zero,
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: _roster.length,
-                  separatorBuilder: (context, index) => const Divider(),
-                  itemBuilder: (context, index) {
-                    final row = _roster[index];
-                    final status = (row['status'] ?? 'unscanned').toString();
-                    final isPresent = status == 'present' || status == 'late';
-                    final isExcused = status == 'excused';
-                    final isAbsent = status == 'absent';
+              if (_roster.isEmpty)
+                UcCard(
+                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  child: Column(
+                    children: [
+                      const UcEmptyState(
+                        icon: Icons.groups_outlined,
+                        title: 'No students matched this section',
+                        subtitle:
+                            'Students who scan the QR code or enter the PIN will appear automatically. You can also load all students in this department.',
+                      ),
+                      if (_cachedDirectory.any((p) => p.role == UserRole.student)) ...[
+                        const SizedBox(height: AppSpacing.md),
+                        UcButton(
+                          label: 'Load All Dept Students',
+                          variant: UcButtonVariant.outline,
+                          icon: const Icon(Icons.group_add_outlined, size: 18),
+                          onPressed: () {
+                            final allDept = AttendanceHubScreen.buildScopedRoster(
+                              directory: _cachedDirectory,
+                              teacher: AuthController.instance.user,
+                              courseCode: _courseCode,
+                              section: _section,
+                              semesterName: _semesterName,
+                              courseDepartmentName: _courseDepartmentName,
+                              includeAllDeptStudents: true,
+                              advisingSubmissions: _cachedAdvisingSubmissions,
+                            );
+                            setState(() => _roster = allDept);
+                            _syncSessionToSupabase();
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+                )
+              else
+                UcCard(
+                  padding: EdgeInsets.zero,
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: _roster.length,
+                    separatorBuilder: (context, index) => const Divider(),
+                    itemBuilder: (context, index) {
+                      final row = _roster[index];
+                      final status = (row['status'] ?? 'unscanned').toString();
+                      final isPresent = status == 'present' || status == 'late';
+                      final isExcused = status == 'excused';
+                      final isAbsent = status == 'absent';
 
-                    return ListTile(
-                      title: Text(
-                        (row['name'] ?? 'Student').toString(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: colors.fg,
+                      return ListTile(
+                        title: Text(
+                          (row['name'] ?? 'Student').toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: colors.fg,
+                          ),
                         ),
-                      ),
-                      subtitle: Text(
-                        '${row['studentId'] ?? '--'} • ${status.toUpperCase()}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 12,
-                          color: isPresent
-                              ? colors.success
-                              : (isExcused
-                                  ? colors.warning
-                                  : (isAbsent ? colors.danger : colors.fgMuted)),
+                        subtitle: Text(
+                          '${row['studentId'] ?? '--'} • ${status.toUpperCase()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12,
+                            color: isPresent
+                                ? colors.success
+                                : (isExcused
+                                    ? colors.warning
+                                    : (isAbsent ? colors.danger : colors.fgMuted)),
+                          ),
                         ),
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              tooltip: 'Mark Present',
+                              icon: Icon(
+                                isPresent
+                                    ? Icons.check_circle
+                                    : Icons.check_circle_outline,
+                                color: colors.success,
+                              ),
+                              onPressed: () => _setStudentStatus(index, 'present'),
+                            ),
+                            IconButton(
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              tooltip: 'Mark Excused',
+                              icon: Icon(
+                                isExcused
+                                    ? Icons.event_available
+                                    : Icons.event_busy_outlined,
+                                color: colors.warning,
+                              ),
+                              onPressed: () => _setStudentStatus(index, 'excused'),
+                            ),
+                            IconButton(
+                              constraints: const BoxConstraints(
+                                minWidth: 44,
+                                minHeight: 44,
+                              ),
+                              tooltip: 'Mark Absent',
+                              icon: Icon(
+                                isAbsent ? Icons.cancel : Icons.cancel_outlined,
+                                color: colors.danger,
+                              ),
+                              onPressed: () => _setStudentStatus(index, 'absent'),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ] else ...[
+              // Attendance Correction Requests Tab
+              if (_correctionRequests.isEmpty)
+                const UcEmptyState.card(
+                  icon: Icons.rule_folder_outlined,
+                  title: 'No correction requests',
+                  subtitle:
+                      'Student attendance correction and medical excusal requests will appear here.',
+                )
+              else
+                ..._correctionRequests.map((req) {
+                  final status = (req['status'] ?? 'open').toString().toLowerCase();
+                  final isOpen = status == 'open';
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                    child: UcCard(
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          IconButton(
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
-                            ),
-                            tooltip: 'Mark Present',
-                            icon: Icon(
-                              isPresent
-                                  ? Icons.check_circle
-                                  : Icons.check_circle_outline,
-                              color: colors.success,
-                            ),
-                            onPressed: () => _setStudentStatus(index, 'present'),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${req['student_name'] ?? 'Student'} • ${req['course_code'] ?? ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.fg,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              UcBadge(
+                                label: status.toUpperCase(),
+                                variant: status == 'approved'
+                                    ? UcBadgeVariant.success
+                                    : (status == 'closed'
+                                        ? UcBadgeVariant.danger
+                                        : UcBadgeVariant.warning),
+                              ),
+                            ],
                           ),
-                          IconButton(
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
+                          const SizedBox(height: 4),
+                          Text(
+                            (req['subject'] ?? '').toString(),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: colors.brand,
                             ),
-                            tooltip: 'Mark Excused',
-                            icon: Icon(
-                              isExcused
-                                  ? Icons.event_available
-                                  : Icons.event_busy_outlined,
-                              color: colors.warning,
-                            ),
-                            onPressed: () => _setStudentStatus(index, 'excused'),
                           ),
-                          IconButton(
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
-                            ),
-                            tooltip: 'Mark Absent',
-                            icon: Icon(
-                              isAbsent ? Icons.cancel : Icons.cancel_outlined,
-                              color: colors.danger,
-                            ),
-                            onPressed: () => _setStudentStatus(index, 'absent'),
+                          const SizedBox(height: 4),
+                          Text(
+                            (req['message'] ?? '').toString(),
+                            style: TextStyle(fontSize: 12, color: colors.fgMuted),
                           ),
+                          if (isOpen) ...[
+                            const SizedBox(height: AppSpacing.sm),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                UcButton(
+                                  label: 'Approve Present',
+                                  height: 44,
+                                  onPressed: () =>
+                                      _decideCorrection(req, decision: 'present'),
+                                ),
+                                UcButton(
+                                  label: 'Excused',
+                                  variant: UcButtonVariant.outline,
+                                  height: 44,
+                                  onPressed: () =>
+                                      _decideCorrection(req, decision: 'excused'),
+                                ),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(44, 44),
+                                  ),
+                                  onPressed: () =>
+                                      _decideCorrection(req, decision: 'declined'),
+                                  child: Text(
+                                    'Decline',
+                                    style: TextStyle(color: colors.danger),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
-                    );
-                  },
-                ),
-              ),
+                    ),
+                  );
+                }),
             ],
             const SizedBox(height: AppSpacing.lg),
             UcButton(

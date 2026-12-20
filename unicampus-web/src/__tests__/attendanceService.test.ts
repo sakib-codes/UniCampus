@@ -31,7 +31,9 @@ vi.mock("@/lib/supabase/syncBridge", async () => {
       ...actual.supabaseSyncBridge,
       isLive: vi.fn(() => false),
       upsertActiveAttendanceSession: vi.fn(async () => true),
+      updateAttendanceSessionToken: vi.fn(async () => true),
       fetchActiveAttendanceSession: vi.fn(async () => null),
+      fetchLiveAttendanceSessions: vi.fn(async () => []),
       fetchAttendanceRecords: vi.fn(async () => []),
       submitAttendanceCheckIn: vi.fn(async () => ({
         success: false,
@@ -448,6 +450,25 @@ describe("attendanceService", () => {
       expect(res.success).toBe(true);
       expect(res.student?.studentId).toBe("211-15-4424");
       expect(res.student?.status).toBe("present");
+    });
+
+    it("uses rolling 90-minute expiresAt and token-only update on rotateToken in Live Mode", () => {
+      mockedBridge.isLive.mockReturnValue(true);
+      mockedBridge.updateAttendanceSessionToken.mockClear();
+      mockedBridge.upsertActiveAttendanceSession.mockClear();
+      const before = Date.now();
+      const sess = createCourseSession({
+        courseCode: "CSE-3101",
+        courseName: "Algorithms",
+        section: "Section A",
+        instructor: "Dr. Asif",
+      });
+      expect(sess.expiresAt - before).toBeGreaterThanOrEqual(89 * 60 * 1000);
+      void saveActiveSession(sess, [], { skipRemoteSync: true });
+      const rotated = rotateToken(sess.dbSessionId);
+      expect(rotated.expiresAt - before).toBeGreaterThanOrEqual(89 * 60 * 1000);
+      expect(mockedBridge.updateAttendanceSessionToken).toHaveBeenCalledTimes(1);
+      expect(mockedBridge.upsertActiveAttendanceSession).not.toHaveBeenCalled();
     });
   });
 });

@@ -11,6 +11,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/models/presence_status.dart';
+import '../../../core/services/presence_realtime_service.dart';
 import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../auth/controllers/auth_controller.dart';
@@ -303,36 +304,63 @@ class CallSignalingService extends ChangeNotifier {
   List<String> get _turnUrls => _envValue(
         'TURN_URL',
         const String.fromEnvironment('TURN_URL'),
-      ).split(',').map((u) => u.trim()).where((u) => u.isNotEmpty).toList();
+      )
+          .split(',')
+          .map((u) => u.trim())
+          .where((u) => u.startsWith('turn:') || u.startsWith('turns:'))
+          .toList();
 
-  bool get _hasTurnRelay => _turnUrls.isNotEmpty;
+  String get _turnUsername => _envValue(
+        'TURN_USERNAME',
+        const String.fromEnvironment('TURN_USERNAME'),
+      );
 
-  Map<String, dynamic> _iceConfig() {
-    final turnUrls = _turnUrls;
-    final turnUser = _envValue(
-      'TURN_USERNAME',
-      const String.fromEnvironment('TURN_USERNAME'),
-    );
-    final turnPass = _envValue(
-      'TURN_CREDENTIAL',
-      const String.fromEnvironment('TURN_CREDENTIAL'),
-    );
+  String get _turnCredential => _envValue(
+        'TURN_CREDENTIAL',
+        const String.fromEnvironment('TURN_CREDENTIAL'),
+      );
+
+  bool get _hasTurnRelay =>
+      _turnUrls.isNotEmpty &&
+      _turnUsername.isNotEmpty &&
+      _turnCredential.isNotEmpty;
+
+  @visibleForTesting
+  static Map<String, dynamic> buildIceConfig({
+    required List<String> turnUrls,
+    required String turnUser,
+    required String turnPass,
+  }) {
+    final validTurnUrls = turnUrls
+        .map((u) => u.trim())
+        .where((u) => u.startsWith('turn:') || u.startsWith('turns:'))
+        .toList();
+    final hasValidTurn = validTurnUrls.isNotEmpty &&
+        turnUser.trim().isNotEmpty &&
+        turnPass.trim().isNotEmpty;
     final servers = <Map<String, dynamic>>[
       {
         'urls': [
           'stun:stun.l.google.com:19302',
           'stun:stun1.l.google.com:19302',
+          'stun:stun.relay.metered.ca:80',
         ],
       },
-      if (turnUrls.isNotEmpty)
+      if (hasValidTurn)
         {
-          'urls': turnUrls,
-          if (turnUser.isNotEmpty) 'username': turnUser,
-          if (turnPass.isNotEmpty) 'credential': turnPass,
+          'urls': validTurnUrls,
+          'username': turnUser.trim(),
+          'credential': turnPass.trim(),
         },
     ];
     return {'iceServers': servers, 'sdpSemantics': 'unified-plan'};
   }
+
+  Map<String, dynamic> _iceConfig({bool stunOnly = false}) => buildIceConfig(
+        turnUrls: stunOnly ? const <String>[] : _turnUrls,
+        turnUser: stunOnly ? '' : _turnUsername,
+        turnPass: stunOnly ? '' : _turnCredential,
+      );
 
   String _generateUuid() {
     final rng = Random.secure();
@@ -399,6 +427,9 @@ class CallSignalingService extends ChangeNotifier {
     }
     _signalChannel = null;
     _currentUserId = null;
+    _processedSignalIds.clear();
+    _handledCallIds.clear();
+    _loggedCallIds.clear();
   }
 
   Future<void> _sendSignal({
@@ -527,6 +558,7 @@ class CallSignalingService extends ChangeNotifier {
         _incomingInvite = invite;
         _error = null;
         _dismissKeyboard();
+        PresenceRealtimeService.instance.setActiveCallProtection(true);
         notifyListeners();
         final isForeground =
             WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -685,6 +717,7 @@ class CallSignalingService extends ChangeNotifier {
     _error = null;
     _incomingInvite = null;
     _dismissKeyboard();
+    PresenceRealtimeService.instance.setActiveCallProtection(true);
     notifyListeners();
     _startOutgoingPoll(newCallId);
 
@@ -779,6 +812,7 @@ class CallSignalingService extends ChangeNotifier {
 
     _phase = CallPhase.connecting;
     _error = null;
+    PresenceRealtimeService.instance.setActiveCallProtection(true);
     notifyListeners();
     unawaited(_cancelIncomingCallNotification());
     _startConnectTimeout(invite.callId);
@@ -871,6 +905,7 @@ class CallSignalingService extends ChangeNotifier {
     _incomingInvite = invite;
     _error = null;
     _dismissKeyboard();
+    PresenceRealtimeService.instance.setActiveCallProtection(true);
     notifyListeners();
     _startRingTimeout(invite.callId);
   }
@@ -1031,15 +1066,32 @@ class CallSignalingService extends ChangeNotifier {
   }
 
   Future<void> _createPeerConnection(String activeCallId, String peerId) async {
-    final pc = await createPeerConnection(_iceConfig())
-        .timeout(const Duration(seconds: 5));
-    _pendingIce.clear();
-
-    if (_localAudioStream != null) {
-      for (final track in _localAudioStream!.getAudioTracks()) {
-        await pc.addTrack(track, _localAudioStream!);
+    Future<RTCPeerConnection> initPc({required bool stunOnly}) async {
+      final candidatePc = await createPeerConnection(
+        _iceConfig(stunOnly: stunOnly),
+      ).timeout(const Duration(seconds: 5));
+      try {
+        if (_localAudioStream != null) {
+          for (final track in _localAudioStream!.getAudioTracks()) {
+            await candidatePc.addTrack(track, _localAudioStream!);
+          }
+        }
+        return candidatePc;
+      } catch (_) {
+        try {
+          await candidatePc.close();
+        } catch (_) {}
+        rethrow;
       }
     }
+
+    RTCPeerConnection pc;
+    try {
+      pc = await initPc(stunOnly: false);
+    } catch (_) {
+      pc = await initPc(stunOnly: true);
+    }
+    _pendingIce.clear();
 
     pc.onIceCandidate = (RTCIceCandidate candidate) {
       if (candidate.candidate == null || _currentUserId == null) return;
@@ -1189,6 +1241,7 @@ class CallSignalingService extends ChangeNotifier {
     unawaited(_cancelIncomingCallNotification());
     unawaited(CallPushService.instance.endCallkitUi(_callId));
     unawaited(_stopScreenShareService());
+    PresenceRealtimeService.instance.setActiveCallProtection(false);
     _ringTimer?.cancel();
     _ringTimer = null;
     _connectTimer?.cancel();
@@ -1202,28 +1255,52 @@ class CallSignalingService extends ChangeNotifier {
     _pendingAutoScreenShare = false;
     _connectedAt = null;
     _hadScreenShare = false;
-    if (_localAudioStream != null) {
-      for (final t in _localAudioStream!.getTracks()) {
-        t.stop();
-      }
-      _localAudioStream!.dispose();
-      _localAudioStream = null;
+    try {
+      unawaited(Helper.setSpeakerphoneOn(false).catchError((_) {}));
+    } catch (_) {}
+    final audioStream = _localAudioStream;
+    _localAudioStream = null;
+    if (audioStream != null) {
+      try {
+        for (final t in audioStream.getTracks()) {
+          try {
+            unawaited(t.stop().catchError((_) {}));
+          } catch (_) {}
+        }
+      } catch (_) {}
+      try {
+        unawaited(audioStream.dispose().catchError((_) {}));
+      } catch (_) {}
     }
-    if (_localScreenStream != null) {
-      for (final t in _localScreenStream!.getTracks()) {
-        t.stop();
-      }
-      _localScreenStream!.dispose();
-      _localScreenStream = null;
+    final screenStream = _localScreenStream;
+    _localScreenStream = null;
+    if (screenStream != null) {
+      try {
+        for (final t in screenStream.getTracks()) {
+          try {
+            unawaited(t.stop().catchError((_) {}));
+          } catch (_) {}
+        }
+      } catch (_) {}
+      try {
+        unawaited(screenStream.dispose().catchError((_) {}));
+      } catch (_) {}
     }
     _screenSender = null;
     if (_renderersReady) {
-      remoteScreenRenderer.srcObject = null;
-      localScreenRenderer.srcObject = null;
+      try {
+        remoteScreenRenderer.srcObject = null;
+      } catch (_) {}
+      try {
+        localScreenRenderer.srcObject = null;
+      } catch (_) {}
     }
-    if (_pc != null) {
-      _pc!.close();
-      _pc = null;
+    final activePc = _pc;
+    _pc = null;
+    if (activePc != null) {
+      try {
+        unawaited(activePc.close().catchError((_) {}));
+      } catch (_) {}
     }
     _pendingIce.clear();
 

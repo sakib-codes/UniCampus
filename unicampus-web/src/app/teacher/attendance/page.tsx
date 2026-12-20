@@ -29,10 +29,12 @@ import {
   isUuid,
   supabaseSyncBridge,
   type SyncAttendanceRecordUpsert,
+  type SyncStudentInquiry,
 } from "@/lib/supabase/syncBridge";
+import { getSupabaseClient } from "@/lib/supabase/client";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { useMaintenanceLockdown } from "@/lib/adminSettings";
-import { Toast } from "@/components/ui";
+import { Badge, Button, Toast } from "@/components/ui";
 import {
   SessionConfigBar,
   AttendanceQrHub,
@@ -226,6 +228,13 @@ export default function TeacherAttendancePage() {
 
   // Status & Save State
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [correctionRequests, setCorrectionRequests] = useState<SyncStudentInquiry[]>([]);
+  const [processingCorrectionId, setProcessingCorrectionId] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<{ open: boolean; message: string; tone: "success" | "danger" | "warning" }>({
+    open: false,
+    message: "",
+    tone: "success",
+  });
   const [lastAutoSaveSeconds, setLastAutoSaveSeconds] = useState(4);
   const [themeMode, setThemeMode] = useState<"light" | "dark">(() => {
     if (typeof document === "undefined") return "light";
@@ -519,6 +528,154 @@ export default function TeacherAttendancePage() {
     }, 2000);
     return () => clearInterval(timer);
   }, []);
+
+  const loadCorrectionRequests = useCallback(async () => {
+    if (isDemoMode || !supabaseSyncBridge.isLive()) return;
+    const rows = await supabaseSyncBridge.fetchStudentInquiries({
+      teacherProfileId: isUuid(faculty.id) ? faculty.id : undefined,
+    });
+    const pending = rows.filter((r) => {
+      if (r.status !== "open") return false;
+      const subj = (r.subject || "").toLowerCase();
+      const msg = (r.message || "").toLowerCase();
+      const isCorrection =
+        subj.includes("attendance correction") ||
+        subj.includes("correction") ||
+        msg.includes("attendance correction");
+      if (!isCorrection) return false;
+      if (!selectedCourse) return true;
+      return (
+        !r.teacherProfileId ||
+        r.teacherProfileId === faculty.id ||
+        r.courseCode.toUpperCase() === selectedCourse.toUpperCase()
+      );
+    });
+    setCorrectionRequests(pending);
+  }, [faculty.id, isDemoMode, selectedCourse]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadCorrectionRequests();
+    });
+    if (isDemoMode || !supabaseSyncBridge.isLive()) return;
+    const client = getSupabaseClient();
+    if (!client) return;
+    const ch = client
+      .channel(`teacher-attendance-corrections-${faculty.id || "all"}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "student_inquiries" },
+        () => {
+          void loadCorrectionRequests();
+        }
+      )
+      .subscribe();
+    return () => {
+      void client.removeChannel(ch);
+    };
+  }, [faculty.id, isDemoMode, loadCorrectionRequests]);
+
+  const handleDecideCorrection = useCallback(
+    async (req: SyncStudentInquiry, decision: "present" | "excused" | "decline") => {
+      if (isMaintenanceLocked) {
+        setLockdownToastOpen(true);
+        return;
+      }
+      setProcessingCorrectionId(req.id);
+      try {
+        if (decision === "present" || decision === "excused") {
+          const targetSession = sessionRef.current;
+          const dateMatch = `${req.subject} ${req.message}`.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+          const attendanceDate = dateMatch ? dateMatch[1] : getTodayAttendanceDateKey();
+          const courseCode = (req.courseCode || targetSession.courseCode || selectedCourse).toUpperCase();
+          const sessionId =
+            courseCode === targetSession.courseCode.toUpperCase()
+              ? targetSession.dbSessionId || activeSessionKey
+              : buildAttendanceSessionKey(courseCode, selectedSectionName, attendanceDate);
+
+          if (!isDemoMode && supabaseSyncBridge.isLive() && isUuid(req.studentProfileId)) {
+            await supabaseSyncBridge.upsertAttendanceRecords([
+              {
+                sessionId,
+                sessionRunId: targetSession.sessionId,
+                departmentId: faculty.departmentId || null,
+                courseCode,
+                courseTitle: targetSession.courseName || courseCode,
+                section: normalizeAttendanceSection(selectedSectionName),
+                dateStr: attendanceDate,
+                attendanceDate,
+                studentProfileId: req.studentProfileId,
+                studentId: req.studentId || req.studentProfileId,
+                studentName: req.studentName,
+                status: decision,
+                checkInMethod: "MANUAL",
+                checkInTime: new Date().toLocaleTimeString(),
+              },
+            ]);
+            const client = getSupabaseClient();
+            if (client) {
+              try {
+                await client
+                  .from("absent_alerts")
+                  .update({ acknowledged: true })
+                  .eq("student_profile_id", req.studentProfileId)
+                  .ilike("course_code", courseCode);
+              } catch {
+                // non-blocking
+              }
+            }
+            await supabaseSyncBridge.replyToStudentInquiry(
+              req.id,
+              decision === "present"
+                ? `Approved: attendance updated to Present for ${courseCode}.`
+                : `Approved: attendance updated to Excused for ${courseCode}.`
+            );
+            await supabaseSyncBridge.approveMedicalInquiry(req.id);
+          }
+
+          if (courseCode === targetSession.courseCode.toUpperCase()) {
+            setRoster((prev) =>
+              prev.map((row) =>
+                row.id === req.studentProfileId ||
+                (req.studentId && row.studentId.toLowerCase() === req.studentId.toLowerCase())
+                  ? { ...row, status: decision, checkInMethod: "MANUAL" }
+                  : row
+              )
+            );
+          }
+          setCorrectionRequests((prev) => prev.filter((item) => item.id !== req.id));
+          setActionToast({
+            open: true,
+            tone: "success",
+            message: `${req.studentName} marked ${decision === "present" ? "Present" : "Excused"}.`,
+          });
+        } else {
+          if (!isDemoMode && supabaseSyncBridge.isLive()) {
+            await supabaseSyncBridge.replyToStudentInquiry(
+              req.id,
+              `Declined: attendance correction request for ${req.courseCode} could not be approved.`
+            );
+          }
+          setCorrectionRequests((prev) => prev.filter((item) => item.id !== req.id));
+          setActionToast({
+            open: true,
+            tone: "warning",
+            message: `Declined correction request from ${req.studentName}.`,
+          });
+        }
+      } finally {
+        setProcessingCorrectionId(null);
+      }
+    },
+    [
+      activeSessionKey,
+      faculty.departmentId,
+      isDemoMode,
+      isMaintenanceLocked,
+      selectedCourse,
+      selectedSectionName,
+    ]
+  );
 
   // Sync a batch of student roster rows to `public.attendance_records` (awaiting parent session upsert first)
   const syncRecordsToDb = useCallback(
@@ -948,6 +1105,80 @@ export default function TeacherAttendancePage() {
         </div>
       </section>
 
+      {/* Pending Attendance Correction Requests */}
+      {correctionRequests.length > 0 && (
+        <section className="rounded-2xl bg-surface border border-line p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-line">
+            <div>
+              <h2 className="text-sm font-semibold text-fg">
+                Pending Attendance Correction Requests
+              </h2>
+              <p className="text-xs text-fg-muted mt-0.5">
+                Review student requests to update absent or late records.
+              </p>
+            </div>
+            <Badge variant="warning">{correctionRequests.length} pending</Badge>
+          </div>
+
+          <div className="space-y-3">
+            {correctionRequests.map((req) => {
+              const busy = processingCorrectionId === req.id;
+              return (
+                <div
+                  key={req.id}
+                  className="rounded-xl bg-canvas border border-line p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-fg">
+                        {req.studentName}
+                      </span>
+                      {req.studentId && (
+                        <span className="text-xs font-mono text-fg-muted">
+                          {req.studentId}
+                        </span>
+                      )}
+                      <Badge variant="brand">{req.courseCode}</Badge>
+                    </div>
+                    <p className="text-xs font-medium text-fg">{req.subject}</p>
+                    <p className="text-xs text-fg-muted">{req.message}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="min-h-[44px]"
+                      disabled={busy}
+                      onClick={() => void handleDecideCorrection(req, "present")}
+                    >
+                      Approve Present
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="min-h-[44px]"
+                      disabled={busy}
+                      onClick={() => void handleDecideCorrection(req, "excused")}
+                    >
+                      Excused
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="min-h-[44px] text-danger"
+                      disabled={busy}
+                      onClick={() => void handleDecideCorrection(req, "decline")}
+                    >
+                      Decline
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* 3. STICKY BOTTOM ACTION BAR */}
       <AttendanceStickyFooter
         lastAutoSaveSeconds={lastAutoSaveSeconds}
@@ -967,6 +1198,13 @@ export default function TeacherAttendancePage() {
         tone="danger"
         message={maintenanceReason}
         onClose={() => setLockdownToastOpen(false)}
+        durationMs={3500}
+      />
+      <Toast
+        open={actionToast.open}
+        tone={actionToast.tone}
+        message={actionToast.message}
+        onClose={() => setActionToast((prev) => ({ ...prev, open: false }))}
         durationMs={3500}
       />
     </div>

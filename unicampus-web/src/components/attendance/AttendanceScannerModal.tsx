@@ -30,7 +30,6 @@ import { Modal } from "@/components/ui/Modal";
 import { Collapse } from "@/components/ui/Collapse";
 import { Button } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Select";
-import { EmptyState } from "@/components/ui/EmptyState";
 
 interface AttendanceScannerModalProps {
   isOpen: boolean;
@@ -296,15 +295,10 @@ export default function AttendanceScannerModal({
     }
   }, [isDemoMode]);
 
-  const hasAvailableLiveSession = isDemoMode || liveSessions.length > 0;
+  const hasAvailableLiveSession = true;
 
   useEffect(() => {
-    if (
-      isOpen &&
-      effectiveTab === "camera" &&
-      !isSuccess &&
-      hasAvailableLiveSession
-    ) {
+    if (isOpen && effectiveTab === "camera" && !isSuccess) {
       queueMicrotask(() => {
         void startCamera();
       });
@@ -472,31 +466,35 @@ export default function AttendanceScannerModal({
             Done &amp; Return to Dashboard
           </Button>
         </div>
-      ) : !isDemoMode && isLoadingSessions && liveSessions.length === 0 ? (
-        <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
-          <RefreshCw className="w-6 h-6 text-brand animate-spin" />
-          <p className="text-xs text-fg-muted">
-            Checking for active classroom attendance sessions...
-          </p>
-        </div>
-      ) : !isDemoMode && liveSessions.length === 0 ? (
-        <EmptyState
-          icon={<CalendarClock className="w-5 h-5" />}
-          title="No live attendance sessions"
-          description="Your instructors haven't opened a live QR or PIN check-in session yet. Ask your instructor to start a session, then refresh."
-          action={
-            <Button
-              variant="secondary"
-              className="min-h-[44px]"
-              onClick={() => void loadLiveSessions()}
-              leftIcon={<RefreshCw className="w-4 h-4" />}
-            >
-              Refresh Live Sessions
-            </Button>
-          }
-        />
       ) : (
         <div className="space-y-4 pt-1">
+          {!isDemoMode && liveSessions.length === 0 && (
+            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-surface-2 border border-line text-xs text-fg-muted">
+              <CalendarClock className="w-4 h-4 text-brand shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-0 space-y-1">
+                <p className="text-fg font-medium">
+                  {isLoadingSessions
+                    ? "Checking for active classroom sessions..."
+                    : "No listed live session yet"}
+                </p>
+                <p>
+                  You can still scan your instructor&apos;s live QR code or enter the 6-digit PIN — check-in will automatically match the active session.
+                </p>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="min-h-[44px] shrink-0 px-2.5"
+                onClick={() => void loadLiveSessions()}
+                aria-label="Refresh live sessions"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${isLoadingSessions ? "animate-spin" : ""}`}
+                />
+              </Button>
+            </div>
+          )}
+
           {/* Concurrent Session Picker when >1 live session is open */}
           {liveSessions.length > 1 && (
             <div className="space-y-1.5">

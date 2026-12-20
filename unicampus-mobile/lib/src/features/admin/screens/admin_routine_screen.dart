@@ -9,6 +9,7 @@ import '../../../widgets/common/uc_button.dart';
 import '../../../widgets/common/uc_card.dart';
 import '../../../widgets/common/uc_form_screen.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../../student/screens/routine_screen.dart';
 
 class AdminRoutineScreen extends StatefulWidget {
   final bool embedded;
@@ -128,8 +129,58 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
   ];
   List<Map<String, dynamic>> _facultyProfiles = const [];
   List<Map<String, dynamic>>? _lastConflicts;
+  String _selectedDeptFilter = 'all';
+  int _weekOffset = 0;
   bool _isLoading = false;
   StreamSubscription<List<Map<String, dynamic>>>? _swapsSub;
+
+  DateTime _currentWeekSunday() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return today
+        .subtract(Duration(days: today.weekday % 7))
+        .add(Duration(days: _weekOffset * 7));
+  }
+
+  bool _slotMatchesFilter(Map<String, dynamic> row, String filterId) {
+    if (filterId == 'all' || _isDeptAdmin) return true;
+    Map<String, dynamic>? dept;
+    for (final d in _departments) {
+      if ((d['id'] ?? '').toString() == filterId) {
+        dept = d;
+        break;
+      }
+    }
+    if (dept == null) return true;
+    final dId = (dept['id'] ?? '').toString();
+    final dName = (dept['name'] ?? '').toString().trim().toLowerCase();
+    final dCode = (dept['code'] ?? '').toString().trim().toLowerCase();
+
+    final rowDeptId = (row['department_id'] ?? '').toString();
+    if (rowDeptId.isNotEmpty && rowDeptId == dId) return true;
+    final rowDeptName = (row['department_name'] ?? '').toString().trim().toLowerCase();
+    if (rowDeptName.isNotEmpty &&
+        ((dName.isNotEmpty && rowDeptName == dName) ||
+            (dCode.isNotEmpty && rowDeptName == dCode))) {
+      return true;
+    }
+    final subjCode = (row['subject_code'] ?? row['course_code'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (dCode.isNotEmpty && subjCode.startsWith('$dCode-')) return true;
+
+    final teacherId = (row['teacher_id'] ?? '').toString().trim();
+    if (teacherId.isNotEmpty) {
+      for (final f in _facultyProfiles) {
+        if ((f['id'] ?? '').toString() == teacherId &&
+            (f['department_id'] ?? '').toString() == dId) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -350,6 +401,9 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
   @override
   Widget build(BuildContext context) {
     final colors = context.appColors;
+    final sunday = _currentWeekSunday();
+    final visibleSlots =
+        _slots.where((s) => _slotMatchesFilter(s, _selectedDeptFilter)).toList();
 
     return Scaffold(
       backgroundColor: colors.canvas,
@@ -452,9 +506,108 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
             const SizedBox(height: AppSpacing.md),
             const LinearProgressIndicator(minHeight: 2),
           ],
-          const SizedBox(height: AppSpacing.xl),
+          const SizedBox(height: AppSpacing.md),
+          // Week Navigator Bar
+          Row(
+            children: [
+              Material(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  onTap: () => setState(() => _weekOffset -= 1),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      border: Border.all(color: colors.line),
+                    ),
+                    child: Icon(Icons.chevron_left_rounded, size: 22, color: colors.fg),
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  RoutineScreen.formatWeekRange(sunday),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colors.fg,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              if (_weekOffset != 0)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () => setState(() => _weekOffset = 0),
+                  child: const Text('Today', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
+              const SizedBox(width: 4),
+              Material(
+                color: colors.surface,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  onTap: () => setState(() => _weekOffset += 1),
+                  child: Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      border: Border.all(color: colors.line),
+                    ),
+                    child: Icon(Icons.chevron_right_rounded, size: 22, color: colors.fg),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (!_isDeptAdmin && _departments.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.md),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: _selectedDeptFilter == 'all' ||
+                      _departments.any((d) => (d['id'] ?? '').toString() == _selectedDeptFilter)
+                  ? _selectedDeptFilter
+                  : 'all',
+              decoration: InputDecoration(
+                labelText: 'Filter by Department',
+                filled: true,
+                fillColor: colors.surface,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  borderSide: BorderSide(color: colors.line),
+                ),
+              ),
+              items: [
+                const DropdownMenuItem(value: 'all', child: Text('All Departments')),
+                ..._departments.map(
+                  (d) => DropdownMenuItem(
+                    value: (d['id'] ?? '').toString(),
+                    child: Text(
+                      '${d['code'] ?? ''} · ${d['name'] ?? ''}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _selectedDeptFilter = v);
+              },
+            ),
+          ],
+          const SizedBox(height: AppSpacing.lg),
           Text(
-            'Active Classrooms & Scheduled Slots (${_slots.length})',
+            'Active Classrooms & Scheduled Slots (${visibleSlots.length})',
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w700,
@@ -462,10 +615,11 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
             ),
           ),
           const SizedBox(height: AppSpacing.md),
-          ..._slots.map((slot) {
+          ...visibleSlots.map((slot) {
             final dayIdx =
                 AdminRoutineScreen._normalizeDayOfWeek(slot['day_of_week']);
             final dayLabel = _dayNames[dayIdx];
+            final slotDate = sunday.add(Duration(days: dayIdx));
             final isHoliday = BdCalendar.isHoliday(
               dayIdx,
               SupabaseService.instance.weeklyHolidays,
@@ -496,7 +650,7 @@ class _AdminRoutineScreenState extends State<AdminRoutineScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '$code • $dayLabel • $time',
+                            '$code • $dayLabel, ${RoutineScreen.formatMonthDay(slotDate)} • $time',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -655,9 +809,21 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
   final TextEditingController _meetingUrlCtrl = TextEditingController();
   late int _dayOfWeek;
   late String _departmentName;
+  String? _selectedTeacherId;
   bool _saving = false;
 
   static const _dayLabels = BdCalendar.fullDayNames;
+
+  Future<void> _pickTime(TextEditingController ctrl) async {
+    final now = TimeOfDay.now();
+    final picked = await showTimePicker(context: context, initialTime: now);
+    if (picked == null || !mounted) return;
+    final h12 = picked.hourOfPeriod == 0 ? 12 : picked.hourOfPeriod;
+    final mm = picked.minute.toString().padLeft(2, '0');
+    final hh = h12.toString().padLeft(2, '0');
+    final mer = picked.period == DayPeriod.am ? 'AM' : 'PM';
+    setState(() => ctrl.text = '$hh:$mm $mer');
+  }
 
   @override
   void initState() {
@@ -703,8 +869,8 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
 
     final teacherName = _teacherCtrl.text.trim();
     final normalizedTeacher = teacherName.toLowerCase();
-    String? matchedTeacherId;
-    if (normalizedTeacher.isNotEmpty) {
+    String? matchedTeacherId = _selectedTeacherId;
+    if (matchedTeacherId == null && normalizedTeacher.isNotEmpty) {
       for (final p in widget.facultyProfiles) {
         final name =
             (p['full_name'] ?? p['name'] ?? '').toString().trim().toLowerCase();
@@ -853,19 +1019,63 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
                 ),
               ],
               const SizedBox(height: AppSpacing.sm),
+              if (widget.departments.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: widget.departments.any(
+                    (d) => (d['name'] ?? '').toString() == _departmentName,
+                  )
+                      ? _departmentName
+                      : (widget.departments.first['name'] ?? '').toString(),
+                  decoration: const InputDecoration(labelText: 'Department'),
+                  items: widget.departments
+                      .map(
+                        (d) => DropdownMenuItem(
+                          value: (d['name'] ?? '').toString(),
+                          child: Text(
+                            '${d['code'] ?? ''} · ${d['name'] ?? ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: widget.isDeptAdmin
+                      ? null
+                      : (v) {
+                          if (v != null) setState(() => _departmentName = v);
+                        },
+                ),
+                const SizedBox(height: AppSpacing.sm),
+              ],
               Row(
                 children: [
                   Expanded(
                     child: TextField(
                       controller: _startCtrl,
-                      decoration: const InputDecoration(labelText: 'Start Time'),
+                      decoration: InputDecoration(
+                        labelText: 'Start Time',
+                        hintText: '09:00 AM',
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.schedule_outlined, size: 18),
+                          tooltip: 'Pick start time',
+                          onPressed: () => _pickTime(_startCtrl),
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(width: AppSpacing.sm),
                   Expanded(
                     child: TextField(
                       controller: _endCtrl,
-                      decoration: const InputDecoration(labelText: 'End Time'),
+                      decoration: InputDecoration(
+                        labelText: 'End Time',
+                        hintText: '10:30 AM',
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.schedule_outlined, size: 18),
+                          tooltip: 'Pick end time',
+                          onPressed: () => _pickTime(_endCtrl),
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -876,11 +1086,40 @@ class _AddRoutineSlotSheetState extends State<_AddRoutineSlotSheet> {
                 decoration: const InputDecoration(labelText: 'Room / Lab'),
               ),
               const SizedBox(height: AppSpacing.sm),
-              TextField(
-                controller: _teacherCtrl,
-                decoration: const InputDecoration(labelText: 'Instructor Name'),
-              ),
-              const SizedBox(height: AppSpacing.sm),
+              if (widget.facultyProfiles.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: _selectedTeacherId,
+                  decoration: const InputDecoration(labelText: 'Faculty Instructor'),
+                  hint: const Text('Select faculty member'),
+                  items: widget.facultyProfiles.map((f) {
+                    final fid = (f['id'] ?? '').toString();
+                    final fname = (f['full_name'] ?? f['name'] ?? 'Faculty').toString();
+                    return DropdownMenuItem(
+                      value: fid,
+                      child: Text(fname, overflow: TextOverflow.ellipsis),
+                    );
+                  }).toList(),
+                  onChanged: (v) {
+                    setState(() {
+                      _selectedTeacherId = v;
+                      final match = widget.facultyProfiles.firstWhere(
+                        (f) => (f['id'] ?? '').toString() == v,
+                        orElse: () => const {},
+                      );
+                      _teacherCtrl.text =
+                          (match['full_name'] ?? match['name'] ?? '').toString();
+                    });
+                  },
+                ),
+                const SizedBox(height: AppSpacing.sm),
+              ] else ...[
+                TextField(
+                  controller: _teacherCtrl,
+                  decoration: const InputDecoration(labelText: 'Instructor Name'),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+              ],
               Row(
                 children: [
                   Expanded(

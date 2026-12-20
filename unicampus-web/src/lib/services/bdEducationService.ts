@@ -332,6 +332,34 @@ class BdEducationService {
     return created;
   }
 
+  async toggleExamTermPublishAsync(
+    termId: string,
+    isPublished: boolean
+  ): Promise<{ ok: boolean; terms: ExamTerm[]; error?: string }> {
+    const previous = this.getExamTerms();
+    const updated = previous.map((t) =>
+      t.id === termId ? { ...t, is_published: isPublished } : t
+    );
+    writeJson(KEYS.EXAM_TERMS, updated);
+
+    const client = getSupabaseClient();
+    if (client && supabaseSyncBridge.isLive() && isUuid(termId)) {
+      const { error } = await client
+        .from("exam_terms")
+        .update({ is_published: isPublished, updated_at: new Date().toISOString() })
+        .eq("id", termId);
+      if (error) {
+        writeJson(KEYS.EXAM_TERMS, previous);
+        console.error(
+          "[bdEducationService] exam_terms publish update failed:",
+          error.message
+        );
+        return { ok: false, terms: previous, error: error.message };
+      }
+    }
+    return { ok: true, terms: updated };
+  }
+
   toggleExamTermPublish(termId: string, isPublished: boolean): ExamTerm[] {
     const updated = this.getExamTerms().map((t) =>
       t.id === termId ? { ...t, is_published: isPublished } : t

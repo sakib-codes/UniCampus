@@ -25,6 +25,9 @@ interface StudentInquiryModalProps {
   preselectedTeacher?: InquiryTeacherOption;
   teacherOptions?: InquiryTeacherOption[];
   availableCourses?: string[];
+  initialSubject?: string;
+  initialInquiryType?: "general" | "medical" | "advising";
+  initialCourseCode?: string;
   onSubmitted?: (inquiry: SyncStudentInquiry) => void;
   onNotify?: (message: string, tone?: ToastTone) => void;
 }
@@ -40,6 +43,9 @@ export function StudentInquiryModal({
   preselectedTeacher,
   teacherOptions = [],
   availableCourses = [],
+  initialSubject = "",
+  initialInquiryType = "general",
+  initialCourseCode = "",
   onSubmitted,
   onNotify,
 }: StudentInquiryModalProps) {
@@ -48,11 +54,13 @@ export function StudentInquiryModal({
   const [teacherId, setTeacherId] = useState<string>(
     preselectedTeacher?.id || teacherOptions[0]?.id || ""
   );
-  const [courseCode, setCourseCode] = useState<string>(availableCourses[0] || "");
-  const [inquiryType, setInquiryType] = useState<"general" | "medical" | "advising">(
-    "general"
+  const [courseCode, setCourseCode] = useState<string>(
+    initialCourseCode || availableCourses[0] || ""
   );
-  const [subject, setSubject] = useState("");
+  const [inquiryType, setInquiryType] = useState<"general" | "medical" | "advising">(
+    initialInquiryType
+  );
+  const [subject, setSubject] = useState(initialSubject);
   const [message, setMessage] = useState("");
   const [attachmentName, setAttachmentName] = useState("");
   const [attachmentUrl, setAttachmentUrl] = useState("");
@@ -67,11 +75,24 @@ export function StudentInquiryModal({
       const matchedTeacher =
         preselectedTeacher || teacherOptions.find((t) => t.id === nextTeacherId);
       const defaultCourse =
-        availableCourses[0] || matchedTeacher?.courses?.[0] || "";
+        initialCourseCode ||
+        availableCourses[0] ||
+        matchedTeacher?.courses?.[0] ||
+        "";
       setCourseCode(defaultCourse);
+      setInquiryType(initialInquiryType);
+      setSubject(initialSubject);
       setErrorMsg(null);
     });
-  }, [availableCourses, open, preselectedTeacher, teacherOptions]);
+  }, [
+    availableCourses,
+    initialCourseCode,
+    initialInquiryType,
+    initialSubject,
+    open,
+    preselectedTeacher,
+    teacherOptions,
+  ]);
 
   const resolvedTeacher =
     preselectedTeacher || teacherOptions.find((t) => t.id === teacherId) || null;

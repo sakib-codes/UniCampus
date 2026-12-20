@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -46,6 +47,7 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   bool _isUploadingAttachment = false;
   bool _isComposerFocused = false;
   bool _hasComposerText = false;
+  bool _showMediaIconsWhileTyping = false;
   bool _isRecordingVoice = false;
   bool _isUploadingVoice = false;
   int _recordingSeconds = 0;
@@ -132,7 +134,10 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
   void _handleComposerTextChange() {
     final hasText = _msgController.text.trim().isNotEmpty;
     if (hasText != _hasComposerText && mounted) {
-      setState(() => _hasComposerText = hasText);
+      setState(() {
+        _hasComposerText = hasText;
+        if (!hasText) _showMediaIconsWhileTyping = false;
+      });
     }
   }
 
@@ -227,7 +232,8 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
             body: preview.isNotEmpty ? preview : 'Sent a message',
             targetType: PushTargetType.user,
             category: 'message',
-            actionUrl: '/messages',
+            actionUrl:
+                '/messages?peer=${Uri.encodeComponent(uid)}&thread=${Uri.encodeComponent(_threadId)}',
             targetUserId: _peerId,
           )
           .catchError((_) => false),
@@ -368,6 +374,157 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
       );
     });
     _scrollToBottom();
+  }
+
+  final ImagePicker _imagePicker = ImagePicker();
+
+  Future<void> _uploadAndSendImageBytes({
+    required Uint8List bytes,
+    required String fileName,
+    required String contentType,
+  }) async {
+    final supabase = SupabaseService.instance;
+    final safeName = fileName.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    if (supabase.isLiveMode && supabase.client != null) {
+      setState(() => _isUploadingAttachment = true);
+      try {
+        final url = await supabase.uploadFile(
+          bucket: SupabaseService.bucketChatAttachments,
+          path: '$_threadId/${DateTime.now().millisecondsSinceEpoch}_$safeName',
+          bytes: bytes,
+          contentType: contentType,
+        );
+        final uid = _myUid;
+        final inserted = await supabase.sendDirectMessage(
+          senderId: uid,
+          senderName: AuthController.instance.user.name,
+          recipientId: _peerId,
+          recipientName: widget.conversation.peerName,
+          body: '📷 Photo',
+          threadId: _threadId,
+          attachmentUrl: url,
+        );
+        if (!mounted) return;
+        final parsed = ChatMessage.fromSupabase(inserted, currentUserId: uid);
+        setState(() {
+          if (!_messages.any((m) => m.id == parsed.id)) {
+            _messages.add(parsed);
+          }
+        });
+        _scrollToBottom();
+        _notifyPeerDm(
+          bodyPreview: '📷 Photo',
+          senderName: AuthController.instance.user.name,
+        );
+      } catch (e) {
+        if (!mounted) return;
+        _showChatSnackBar('Photo upload failed: $e');
+      } finally {
+        if (mounted) setState(() => _isUploadingAttachment = false);
+      }
+      return;
+    }
+
+    setState(() {
+      _messages.add(
+        ChatMessage(
+          id: 'msg_${DateTime.now().millisecondsSinceEpoch}',
+          senderId: 'me',
+          text: '📷 $safeName',
+          timestamp: 'Just now',
+          isMe: true,
+          status: 'sent',
+          attachmentUrl: safeName,
+        ),
+      );
+    });
+    _scrollToBottom();
+  }
+
+  Future<void> _handleCameraPhotoPick() async {
+    if (_isUploadingAttachment) return;
+    AppHaptics.light();
+    try {
+      final photo = await _imagePicker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 82,
+        maxWidth: 1600,
+      );
+      if (photo == null || !mounted) return;
+      final bytes = await photo.readAsBytes();
+      final name = photo.name.isNotEmpty
+          ? photo.name
+          : 'camera_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final ext = name.split('.').last.toLowerCase();
+      final contentType = switch (ext) {
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        _ => 'image/jpeg',
+      };
+      await _uploadAndSendImageBytes(
+        bytes: bytes,
+        fileName: name,
+        contentType: contentType,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      _showChatSnackBar('Camera unavailable or permission denied.');
+    }
+  }
+
+  Future<void> _handleGalleryPhotoPick() async {
+    if (_isUploadingAttachment) return;
+    AppHaptics.light();
+    try {
+      final photo = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1920,
+      );
+      if (photo != null && mounted) {
+        final bytes = await photo.readAsBytes();
+        final name = photo.name.isNotEmpty
+            ? photo.name
+            : 'photo_${DateTime.now().millisecondsSinceEpoch}.jpg';
+        final ext = name.split('.').last.toLowerCase();
+        final contentType = switch (ext) {
+          'png' => 'image/png',
+          'webp' => 'image/webp',
+          'gif' => 'image/gif',
+          _ => 'image/jpeg',
+        };
+        await _uploadAndSendImageBytes(
+          bytes: bytes,
+          fileName: name,
+          contentType: contentType,
+        );
+        return;
+      }
+    } catch (_) {
+      // Fallback to FilePicker image selection on unsupported platforms
+      final picked = await SupabaseService.instance.pickSingleFile(
+        type: FileType.image,
+        dialogTitle: 'Select photo from gallery',
+      );
+      if (picked == null || !mounted) return;
+      final bytes = await SupabaseService.instance.readPlatformFileBytes(picked);
+      if (bytes == null || !mounted) {
+        _showChatSnackBar('Unable to read selected image.');
+        return;
+      }
+      final ext = (picked.extension ?? 'jpg').toLowerCase();
+      final contentType = switch (ext) {
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        'gif' => 'image/gif',
+        _ => 'image/jpeg',
+      };
+      await _uploadAndSendImageBytes(
+        bytes: bytes,
+        fileName: picked.name,
+        contentType: contentType,
+      );
+    }
   }
 
   Future<void> _handleAttachmentPick() async {
@@ -1961,19 +2118,69 @@ class _ChatThreadScreenState extends State<ChatThreadScreen> {
                   ),
                 Row(
               children: [
-                IconButton(
-                  constraints:
-                      const BoxConstraints(minWidth: 44, minHeight: 44),
-                  icon: _isUploadingAttachment
-                      ? UcLoadingIndicator.inline(
-                          size: 18,
-                          strokeWidth: 2,
-                          color: colors.brand,
-                        )
-                      : Icon(Icons.add_circle_outline, color: colors.brand),
-                  tooltip: 'Attach file or image',
-                  onPressed: _handleAttachmentPick,
-                ),
+                if (!_hasComposerText || _showMediaIconsWhileTyping) ...[
+                  IconButton(
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    icon: _isUploadingAttachment
+                        ? UcLoadingIndicator.inline(
+                            size: 18,
+                            strokeWidth: 2,
+                            color: colors.brand,
+                          )
+                        : Icon(
+                            Icons.photo_camera_outlined,
+                            color: colors.brand,
+                            size: 22,
+                          ),
+                    tooltip: 'Take photo',
+                    onPressed: _handleCameraPhotoPick,
+                  ),
+                  IconButton(
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.photo_library_outlined,
+                      color: colors.brand,
+                      size: 22,
+                    ),
+                    tooltip: 'Choose photo',
+                    onPressed: _handleGalleryPhotoPick,
+                  ),
+                  IconButton(
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.attach_file_rounded,
+                      color: colors.brand,
+                      size: 22,
+                    ),
+                    tooltip: 'Attach file or image',
+                    onPressed: _handleAttachmentPick,
+                  ),
+                ] else
+                  IconButton(
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      Icons.add_circle_outline_rounded,
+                      color: colors.brand,
+                      size: 24,
+                    ),
+                    tooltip: 'More attachments',
+                    onPressed: () {
+                      AppHaptics.selection();
+                      setState(() => _showMediaIconsWhileTyping = true);
+                    },
+                  ),
                 Expanded(
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 160),

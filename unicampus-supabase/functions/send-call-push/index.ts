@@ -178,9 +178,18 @@ Deno.serve(async (req: Request) => {
   let sent = 0;
   const staleIds: string[] = [];
 
+  // Deduplicate by fcm_token so shared/refreshed rows never ring twice
+  const seenTokens = new Set<string>();
+  const uniqueSubs = subs.filter((row) => {
+    const t = typeof row.fcm_token === "string" ? row.fcm_token.trim() : "";
+    if (!t || seenTokens.has(t)) return false;
+    seenTokens.add(t);
+    return true;
+  });
+
   await Promise.all(
-    subs.map(async (row) => {
-      const token = row.fcm_token as string;
+    uniqueSubs.map(async (row) => {
+      const token = (row.fcm_token as string).trim();
       const res = await fetch(fcmEndpoint, {
         method: "POST",
         headers: {
@@ -222,5 +231,5 @@ Deno.serve(async (req: Request) => {
       .in("id", staleIds);
   }
 
-  return jsonResponse({ sent, total: subs.length }, 200);
+  return jsonResponse({ sent, total: uniqueSubs.length }, 200);
 });

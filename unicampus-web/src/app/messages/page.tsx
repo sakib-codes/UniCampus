@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { MessageSquare } from "lucide-react";
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import { Toast } from "@/components/ui/Toast";
@@ -10,6 +10,8 @@ import {
   buildCanonicalThreadId,
   messagesService,
   MESSAGES_UPDATED_EVENT,
+  OPEN_CHAT_PEER_EVENT,
+  parseMessageTargetUrl,
 } from "@/lib/services/messagesService";
 import { callSignalingService } from "@/lib/services/callSignalingService";
 import {
@@ -91,22 +93,89 @@ export default function MessagesPage() {
   const [isDraggingRight, setIsDraggingRight] = useState(false);
 
   // Hydrate conversations from shared messagesService + Supabase Realtime
+  const pendingTargetRef = useRef<{
+    peerId: string | null;
+    threadId: string | null;
+  } | null>(null);
+
+  const selectTargetOrFallback = useCallback(
+    (next: Conversation[]) => {
+      const target = pendingTargetRef.current;
+      if (target && (target.peerId || target.threadId)) {
+        const matched = next.find((c) => {
+          if (target.peerId && c.id === target.peerId) return true;
+          if (target.threadId && currentUser?.id) {
+            return buildCanonicalThreadId(currentUser.id, c.id) === target.threadId;
+          }
+          return false;
+        });
+        if (matched) {
+          pendingTargetRef.current = null;
+          setActiveCategory("all");
+          setIsMobileConversationOpen(true);
+          setActiveConvId(matched.id);
+          setConversations(
+            messagesService.markThreadAsRead(currentUser, isDemoMode, matched.id)
+          );
+          return;
+        }
+      }
+      setConversations(next);
+      setActiveConvId((prev) =>
+        prev && next.some((c) => c.id === prev) ? prev : next[0]?.id || ""
+      );
+    },
+    [currentUser, isDemoMode]
+  );
+
   useEffect(() => {
+    const readFromUrl = () => {
+      if (typeof window === "undefined") return;
+      const parsed = parseMessageTargetUrl(
+        `/messages${window.location.search || ""}`
+      );
+      if (parsed.peerId || parsed.threadId) {
+        pendingTargetRef.current = parsed;
+      }
+    };
+    readFromUrl();
+
+    const applyTarget = (detail: {
+      peerId?: string | null;
+      threadId?: string | null;
+    }) => {
+      const peerId = detail?.peerId?.trim() || null;
+      const threadId = detail?.threadId?.trim() || null;
+      if (!peerId && !threadId) return;
+      pendingTargetRef.current = { peerId, threadId };
+      const next = messagesService.getConversations(currentUser, isDemoMode);
+      selectTargetOrFallback(next);
+    };
+
+    const handleOpenPeerEvent = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ peerId?: string | null; threadId?: string | null }>
+      ).detail;
+      applyTarget(detail || {});
+    };
+
+    const handlePopState = () => {
+      if (typeof window === "undefined") return;
+      const parsed = parseMessageTargetUrl(
+        `/messages${window.location.search || ""}`
+      );
+      applyTarget(parsed);
+    };
+
     void adminService.hydrateFromSupabase().then(() => {
       void messagesService.hydrateFromSupabase(currentUser).then((next) => {
-        setConversations(next);
-        setActiveConvId((prev) =>
-          prev && next.some((c) => c.id === prev) ? prev : next[0]?.id || ""
-        );
+        selectTargetOrFallback(next);
       });
     });
 
     const syncLocal = () => {
       const next = messagesService.getConversations(currentUser, isDemoMode);
-      setConversations(next);
-      setActiveConvId((prev) =>
-        prev && next.some((c) => c.id === prev) ? prev : next[0]?.id || ""
-      );
+      selectTargetOrFallback(next);
     };
 
     const handleToast = (e: Event) => {
@@ -124,18 +193,29 @@ export default function MessagesPage() {
     window.addEventListener(MESSAGES_UPDATED_EVENT, syncLocal);
     window.addEventListener("unicampus:profiles-updated", syncLocal);
     window.addEventListener("unicampus:messenger-toast", handleToast);
+    window.addEventListener(OPEN_CHAT_PEER_EVENT, handleOpenPeerEvent);
+    window.addEventListener("popstate", handlePopState);
     return () => {
       window.removeEventListener(MESSAGES_UPDATED_EVENT, syncLocal);
       window.removeEventListener("unicampus:profiles-updated", syncLocal);
       window.removeEventListener("unicampus:messenger-toast", handleToast);
+      window.removeEventListener(OPEN_CHAT_PEER_EVENT, handleOpenPeerEvent);
+      window.removeEventListener("popstate", handlePopState);
     };
-  }, [currentUser, isDemoMode, isMaintenanceLocked]);
+  }, [currentUser, isDemoMode, isMaintenanceLocked, selectTargetOrFallback]);
 
   const activeConv = useMemo(() => {
     return (
       conversations.find((c) => c.id === activeConvId) || conversations[0] || null
     );
   }, [conversations, activeConvId]);
+
+  useEffect(() => {
+    messagesService.setActiveChatPeerId(activeConv?.id ?? null);
+    return () => {
+      messagesService.setActiveChatPeerId(null);
+    };
+  }, [activeConv?.id]);
 
   const handleSendMessage = useCallback(
     (

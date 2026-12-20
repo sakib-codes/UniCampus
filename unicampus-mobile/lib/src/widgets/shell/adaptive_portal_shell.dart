@@ -39,6 +39,7 @@ import '../../features/student/screens/routine_screen.dart';
 import '../../features/student/screens/settings_screen.dart';
 import '../../features/student/screens/student_advising_screen.dart';
 import '../../features/student/screens/student_assignments_screen.dart';
+import '../../features/student/screens/student_attendance_screen.dart';
 import '../../features/student/screens/student_payments_screen.dart';
 import '../../features/student/screens/students_screen.dart';
 import '../../features/student/screens/teachers_screen.dart';
@@ -85,6 +86,21 @@ class AdaptivePortalShell extends StatefulWidget {
     final next = Map<String, int>.from(notificationBadges.value);
     next['due_payments'] = safeCount;
     notificationBadges.value = next;
+  }
+
+  /// Clears static notice/badge caches on sign-out so a newly signed-in
+  /// account never inherits the previous user's badge state.
+  static void resetStaticSessionCaches() {
+    _seenNoticeUserId = null;
+    _persistedSeenNoticeIds.clear();
+    _latestTargetedNoticeIds = <String>[];
+    notificationBadges.value = {
+      'notices': 0,
+      'messages': 0,
+      'pending_users': 0,
+      'live_attendance': 0,
+      'due_payments': 0,
+    };
   }
 
   static const FlutterSecureStorage _seenStorage = FlutterSecureStorage();
@@ -228,7 +244,7 @@ class AdaptivePortalShell extends StatefulWidget {
 
     if (category.contains('attendance') || signal.contains('attendance')) {
       if (role == UserRole.teacher) return '/teacher/attendance';
-      return '/student/dashboard';
+      return '/student/attendance';
     }
 
     if (category.contains('advising') || signal.contains('advising')) {
@@ -332,7 +348,8 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final inForeground = state == AppLifecycleState.resumed;
+    final inForeground = state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
     PresenceRealtimeService.instance.setAppInForeground(inForeground);
   }
 
@@ -432,6 +449,39 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell>
       final liveCount = rows.where((r) => r['is_live'] == true).length;
       _updateBadge('live_attendance', liveCount);
     }, onError: (_) {});
+
+    // Automatically schedule local 10-min pre-class reminders on launch for Student & Teacher
+    final currentRole = AuthController.instance.currentRole;
+    if ((currentRole == UserRole.student || currentRole == UserRole.teacher) &&
+        uid.isNotEmpty) {
+      unawaited(() async {
+        try {
+          final user = AuthController.instance.user;
+          final rows = currentRole == UserRole.teacher
+              ? await supabase.fetchClassRoutines(
+                  teacherId: SupabaseService.isValidUuid(uid) ? uid : null,
+                )
+              : await supabase.fetchClassRoutines();
+          if (!mounted) return;
+          final slots = currentRole == UserRole.teacher
+              ? rows.map(RoutineSlot.fromSupabase).toList()
+              : RoutineScreen.filterRoutinesForStudent(
+                  rows,
+                  sectionName: user.sectionName,
+                  departmentName: user.department,
+                  departmentCode: user.departmentCode,
+                  semesterName: user.semesterName,
+                );
+          if (slots.isNotEmpty) {
+            await PushNotificationService.instance.scheduleClassReminders(
+              slots,
+              role: currentRole,
+              weeklyHolidays: supabase.weeklyHolidays,
+            );
+          }
+        } catch (_) {}
+      }());
+    }
 
     if (AuthController.instance.currentRole == UserRole.student &&
         uid.isNotEmpty) {
@@ -611,6 +661,27 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell>
       payload,
       AuthController.instance.currentRole,
     );
+    if (route == '/messages' || route.startsWith('/messages?')) {
+      final uri = Uri.tryParse(route);
+      final peerId = uri?.queryParameters['peer']?.trim().isNotEmpty == true
+          ? uri!.queryParameters['peer']!.trim()
+          : payload['sender_id']?.toString().trim();
+      final threadId = uri?.queryParameters['thread']?.trim().isNotEmpty == true
+          ? uri!.queryParameters['thread']!.trim()
+          : payload['thread_id']?.toString().trim();
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MessagesScreen(
+            initialPeerId:
+                (peerId != null && peerId.isNotEmpty) ? peerId : null,
+            initialThreadId:
+                (threadId != null && threadId.isNotEmpty) ? threadId : null,
+          ),
+        ),
+      );
+      return;
+    }
     _navigateToRoute(route);
   }
 
@@ -861,6 +932,9 @@ class _AdaptivePortalShellState extends State<AdaptivePortalShell>
         break;
       case '/admin/finance':
         target = const AdminFinanceScreen();
+        break;
+      case '/student/attendance':
+        target = const StudentAttendanceScreen();
         break;
       case '/student/payments':
         target = const StudentPaymentsScreen();

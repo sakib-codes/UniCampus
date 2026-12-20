@@ -240,11 +240,13 @@ async function sendFcmLegacyOrHttp(
                     channel_id: "unicampus_alerts",
                     sound: "default",
                     visibility: "PUBLIC",
+                    tag: payload.notification_id,
                   },
                 },
                 apns: {
                   headers: {
                     "apns-priority": "10",
+                    "apns-collapse-id": payload.notification_id,
                   },
                   payload: {
                     aps: {
@@ -395,9 +397,14 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: rpcErr.message }, 500);
   }
 
-  const recipientIds = ((recipientRows ?? []) as Array<{ user_id: string }>)
+  const rawRecipientIds = ((recipientRows ?? []) as Array<{ user_id: string }>)
     .map((r) => r.user_id)
     .filter(Boolean);
+  const recipientIds = Array.from(new Set(rawRecipientIds)).filter((id) => {
+    if (!auth.actorId) return true;
+    if (targetType === "user" && body.target_user_id === auth.actorId) return true;
+    return id !== auth.actorId;
+  });
 
   if (recipientIds.length === 0) {
     return jsonResponse({
@@ -418,7 +425,13 @@ Deno.serve(async (req: Request) => {
     .eq("is_active", true);
 
   const subs = (subsData ?? []) as SubscriptionRow[];
-  const webSubs = subs.filter((s) => s.platform === "web" && s.endpoint && s.p256dh && s.auth);
+  const seenEndpoints = new Set<string>();
+  const webSubs = subs.filter((s) => {
+    if (s.platform !== "web" || !s.endpoint || !s.p256dh || !s.auth) return false;
+    if (seenEndpoints.has(s.endpoint)) return false;
+    seenEndpoints.add(s.endpoint);
+    return true;
+  });
   const mobileSubs = subs.filter((s) => (s.platform === "android" || s.platform === "ios") && s.fcm_token);
 
   // 4. Dispatch Web Push (VAPID)
@@ -459,8 +472,10 @@ Deno.serve(async (req: Request) => {
     );
   }
 
-  // 5. Dispatch Mobile Push (FCM)
-  const fcmTokens = mobileSubs.map((s) => s.fcm_token!).filter(Boolean);
+  // 5. Dispatch Mobile Push (FCM) — deduplicated per device token
+  const fcmTokens = Array.from(
+    new Set(mobileSubs.map((s) => s.fcm_token!.trim()).filter(Boolean))
+  );
   const { sent: mobileSent, failedTokens } = await sendFcmLegacyOrHttp(fcmTokens, {
     title,
     body: messageBody,

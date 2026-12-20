@@ -24,7 +24,6 @@ import {
 } from "@/lib/programTerminology";
 import { adminService } from "@/lib/services/adminService";
 import { notifySystem } from "@/lib/systemNotifications";
-import { getSupabaseClient } from "@/lib/supabase/client";
 import { supabaseSyncBridge } from "@/lib/supabase/syncBridge";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { CampusLottie } from "@/components/common/CampusLottie";
@@ -76,6 +75,11 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [redirectingPortal, setRedirectingPortal] = useState<{
+    label: string;
+    userName: string;
+  } | null>(null);
+  const redirectFallbackTimerRef = useRef<number | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isCredentialError, setIsCredentialError] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
@@ -95,21 +99,51 @@ export default function LoginPage() {
     };
   }, []);
 
+  // Prefetch portal dashboards so post-login transition feels instantaneous
+  useEffect(() => {
+    router.prefetch("/dashboard");
+    router.prefetch("/teacher/dashboard");
+    router.prefetch("/admin/dashboard");
+    return () => {
+      if (redirectFallbackTimerRef.current !== null) {
+        window.clearTimeout(redirectFallbackTimerRef.current);
+        redirectFallbackTimerRef.current = null;
+      }
+    };
+  }, [router]);
+
+  const beginPortalRedirect = (href: string, label: string, userName: string) => {
+    setRedirectingPortal({ label, userName });
+    if (redirectFallbackTimerRef.current !== null) {
+      window.clearTimeout(redirectFallbackTimerRef.current);
+    }
+    redirectFallbackTimerRef.current = window.setTimeout(() => {
+      redirectFallbackTimerRef.current = null;
+      setRedirectingPortal(null);
+      setIsLoading(false);
+    }, 8000);
+    router.replace(href);
+  };
+
   // Reset loading spinners when returning via browser Back button (bfcache)
   useEffect(() => {
     const resetSpinners = () => {
       setIsLoading(false);
       setIsGoogleLoading(false);
     };
+    const onPageShow = () => {
+      resetSpinners();
+      setRedirectingPortal(null);
+    };
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         resetSpinners();
       }
     };
-    window.addEventListener("pageshow", resetSpinners);
+    window.addEventListener("pageshow", onPageShow);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("pageshow", resetSpinners);
+      window.removeEventListener("pageshow", onPageShow);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
@@ -193,22 +227,22 @@ export default function LoginPage() {
         }
 
         loginWithSupabaseProfile(result.profile);
-        setIsLoading(false);
+        const displayName = result.profile.full_name || trimmedId;
 
         // If an Admin issued a temporary password, force the user to choose a new permanent password
-        const supaClient = getSupabaseClient();
-        if (supaClient) {
-          const { data: authUser } = await supaClient.auth.getUser();
-          if (authUser.user?.user_metadata?.must_change_password) {
-            notifySystem({
-              title: "Temporary Password Used",
-              message: "Please create a new permanent password to secure your account.",
-              tone: "warning",
-              durationMs: 5500,
-            });
-            router.push("/forgot-password?recovery=1&temp=1");
-            return;
-          }
+        if (result.mustChangePassword) {
+          notifySystem({
+            title: "Temporary Password Used",
+            message: "Please create a new permanent password to secure your account.",
+            tone: "warning",
+            durationMs: 5500,
+          });
+          beginPortalRedirect(
+            "/forgot-password?recovery=1&temp=1",
+            "Security Setup",
+            displayName
+          );
+          return;
         }
 
         const portalLabel =
@@ -217,18 +251,18 @@ export default function LoginPage() {
             : result.profile.role === "teacher"
             ? "Faculty Portal"
             : "Student Portal";
+        const targetHref =
+          result.profile.role === "admin"
+            ? "/admin/dashboard"
+            : result.profile.role === "teacher"
+            ? "/teacher/dashboard"
+            : "/dashboard";
         notifySystem({
           title: `Signed in to ${portalLabel}`,
-          message: `Welcome back, ${result.profile.full_name || trimmedId}.`,
+          message: `Welcome back, ${displayName}.`,
           tone: "success",
         });
-        if (result.profile.role === "admin") {
-          router.push("/admin/dashboard");
-        } else if (result.profile.role === "teacher") {
-          router.push("/teacher/dashboard");
-        } else {
-          router.push("/dashboard");
-        }
+        beginPortalRedirect(targetHref, portalLabel, displayName);
         return;
       }
 
@@ -272,32 +306,31 @@ export default function LoginPage() {
         }
 
         loginWithSupabaseProfile(localMatch);
-        setIsLoading(false);
+        const localDisplayName = localMatch.full_name || trimmedId;
         const localPortalLabel =
           localMatch.role === "admin"
             ? "Admin Console"
             : localMatch.role === "teacher"
             ? "Faculty Portal"
             : "Student Portal";
+        const localTargetHref =
+          localMatch.role === "admin"
+            ? "/admin/dashboard"
+            : localMatch.role === "teacher"
+            ? "/teacher/dashboard"
+            : "/dashboard";
         notifySystem({
           title: `Signed in to ${localPortalLabel}`,
-          message: `Welcome back, ${localMatch.full_name || trimmedId}.`,
+          message: `Welcome back, ${localDisplayName}.`,
           tone: "success",
         });
-        if (localMatch.role === "admin") {
-          router.push("/admin/dashboard");
-        } else if (localMatch.role === "teacher") {
-          router.push("/teacher/dashboard");
-        } else {
-          router.push("/dashboard");
-        }
+        beginPortalRedirect(localTargetHref, localPortalLabel, localDisplayName);
         return;
       }
     }
 
     // Instant demo portal sign-in (works offline & preserves E2E flows)
     setTimeout(() => {
-      setIsLoading(false);
       if (activePortal === "student") {
         loginAsStudent();
         notifySystem({
@@ -305,7 +338,7 @@ export default function LoginPage() {
           message: "Welcome back.",
           tone: "success",
         });
-        router.push("/dashboard");
+        beginPortalRedirect("/dashboard", "Student Portal", trimmedId || "Student");
       } else if (activePortal === "faculty") {
         loginAsFaculty();
         notifySystem({
@@ -313,7 +346,7 @@ export default function LoginPage() {
           message: "Welcome back.",
           tone: "success",
         });
-        router.push("/teacher/dashboard");
+        beginPortalRedirect("/teacher/dashboard", "Faculty Portal", trimmedId || "Faculty");
       } else {
         const deptMatch = trimmedId.match(/^(cse|eee|bba)\.admin@/i);
         if (deptMatch) {
@@ -323,6 +356,11 @@ export default function LoginPage() {
             message: `Scoped to ${deptMatch[1].toUpperCase()} Department.`,
             tone: "success",
           });
+          beginPortalRedirect(
+            "/admin/dashboard",
+            "Department Admin Console",
+            `${deptMatch[1].toUpperCase()} Admin`
+          );
         } else {
           loginAsAdmin();
           notifySystem({
@@ -330,8 +368,8 @@ export default function LoginPage() {
             message: "Central Administration session is active.",
             tone: "success",
           });
+          beginPortalRedirect("/admin/dashboard", "Admin Console", trimmedId || "Admin");
         }
-        router.push("/admin/dashboard");
       }
     }, 350);
   };
@@ -727,6 +765,38 @@ export default function LoginPage() {
           </div>
         </div>
       </Modal>
+
+      {/* Full-screen Calm Campus Transition Overlay after sign-in */}
+      {redirectingPortal && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas px-4"
+        >
+          <div className="w-full max-w-[360px] rounded-[20px] bg-surface border border-line p-8 flex flex-col items-center text-center gap-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={branding.logoUrl || "/images/unicampus_logo.png"}
+              alt={branding.name}
+              className="w-12 h-12 rounded-2xl object-contain"
+            />
+            <div
+              className={`w-7 h-7 rounded-full border-2 border-brand/25 border-t-brand ${
+                prefersReducedMotion ? "" : "animate-spin"
+              }`}
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <p className="text-[15px] font-semibold text-fg tracking-tight">
+                Opening {redirectingPortal.label}...
+              </p>
+              <p className="text-[13px] text-fg-muted">
+                Preparing your workspace, {redirectingPortal.userName}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

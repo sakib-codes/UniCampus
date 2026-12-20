@@ -2,7 +2,14 @@
 
 import { memo } from "react";
 import { motion } from "framer-motion";
-import { Printer, CalendarPlus, LayoutGrid, List } from "lucide-react";
+import {
+  Printer,
+  CalendarPlus,
+  LayoutGrid,
+  List,
+  ChevronLeft,
+  ChevronRight,
+} from "lucide-react";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
 import { getActiveWorkingDayFullNames } from "@/lib/adminSettings";
 import { DAYS_LIST, WEEKLY_ROUTINE_DATA } from "./routineData";
@@ -21,6 +28,10 @@ export interface RoutineHeaderControlsProps {
   semesterLabel?: string;
   dayCounts?: Record<string, number>;
   activeDays?: readonly string[];
+  weekOffset?: number;
+  onChangeWeekOffset?: (offset: number) => void;
+  weekRangeLabel?: string;
+  dayDates?: Record<string, string>;
 }
 
 export const RoutineHeaderControls = memo(function RoutineHeaderControls({
@@ -37,6 +48,10 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
   semesterLabel,
   dayCounts,
   activeDays,
+  weekOffset = 0,
+  onChangeWeekOffset,
+  weekRangeLabel,
+  dayDates,
 }: RoutineHeaderControlsProps) {
   const displayedDays =
     activeDays && activeDays.length > 0
@@ -122,7 +137,42 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
         </div>
       </section>
 
-      {/* 2. Separated Independent UI Tracks: Day Selector and Type Filter */}
+      {/* 2. Separated Independent UI Tracks: Week Range, Day Selector and Type Filter */}
+      {onChangeWeekOffset && (
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-surface border border-line rounded-2xl p-2 print:hidden">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onChangeWeekOffset(weekOffset - 1)}
+              aria-label="Previous week"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="px-2 text-xs sm:text-sm font-semibold text-fg tabular-nums whitespace-nowrap">
+              {weekRangeLabel || "Current Week"}
+            </span>
+            <button
+              type="button"
+              onClick={() => onChangeWeekOffset(weekOffset + 1)}
+              aria-label="Next week"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+          {weekOffset !== 0 && (
+            <button
+              type="button"
+              onClick={() => onChangeWeekOffset(0)}
+              className="min-h-[44px] px-3 rounded-xl bg-brand-soft text-brand text-xs font-semibold hover:bg-brand/15 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              Today
+            </button>
+          )}
+        </div>
+      )}
+
       {viewMode === "daily" && (
         <section aria-label="Schedule Filters" className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           {/* Independent UI Track 1: Day Selector */}
@@ -148,7 +198,14 @@ export const RoutineHeaderControls = memo(function RoutineHeaderControls({
                       transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                     />
                   )}
-                  <span>{day}</span>
+                  <span className="flex flex-col items-center leading-tight">
+                    <span>{day}</span>
+                    {dayDates?.[day] && (
+                      <span className="text-[11px] font-normal text-fg-muted tabular-nums">
+                        {dayDates[day]}
+                      </span>
+                    )}
+                  </span>
                   <span
                     className={`text-xs font-sans tabular-nums px-1.5 py-0.5 rounded-full transition-colors ${
                       isActive

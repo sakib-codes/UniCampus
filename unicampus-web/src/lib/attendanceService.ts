@@ -161,7 +161,7 @@ export function createDefaultSession(): ActiveAttendanceSession {
     currentPin: generateSessionPin(),
     validTokens: [initialToken],
     rotationCount: 1,
-    expiresAt: Date.now() + 15000,
+    expiresAt: Date.now() + 90 * 60 * 1000,
     totalSeconds: 15,
     isRotating: true,
     isLive: false,
@@ -213,7 +213,7 @@ export function createCourseSession(params: {
     currentPin: params.pin || generateSessionPin(),
     validTokens: [initialToken],
     rotationCount: 1,
-    expiresAt: Date.now() + 15000,
+    expiresAt: Date.now() + 90 * 60 * 1000,
     totalSeconds: 15,
     isRotating: true,
     isLive: true,
@@ -692,10 +692,21 @@ export function rotateToken(sessionKey?: string): ActiveAttendanceSession {
     rotationCount: nextRotation,
     currentToken: newToken,
     validTokens: updatedValidTokens,
-    expiresAt: Date.now() + current.totalSeconds * 1000,
+    expiresAt: Date.now() + 90 * 60 * 1000,
   };
 
-  void saveActiveSession(updated);
+  void saveActiveSession(updated, undefined, { skipRemoteSync: true });
+  if (supabaseSyncBridge.isLive() && updated.dbSessionId) {
+    void supabaseSyncBridge.updateAttendanceSessionToken({
+      sessionKey: updated.dbSessionId,
+      currentToken: updated.currentToken,
+      validTokens: updated.validTokens,
+      rotationCount: updated.rotationCount,
+      expiresAt: updated.expiresAt,
+      isRotating: updated.isRotating,
+      isLive: updated.isLive,
+    });
+  }
   broadcastAttendanceEvent({
     type: "TOKEN_ROTATED",
     session: updated,
@@ -858,10 +869,61 @@ export async function submitStudentCheckIn(payload: CheckInPayload): Promise<{
   }
 
   const fallbackSession = getActiveSession(payload.sessionKey);
-  const targetKey =
+  let targetKey =
     payload.sessionKey?.trim() ||
     fallbackSession.dbSessionId ||
     buildAttendanceSessionKey(fallbackSession.courseCode, fallbackSession.section);
+
+  if (!payload.sessionKey?.trim() || !targetKey || targetKey.startsWith("SESSION::")) {
+    try {
+      const liveRows = await supabaseSyncBridge.fetchLiveAttendanceSessions();
+      const cleanPin = (payload.pin || "").trim();
+      const rawToken = (payload.token || "").trim();
+      const extractedToken = (() => {
+        if (rawToken.startsWith("{") && rawToken.endsWith("}")) {
+          try {
+            const parsed = JSON.parse(rawToken) as { token?: string };
+            if (parsed.token) return String(parsed.token).trim();
+          } catch {
+            // ignore
+          }
+        }
+        return rawToken;
+      })();
+      const matched = liveRows.find((r) => {
+        if (!r.session.isLive) return false;
+        if (cleanPin && String(r.session.currentPin || "").trim() === cleanPin) {
+          return true;
+        }
+        if (extractedToken) {
+          if (String(r.session.currentToken || "").trim() === extractedToken) {
+            return true;
+          }
+          if (
+            Array.isArray(r.session.validTokens) &&
+            r.session.validTokens.some((t) => String(t).trim() === extractedToken)
+          ) {
+            return true;
+          }
+          if (extractedToken.startsWith("UNICAMPUS:")) {
+            const parts = extractedToken.split(":");
+            if (parts.length >= 2) {
+              const coursePart = parts[1].trim().toUpperCase();
+              if (r.session.courseCode.trim().toUpperCase() === coursePart) {
+                return true;
+              }
+            }
+          }
+        }
+        return false;
+      });
+      if (matched?.dbSessionId) {
+        targetKey = matched.dbSessionId;
+      }
+    } catch {
+      // fall through to existing targetKey
+    }
+  }
 
   const rpcRes = await supabaseSyncBridge.submitAttendanceCheckIn({
     sessionKey: targetKey,

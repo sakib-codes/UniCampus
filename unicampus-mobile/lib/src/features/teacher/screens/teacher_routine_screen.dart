@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import '../../../core/models/mock_data.dart';
+import '../../../core/models/user_role.dart';
+import '../../../core/services/push_notification_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme.dart';
 import '../../../widgets/common/uc_button.dart';
@@ -11,6 +13,7 @@ import '../../../widgets/common/uc_loading_indicator.dart';
 import '../../../widgets/common/uc_chip_bar.dart';
 import '../../../widgets/common/uc_empty_state.dart';
 import '../../auth/controllers/auth_controller.dart';
+import '../../student/screens/routine_screen.dart';
 
 class TeacherRoutineScreen extends StatefulWidget {
   final bool embedded;
@@ -87,10 +90,45 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
   ];
 
   int _selectedDayChip = 0; // 0 = All
+  int _weekOffset = 0; // 0 = current week, -1 = previous, +1 = next
   List<RoutineSlot> _slots = [];
   List<Map<String, dynamic>> _swapRequests = [];
+  List<Map<String, dynamic>> _sessions = [];
   StreamSubscription<List<Map<String, dynamic>>>? _swapsSub;
   bool _isLoading = false;
+
+  DateTime _currentWeekSunday() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return today
+        .subtract(Duration(days: today.weekday % 7))
+        .add(Duration(days: _weekOffset * 7));
+  }
+
+  List<String> _buildDayChipsWithDates(DateTime sunday) {
+    return [
+      'All',
+      for (var i = 0; i < 7; i++)
+        '${_dayLabels[i + 1]} ${sunday.add(Duration(days: i)).day}',
+    ];
+  }
+
+  bool _hasCompletedSessionForSlot(RoutineSlot slot, DateTime sunday) {
+    final slotDate = sunday.add(Duration(days: slot.dayOfWeek));
+    final iso = RoutineScreen.formatIsoDate(slotDate);
+    final normCode = AdvisingEngine.normalizeCourseCode(slot.courseCode);
+    for (final s in _sessions) {
+      final sCode = AdvisingEngine.normalizeCourseCode(
+        (s['course_code'] ?? '').toString(),
+      );
+      if (sCode != normCode) continue;
+      final sDate = (s['date_str'] ?? s['created_at'] ?? '').toString();
+      if (sDate.contains(iso) || sDate.contains(RoutineScreen.formatMonthDay(slotDate))) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -130,6 +168,12 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
         supabase.fetchSectionSwapRequests(departmentId: deptId),
         supabase.fetchSystemSettings(),
       ]);
+      List<Map<String, dynamic>> sessionRows = const [];
+      try {
+        sessionRows = await supabase.fetchAttendanceSessions(
+          activeOnly: false,
+        );
+      } catch (_) {}
       final swaps = sideResults[0] as List<Map<String, dynamic>>;
       if (!mounted) return;
       final loadedSlots = routines.map(RoutineSlot.fromSupabase).toList();
@@ -139,12 +183,21 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
           .toSet();
       setState(() {
         _slots = loadedSlots;
+        _sessions = sessionRows;
         _swapRequests = TeacherRoutineScreen.filterScopedSwapRequests(
           swaps,
           departmentId: user.departmentId,
           teacherCourseCodes: courseCodes,
         );
       });
+
+      unawaited(
+        PushNotificationService.instance.scheduleClassReminders(
+          loadedSlots,
+          role: UserRole.teacher,
+          weeklyHolidays: supabase.weeklyHolidays,
+        ),
+      );
 
       _swapsSub?.cancel();
       _swapsSub = supabase
@@ -250,6 +303,8 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
       builder: (context, _, _) => ValueListenableBuilder<AdminSystemSettingsData>(
         valueListenable: SupabaseService.instance.systemSettingsNotifier,
         builder: (context, settings, _) {
+          final sunday = _currentWeekSunday();
+          final dayChips = _buildDayChipsWithDates(sunday);
           final isSelectedDayHoliday = _selectedDayChip > 0 &&
               BdCalendar.isHoliday(_selectedDayChip - 1, settings.weeklyHolidays);
 
@@ -265,7 +320,19 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
                       ),
                     ),
                   ),
-            body: ListView(
+            body: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragEnd: (details) {
+                final v = details.primaryVelocity ?? 0;
+                if (v < -300) {
+                  AppHaptics.selection();
+                  setState(() => _weekOffset += 1);
+                } else if (v > 300) {
+                  AppHaptics.selection();
+                  setState(() => _weekOffset -= 1);
+                }
+              },
+              child: ListView(
               padding: EdgeInsets.fromLTRB(
                 0,
                 AppSpacing.lg,
@@ -312,8 +379,89 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
                     ),
                   ),
                 ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    0,
+                    AppSpacing.lg,
+                    AppSpacing.sm,
+                  ),
+                  child: Row(
+                    children: [
+                      Material(
+                        color: colors.surface,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          onTap: () {
+                            AppHaptics.selection();
+                            setState(() => _weekOffset -= 1);
+                          },
+                          child: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(AppRadius.md),
+                              border: Border.all(color: colors.line),
+                            ),
+                            child: Icon(Icons.chevron_left_rounded, size: 22, color: colors.fg),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                        child: Text(
+                          RoutineScreen.formatWeekRange(sunday),
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: colors.fg,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      if (_weekOffset != 0)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            foregroundColor: colors.brand,
+                          ),
+                          onPressed: () {
+                            AppHaptics.selection();
+                            setState(() => _weekOffset = 0);
+                          },
+                          child: const Text('Today', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                        ),
+                      const SizedBox(width: 4),
+                      Material(
+                        color: colors.surface,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(AppRadius.md),
+                          onTap: () {
+                            AppHaptics.selection();
+                            setState(() => _weekOffset += 1);
+                          },
+                          child: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(AppRadius.md),
+                              border: Border.all(color: colors.line),
+                            ),
+                            child: Icon(Icons.chevron_right_rounded, size: 22, color: colors.fg),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 UcChipBar(
-                  chips: _dayLabels,
+                  chips: dayChips,
                   selectedIndex: _selectedDayChip,
                   onSelected: (idx) => setState(() => _selectedDayChip = idx),
                 ),
@@ -364,6 +512,8 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
                       slot.dayOfWeek,
                       settings.weeklyHolidays,
                     );
+                    final slotDate = sunday.add(Duration(days: slot.dayOfWeek));
+                    final sessionDone = _hasCompletedSessionForSlot(slot, sunday);
                     return Padding(
                       padding: const EdgeInsets.fromLTRB(
                         AppSpacing.lg,
@@ -396,6 +546,11 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
                                 Wrap(
                                   spacing: 6,
                                   children: [
+                                    if (sessionDone)
+                                      const UcBadge(
+                                        label: 'TAKEN',
+                                        variant: UcBadgeVariant.success,
+                                      ),
                                     if (slotIsHoliday)
                                       const UcBadge(
                                         label: 'HOLIDAY',
@@ -424,7 +579,7 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${slot.day} • ${slot.startTime} – ${slot.endTime} • ${slot.room}',
+                        '${slot.day}, ${RoutineScreen.formatMonthDay(slotDate)} • ${slot.startTime} – ${slot.endTime} • ${slot.room}',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -555,6 +710,7 @@ class _TeacherRoutineScreenState extends State<TeacherRoutineScreen> {
               );
             }),
         ],
+      ),
       ),
     );
         },

@@ -81,10 +81,15 @@ export function GlobalCallOverlay() {
         currentUserId,
         currentUserName
       );
+    } else {
+      callSignalingService.stopListeningForIncomingCalls();
     }
 
     return () => {
       unsub();
+      if (!isDemoMode && currentUserId) {
+        callSignalingService.stopListeningForIncomingCalls();
+      }
     };
   }, [currentUserId, currentUserName, isDemoMode]);
 

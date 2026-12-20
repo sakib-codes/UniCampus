@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,6 +19,7 @@ import '../../../widgets/common/uc_sub_app_bar.dart';
 import '../../auth/controllers/auth_controller.dart';
 import '../utils/external_link_helper.dart';
 import 'id_card_request_screen.dart';
+import 'student_attendance_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -38,6 +40,9 @@ class _ProfileScreenState extends State<ProfileScreen>
   List<Map<String, dynamic>> _academicDocs = [];
   String? _liveAdvisorName;
   String? _assetsError;
+  int _attPresentCount = 0;
+  int _attTotalCount = 0;
+  int _liveSessionCount = 0;
 
   @override
   void initState() {
@@ -83,6 +88,28 @@ class _ProfileScreenState extends State<ProfileScreen>
         supabase.getCampusDirectory(),
         supabase.fetchSystemSettings(),
       ]);
+      List<Map<String, dynamic>> attRecords = const [];
+      List<Map<String, dynamic>> liveSessions = const [];
+      if (user.role != UserRole.admin) {
+        try {
+          final attResults = await Future.wait<List<Map<String, dynamic>>>([
+            supabase.fetchAttendanceRecords(studentProfileId: uid),
+            supabase.fetchAttendanceSessions(activeOnly: true),
+          ]);
+          attRecords = attResults[0];
+          liveSessions = attResults[1];
+        } catch (_) {}
+      }
+      int attTotal = 0;
+      int attPresent = 0;
+      for (final r in attRecords) {
+        final st = (r['status'] ?? '').toString().toLowerCase();
+        if (st == 'unscanned' || st.isEmpty) continue;
+        attTotal++;
+        if (st == 'present' || st == 'late' || st == 'excused') {
+          attPresent++;
+        }
+      }
       if (!mounted) return;
       final depts = List<Map<String, dynamic>>.from(results[2] as List);
       final directory = results[3] as List<UserProfile>;
@@ -116,6 +143,9 @@ class _ProfileScreenState extends State<ProfileScreen>
       setState(() {
         _affiliations = List<Map<String, dynamic>>.from(results[0] as List);
         _academicDocs = List<Map<String, dynamic>>.from(results[1] as List);
+        _attPresentCount = attPresent;
+        _attTotalCount = attTotal;
+        _liveSessionCount = liveSessions.where((s) => s['is_live'] == true).length;
         _assetsError = null;
         if (advisor != null && advisor.isNotEmpty) {
           _liveAdvisorName = advisor;
@@ -468,6 +498,11 @@ class _ProfileScreenState extends State<ProfileScreen>
                       const SizedBox(height: AppSpacing.md),
                     ],
 
+                    if (user.role == UserRole.student) ...[
+                      _buildAttendanceQuickCard(context, colors),
+                      const SizedBox(height: AppSpacing.md),
+                    ],
+
                     // Academic / Administrative Registry Information
                     _buildAcademicRegistryCard(colors, user),
                     UcPersonalIdentitySection(user: user),
@@ -558,6 +593,118 @@ class _ProfileScreenState extends State<ProfileScreen>
           );
       },
     ),
+    );
+  }
+
+  Widget _buildAttendanceQuickCard(BuildContext context, AppColors colors) {
+    final hasData = _attTotalCount > 0;
+    final pct = hasData ? ((_attPresentCount / _attTotalCount) * 100) : 0.0;
+    final pctLabel = hasData ? '${pct.toStringAsFixed(pct % 1 == 0 ? 0 : 1)}%' : '—';
+    final pctColor = !hasData
+        ? colors.fgMuted
+        : pct >= 75
+            ? colors.success
+            : pct >= 60
+                ? colors.warning
+                : colors.danger;
+
+    return UcCard(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: colors.brandSoft,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                child: Icon(
+                  Icons.qr_code_scanner_rounded,
+                  size: 20,
+                  color: colors.brand,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppLocale.pick('Attendance & Check-In', 'উপস্থিতি ও চেক-ইন'),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: colors.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      hasData
+                          ? '$_attPresentCount / $_attTotalCount classes attended'
+                          : (_liveSessionCount > 0
+                              ? '$_liveSessionCount live session open now'
+                              : 'No classes recorded yet'),
+                      style: TextStyle(fontSize: 12, color: colors.fgMuted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Text(
+                pctLabel,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: pctColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            children: [
+              Expanded(
+                child: UcButton(
+                  label: AppLocale.pick('Scan Attendance QR', 'কিউআর স্ক্যান'),
+                  height: 44,
+                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+                  onPressed: () async {
+                    final ok = await AttendanceCheckInHelper.openQrScannerAndSubmit(
+                      context: context,
+                      onSuccess: _loadLiveProfileAssets,
+                    );
+                    if (ok && mounted) {
+                      unawaited(_loadLiveProfileAssets());
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: UcButton(
+                  label: AppLocale.pick('History & Requests', 'ইতিহাস ও আবেদন'),
+                  height: 44,
+                  variant: UcButtonVariant.secondary,
+                  icon: const Icon(Icons.fact_check_outlined, size: 18),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const StudentAttendanceScreen(),
+                      ),
+                    ).then((_) {
+                      if (mounted) _loadLiveProfileAssets();
+                    });
+                  },
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -1060,14 +1207,16 @@ class _ProfileScreenState extends State<ProfileScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 2,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         label,
                         style: TextStyle(fontSize: 12, color: colors.fgMuted),
                       ),
-                      if (verified) ...[
-                        const SizedBox(width: 6),
+                      if (verified)
                         Text(
                           'Verified',
                           style: TextStyle(
@@ -1076,7 +1225,6 @@ class _ProfileScreenState extends State<ProfileScreen>
                             color: colors.success,
                           ),
                         ),
-                      ],
                     ],
                   ),
                   const SizedBox(height: 2),

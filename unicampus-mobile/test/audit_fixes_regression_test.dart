@@ -1,0 +1,303 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:unicampus_mobile/src/core/models/mock_data.dart';
+import 'package:unicampus_mobile/src/core/models/user_role.dart';
+import 'package:unicampus_mobile/src/core/services/presence_realtime_service.dart';
+import 'package:unicampus_mobile/src/core/services/push_notification_service.dart';
+import 'package:unicampus_mobile/src/core/services/supabase_service.dart';
+import 'package:unicampus_mobile/src/core/theme.dart';
+import 'package:unicampus_mobile/src/features/guardian/screens/guardian_portal_screen.dart';
+import 'package:unicampus_mobile/src/features/messages/screens/chat_thread_screen.dart';
+import 'package:unicampus_mobile/src/features/messages/services/call_signaling_service.dart';
+import 'package:unicampus_mobile/src/features/student/screens/routine_screen.dart';
+import 'package:unicampus_mobile/src/features/student/screens/student_attendance_screen.dart';
+import 'package:unicampus_mobile/src/features/teacher/screens/attendance_hub_screen.dart';
+
+Widget _wrap(Widget child) => MaterialApp(
+      theme: AppTheme.lightTheme,
+      home: child,
+    );
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('PushNotificationService reminders & dedup', () {
+    test('computeReminderTime subtracts 10 minutes and wraps across midnight', () {
+      final morning = PushNotificationService.computeReminderTime(
+        1,
+        '09:00 AM',
+        leadMinutes: 10,
+      );
+      expect(morning, (dayOfWeek: 1, hour: 8, minute: 50));
+
+      final midnightWrap = PushNotificationService.computeReminderTime(
+        0,
+        '12:05 AM',
+        leadMinutes: 10,
+      );
+      expect(midnightWrap, (dayOfWeek: 6, hour: 23, minute: 55));
+    });
+
+    test('shouldShowNativeBanner suppresses background Realtime banner when FCM active', () {
+      final svc = PushNotificationService.instance;
+      svc.markFcmActive(true);
+      svc.setLifecycleStateForTest(AppLifecycleState.paused);
+      expect(
+        svc.shouldShowNativeBanner(
+          category: 'notices',
+          fromRealtime: true,
+          isMobileOverride: true,
+        ),
+        isFalse,
+      );
+      expect(
+        svc.shouldShowNativeBanner(
+          category: 'notices',
+          fromRealtime: false,
+          isMobileOverride: true,
+        ),
+        isTrue,
+      );
+      svc.setLifecycleStateForTest(AppLifecycleState.resumed);
+      svc.markFcmActive(false);
+    });
+  });
+
+  group('Attendance check-in & scoped roster', () {
+    test('matchLiveSessionForCheckIn matches PIN, token, valid_tokens, and UNICAMPUS prefix', () {
+      final sessions = [
+        {
+          'id': 's1',
+          'is_live': true,
+          'course_code': 'CSE-3101',
+          'section': 'Section A',
+          'current_pin': '123456',
+          'current_token': 'UNICAMPUS:CSE3101:A:R3',
+          'valid_tokens': ['UNICAMPUS:CSE3101:A:R2'],
+        },
+        {
+          'id': 's2',
+          'is_live': true,
+          'course_code': 'ENG-101',
+          'section': 'Section B',
+          'current_pin': '654321',
+          'current_token': 'UNICAMPUS:ENG101:B:R1',
+          'valid_tokens': <String>[],
+        },
+      ];
+
+      expect(
+        StudentAttendanceScreen.matchLiveSessionForCheckIn(
+          liveSessions: sessions,
+          pin: '654321',
+        )?['id'],
+        's2',
+      );
+      expect(
+        StudentAttendanceScreen.matchLiveSessionForCheckIn(
+          liveSessions: sessions,
+          token: 'UNICAMPUS:CSE3101:A:R2',
+        )?['id'],
+        's1',
+      );
+      expect(
+        StudentAttendanceScreen.matchLiveSessionForCheckIn(
+          liveSessions: sessions,
+          token: 'UNICAMPUS:ENG-101:B:R99',
+        )?['id'],
+        's2',
+      );
+    });
+
+    test('buildScopedRoster falls back cleanly and merges existing records', () {
+      final teacher = UserProfile.studentDefault.copyWith(
+        id: 't1',
+        role: UserRole.teacher,
+        department: 'English',
+        departmentId: 'dept-eng',
+      );
+      final student = UserProfile.studentDefault.copyWith(
+        id: 'u1',
+        name: 'Faiza Ahmed',
+        studentId: 'ENG-26-101',
+        role: UserRole.student,
+        department: 'English',
+        departmentId: 'dept-eng',
+        semesterName: '1st Semester',
+        sectionName: 'Section A',
+        isApproved: true,
+      );
+
+      final roster = AttendanceHubScreen.buildScopedRoster(
+        directory: [student],
+        teacher: teacher,
+        courseCode: 'ENG-101',
+        section: 'A',
+        semesterName: '1st',
+        courseDepartmentName: 'English',
+        existingRecords: [
+          {
+            'student_profile_id': 'u1',
+            'student_id': 'ENG-26-101',
+            'status': 'present',
+            'check_in_method': 'QR',
+          },
+        ],
+      );
+
+      expect(roster, hasLength(1));
+      expect(roster.first['status'], 'present');
+    });
+  });
+
+  group('Routine loose matching & week dates', () {
+    test('filterRoutinesForStudent matches new dept by name/code and loose section/semester', () {
+      final rows = [
+        {
+          'id': 'r1',
+          'day_of_week': 0,
+          'subject_code': 'AI-101',
+          'subject_title': 'Intro to AI',
+          'department_name': 'Artificial Intelligence',
+          'semester_name': '1st Semester',
+          'section': 'A',
+          'start_time': '09:00 AM',
+          'end_time': '10:30 AM',
+          'room': 'Room 301',
+        },
+        {
+          'id': 'r2',
+          'day_of_week': 0,
+          'subject_code': 'BBA-201',
+          'subject_title': 'Accounting',
+          'department_name': 'Business Administration',
+          'semester_name': '2nd Semester',
+          'section': 'B',
+          'start_time': '11:00 AM',
+          'end_time': '12:30 PM',
+          'room': 'Room 102',
+        },
+      ];
+
+      final matched = RoutineScreen.filterRoutinesForStudent(
+        rows,
+        departmentName: 'Artificial Intelligence',
+        departmentCode: 'AI',
+        semesterName: '1st',
+        sectionName: 'Section A',
+      );
+      expect(matched.map((e) => e.id).toList(), ['r1']);
+      expect(
+        RoutineScreen.formatWeekRange(DateTime(2026, 12, 20)),
+        'Dec 20 – Dec 26, 2026',
+      );
+    });
+  });
+
+  group('GuardianPortalScreen & ChatThreadScreen UI polish', () {
+    testWidgets('GuardianPortalScreen hides dev badges and has zero overflow at 320x568', (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(_wrap(const GuardianPortalScreen()));
+      await tester.pumpAndSettle();
+
+      expect(find.text('PUBLIC GUARDIAN ACCESS'), findsNothing);
+      expect(find.text('LIVE API'), findsNothing);
+      expect(find.text('DEMO OFFLINE'), findsNothing);
+      expect(find.byIcon(Icons.dns_outlined), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('ChatThreadScreen shows 44x44 Camera & Gallery icons with zero overflow at 320x568', (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const conv = Conversation(
+        id: 'conv-1',
+        peerName: 'Faiza Ahmed',
+        peerRole: 'Student',
+        avatar: 'FA',
+        lastMessage: 'Hello',
+        timestamp: '10:00 AM',
+      );
+
+      await tester.pumpWidget(_wrap(const ChatThreadScreen(conversation: conv)));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Take photo'), findsOneWidget);
+      expect(find.byTooltip('Choose photo'), findsOneWidget);
+      expect(find.byTooltip('Attach file or image'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Calls ICE config, student_grades sanitizer & presence protection', () {
+    test('CallSignalingService.buildIceConfig excludes unauthenticated TURN entries', () {
+      final stunOnly = CallSignalingService.buildIceConfig(
+        turnUrls: const ['turn:global.relay.metered.ca:80', 'turns:global.relay.metered.ca:443'],
+        turnUser: '',
+        turnPass: '',
+      );
+      final stunServers = stunOnly['iceServers'] as List<Map<String, dynamic>>;
+      expect(stunServers, hasLength(1));
+      expect(
+        stunServers.first['urls'],
+        contains('stun:stun.relay.metered.ca:80'),
+      );
+
+      final withTurn = CallSignalingService.buildIceConfig(
+        turnUrls: const ['turn:global.relay.metered.ca:80', 'https://invalid.example.com'],
+        turnUser: 'user1',
+        turnPass: 'pass1',
+      );
+      final turnServers = withTurn['iceServers'] as List<Map<String, dynamic>>;
+      expect(turnServers, hasLength(2));
+      expect(turnServers[1]['urls'], ['turn:global.relay.metered.ca:80']);
+      expect(turnServers[1]['username'], 'user1');
+      expect(turnServers[1]['credential'], 'pass1');
+    });
+
+    test('SupabaseService.sanitizeStudentGradePayload strips unknown DB columns', () {
+      final sanitized = SupabaseService.sanitizeStudentGradePayload({
+        'student_id': 'CSE-26-1001',
+        'course_code': 'CSE-3209',
+        'course_title': 'Software Engineering',
+        'total': 85.0,
+        'gpa': 4.0,
+        'letter_grade': 'A+',
+        'cq_passed': true,
+        'mcq_passed': true,
+        'practical_passed': true,
+        'passed_components': true,
+        'exam_terms': {'is_published': false},
+        'subject_code': 'CSE-3209',
+        'is_submitted': true,
+      });
+
+      expect(sanitized.containsKey('passed_components'), isFalse);
+      expect(sanitized.containsKey('exam_terms'), isFalse);
+      expect(sanitized.containsKey('subject_code'), isFalse);
+      expect(sanitized['course_code'], 'CSE-3209');
+      expect(sanitized['cq_passed'], isTrue);
+      expect(sanitized['is_submitted'], isTrue);
+    });
+
+    test('PresenceRealtimeService keeps tracking during active call while backgrounded', () {
+      final presence = PresenceRealtimeService.instance;
+      presence.setAppInForeground(false);
+      presence.setActiveCallProtection(true);
+      expect(presence.isActiveCallProtected, isTrue);
+      expect(presence.shouldTrackPresence, isTrue);
+
+      presence.setActiveCallProtection(false);
+      expect(presence.isActiveCallProtected, isFalse);
+      expect(presence.shouldTrackPresence, isFalse);
+      presence.setAppInForeground(true);
+    });
+  });
+}

@@ -253,6 +253,8 @@ export default function TeacherGradesPage() {
     adminService.getGradebookPolicy(activeCourseCode)
   );
   const [submitSuccessToast, setSubmitSuccessToast] = useState(false);
+  const [submitToastMessage, setSubmitToastMessage] = useState<string>("");
+  const [submitToastTone, setSubmitToastTone] = useState<"success" | "danger">("success");
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -643,7 +645,7 @@ export default function TeacherGradesPage() {
   }, [filteredRows, currentPage, pageSize]);
 
   const persistGradesToBackend = useCallback(
-    (entries: StudentMarkEntry[], submitted: boolean) => {
+    async (entries: StudentMarkEntry[], submitted: boolean): Promise<boolean> => {
       const subjectObj = adminService
         .getSubjects()
         .find((s) => s.code.toUpperCase() === activeCourseCode.toUpperCase());
@@ -728,8 +730,9 @@ export default function TeacherGradesPage() {
       } catch {}
 
       if (!isDemoMode && supabaseSyncBridge.isLive()) {
-        void supabaseSyncBridge.upsertStudentGradesBatch(syncRows);
+        return await supabaseSyncBridge.upsertStudentGradesBatch(syncRows);
       }
+      return true;
     },
     [
       activeCourseCode,
@@ -783,7 +786,17 @@ export default function TeacherGradesPage() {
       setSubmitModalOpen(false);
       return;
     }
-    persistGradesToBackend(rows, true);
+    const ok = await persistGradesToBackend(rows, true);
+    if (!ok) {
+      setSubmitModalOpen(false);
+      setSubmitToastTone("danger");
+      setSubmitToastMessage(
+        "Failed to save grades to the server. Please check your connection or permissions and retry."
+      );
+      setSubmitSuccessToast(true);
+      setTimeout(() => setSubmitSuccessToast(false), 5000);
+      return;
+    }
     if (currentUser?.role === "admin") {
       adminService.setGradebookLock(
         activeCourseCode,
@@ -794,10 +807,19 @@ export default function TeacherGradesPage() {
       setIsLocked(true);
     }
     setSubmitModalOpen(false);
+    setSubmitToastTone("success");
+    setSubmitToastMessage(
+      activeExamTerm
+        ? activeExamTerm.is_published
+          ? `Marks submitted & live on Student Portal (${activeExamTerm.name}).`
+          : `Marks submitted for ${activeExamTerm.name}. Waiting for Admin to publish the exam term.`
+        : "Marks submitted and transmitted to the Office of the Registrar."
+    );
     setSubmitSuccessToast(true);
-    setTimeout(() => setSubmitSuccessToast(false), 4000);
+    setTimeout(() => setSubmitSuccessToast(false), 4500);
   }, [
     activeCourseCode,
+    activeExamTerm,
     currentUser?.role,
     faculty.departmentId,
     faculty.name,
@@ -899,10 +921,33 @@ export default function TeacherGradesPage() {
     <div className="w-full space-y-6 pb-20">
       {/* Toast Notification on Lock/Submit */}
       {submitSuccessToast && (
-        <div className="fixed top-20 right-4 sm:right-8 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl bg-surface border border-success text-success shadow-xl max-w-[calc(100vw-2rem)]">
-          <ShieldCheck className="w-5 h-5 text-success shrink-0" aria-hidden="true" />
+        <div
+          className={`fixed top-20 right-4 sm:right-8 z-50 flex items-center gap-3 px-4 py-3 rounded-2xl bg-surface border shadow-xl max-w-[calc(100vw-2rem)] ${
+            submitToastTone === "danger"
+              ? "border-danger text-danger"
+              : "border-success text-success"
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          <ShieldCheck
+            className={`w-5 h-5 shrink-0 ${
+              submitToastTone === "danger" ? "text-danger" : "text-success"
+            }`}
+            aria-hidden="true"
+          />
           <div className="text-xs text-fg">
-            <span className="font-semibold text-success">Evaluation Finalized!</span> Gradebook locked and securely transmitted to the Office of the Registrar.
+            <span
+              className={`font-semibold ${
+                submitToastTone === "danger" ? "text-danger" : "text-success"
+              }`}
+            >
+              {submitToastTone === "danger"
+                ? "Submission Failed!"
+                : "Marks Submitted!"}
+            </span>{" "}
+            {submitToastMessage ||
+              "Gradebook transmitted to the Office of the Registrar."}
           </div>
           <button
             type="button"

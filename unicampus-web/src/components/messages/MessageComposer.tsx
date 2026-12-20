@@ -1,7 +1,18 @@
 "use client";
 
 import React, { memo, useState, useEffect, useRef, useCallback } from "react";
-import { Loader2, Mic, Paperclip, Reply, Send, Smile, Trash2, X } from "lucide-react";
+import {
+  Camera,
+  Image as ImageIcon,
+  Loader2,
+  Mic,
+  Paperclip,
+  Reply,
+  Send,
+  Smile,
+  Trash2,
+  X,
+} from "lucide-react";
 import { SendIcon, type SendIconHandle } from "@/components/icons/send";
 import { Conversation, MessageItem, THEME_GRADIENTS, formatTimer } from "./types";
 
@@ -61,7 +72,22 @@ export const MessageComposer = memo(function MessageComposer({
   const cancelRecordingRef = useRef(false);
   const sendIconRef = useRef<SendIconHandle>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const activeTheme = THEME_GRADIENTS[activeConv?.themeColor || "classic"];
+
+  const handleSelectedFile = useCallback(
+    async (file: File | undefined) => {
+      if (!file || disabled || !onUploadFile) return;
+      setIsUploadingFile(true);
+      try {
+        await onUploadFile(file);
+      } finally {
+        setIsUploadingFile(false);
+      }
+    },
+    [disabled, onUploadFile]
+  );
 
   const stopStreamTracks = useCallback(() => {
     if (mediaStreamRef.current) {
@@ -301,48 +327,103 @@ export const MessageComposer = memo(function MessageComposer({
             onSubmit={handleSubmit}
             className="flex items-center gap-2 w-full max-w-4xl mx-auto"
           >
-            {/* Real File Attachment Input & Button (44px tap target) */}
+            {/* Direct Camera, Gallery & File Inputs (44px tap targets) */}
+            <input
+              ref={cameraInputRef}
+              type="file"
+              className="hidden"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                void handleSelectedFile(file);
+              }}
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              className="hidden"
+              accept="image/*"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                void handleSelectedFile(file);
+              }}
+            />
             <input
               ref={fileInputRef}
               type="file"
               className="hidden"
               accept="image/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.txt,.csv"
-              onChange={async (e) => {
+              onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
-                if (!file || disabled || !onUploadFile) return;
-                setIsUploadingFile(true);
-                try {
-                  await onUploadFile(file);
-                } finally {
-                  setIsUploadingFile(false);
-                }
+                void handleSelectedFile(file);
               }}
             />
-            <button
-              type="button"
-              disabled={disabled || isUploadingFile}
-              onClick={() => {
-                if (!disabled && !isUploadingFile) {
-                  fileInputRef.current?.click();
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                disabled={disabled || isUploadingFile}
+                onClick={() => {
+                  if (!disabled && !isUploadingFile) {
+                    cameraInputRef.current?.click();
+                  }
+                }}
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full hover:bg-surface-2 text-fg-muted hover:text-brand disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                title={
+                  disabled
+                    ? disabledReason || "Messaging disabled during maintenance"
+                    : "Take photo with camera"
                 }
-              }}
-              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full hover:bg-surface-2 text-fg-muted hover:text-fg disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer shrink-0"
-              title={
-                disabled
-                  ? disabledReason || "Messaging disabled during maintenance"
-                  : isUploadingFile
-                  ? "Uploading file..."
-                  : "Attach file or image (max 25 MB)"
-              }
-              aria-label="Attach files"
-            >
-              {isUploadingFile ? (
-                <Loader2 className="w-4 h-4 animate-spin text-brand" />
-              ) : (
-                <Paperclip className="w-4 h-4" />
-              )}
-            </button>
+                aria-label="Take photo"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={disabled || isUploadingFile}
+                onClick={() => {
+                  if (!disabled && !isUploadingFile) {
+                    galleryInputRef.current?.click();
+                  }
+                }}
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full hover:bg-surface-2 text-fg-muted hover:text-brand disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                title={
+                  disabled
+                    ? disabledReason || "Messaging disabled during maintenance"
+                    : "Choose photo from gallery"
+                }
+                aria-label="Choose photo from gallery"
+              >
+                <ImageIcon className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={disabled || isUploadingFile}
+                onClick={() => {
+                  if (!disabled && !isUploadingFile) {
+                    fileInputRef.current?.click();
+                  }
+                }}
+                className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full hover:bg-surface-2 text-fg-muted hover:text-fg disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                title={
+                  disabled
+                    ? disabledReason || "Messaging disabled during maintenance"
+                    : isUploadingFile
+                    ? "Uploading file..."
+                    : "Attach file or image (max 25 MB)"
+                }
+                aria-label="Attach files"
+              >
+                {isUploadingFile ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-brand" />
+                ) : (
+                  <Paperclip className="w-4 h-4" />
+                )}
+              </button>
+            </div>
 
             {/* Messenger Pill Input Field */}
             <div className="relative flex-1 min-w-0">

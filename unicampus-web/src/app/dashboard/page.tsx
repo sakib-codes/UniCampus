@@ -100,6 +100,10 @@ export default function DashboardPage() {
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
   const [isIdCardModalOpen, setIsIdCardModalOpen] = useState(false);
   const [isInquiryModalOpen, setIsInquiryModalOpen] = useState(false);
+  const [inquiryPrefill, setInquiryPrefill] = useState<{
+    subject?: string;
+    inquiryType?: "general" | "medical" | "advising";
+  }>({});
   const [attendanceRecord, setAttendanceRecord] = useState<StudentRosterRecord | null>(null);
   const [checkedInSession, setCheckedInSession] = useState<ActiveAttendanceSession | null>(null);
   const [attendanceSummary, setAttendanceSummary] = useState<StudentAttendanceSummary | null>(null);
@@ -1063,17 +1067,38 @@ export default function DashboardPage() {
                   My Inquiries
                 </h2>
               </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="min-h-[44px]"
-                disabled={maintenanceLocked}
-                onClick={() => setIsInquiryModalOpen(true)}
-                leftIcon={<Plus className="w-3.5 h-3.5" />}
-              >
-                New Inquiry
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="min-h-[44px]"
+                  disabled={maintenanceLocked}
+                  onClick={() => {
+                    setInquiryPrefill({
+                      subject: "[Attendance Correction] ",
+                      inquiryType: "medical",
+                    });
+                    setIsInquiryModalOpen(true);
+                  }}
+                >
+                  Request Correction
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="min-h-[44px]"
+                  disabled={maintenanceLocked}
+                  onClick={() => {
+                    setInquiryPrefill({});
+                    setIsInquiryModalOpen(true);
+                  }}
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                >
+                  New Inquiry
+                </Button>
+              </div>
             </div>
 
             {myInquiries.length === 0 ? (
@@ -1190,7 +1215,10 @@ export default function DashboardPage() {
       </Modal>
       <StudentInquiryModal
         open={isInquiryModalOpen}
-        onClose={() => setIsInquiryModalOpen(false)}
+        onClose={() => {
+          setIsInquiryModalOpen(false);
+          setInquiryPrefill({});
+        }}
         currentUser={currentUser}
         studentId={student.studentId}
         studentName={student.name}
@@ -1198,6 +1226,8 @@ export default function DashboardPage() {
         maintenanceLocked={maintenanceLocked}
         teacherOptions={inquiryTeachers}
         availableCourses={inquiryCourses}
+        initialSubject={inquiryPrefill.subject}
+        initialInquiryType={inquiryPrefill.inquiryType}
         onSubmitted={(created) => {
           setMyInquiries((prev) => {
             const next = [created, ...prev];

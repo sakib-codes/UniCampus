@@ -84,8 +84,13 @@ const INITIAL_STATE: CallSessionState = {
 const TURN_URLS = (process.env.NEXT_PUBLIC_TURN_URL || "")
   .split(",")
   .map((u) => u.trim())
-  .filter(Boolean);
-const HAS_TURN_RELAY = TURN_URLS.length > 0;
+  .filter((u) => u.startsWith("turn:") || u.startsWith("turns:"));
+const TURN_USERNAME = process.env.NEXT_PUBLIC_TURN_USERNAME?.trim() || "";
+const TURN_CREDENTIAL = process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim() || "";
+const HAS_TURN_RELAY =
+  TURN_URLS.length > 0 &&
+  TURN_USERNAME.length > 0 &&
+  TURN_CREDENTIAL.length > 0;
 
 /** Max wait for the callee to answer before auto-cancelling. */
 const RING_TIMEOUT_MS = 45_000;
@@ -97,16 +102,28 @@ const DISCONNECT_GRACE_MS = 8_000;
 const NO_RELAY_FAILURE_MESSAGE =
   "Could not connect audio because the network blocks direct calls. Configure a TURN relay server.";
 
-function buildIceServers(): RTCIceServer[] {
+export function buildIceServers(config?: {
+  turnUrls?: string[];
+  username?: string;
+  credential?: string;
+}): RTCIceServer[] {
+  const urls = (config?.turnUrls ?? TURN_URLS)
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith("turn:") || u.startsWith("turns:"));
+  const username = (config?.username ?? TURN_USERNAME).trim();
+  const credential = (config?.credential ?? TURN_CREDENTIAL).trim();
+
   const servers: RTCIceServer[] = [
-    { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+    {
+      urls: [
+        "stun:stun.l.google.com:19302",
+        "stun:stun1.l.google.com:19302",
+        "stun:stun.relay.metered.ca:80",
+      ],
+    },
   ];
-  if (HAS_TURN_RELAY) {
-    servers.push({
-      urls: TURN_URLS,
-      username: process.env.NEXT_PUBLIC_TURN_USERNAME?.trim() || undefined,
-      credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL?.trim() || undefined,
-    });
+  if (urls.length > 0 && username.length > 0 && credential.length > 0) {
+    servers.push({ urls, username, credential });
   }
   return servers;
 }
@@ -307,6 +324,9 @@ class CallSignalingService {
     }
     this.signalChannel = null;
     this.currentUserId = null;
+    this.processedSignalIds.clear();
+    this.handledCallIds.clear();
+    this.loggedCallIds.clear();
   }
 
   private async sendSignal(params: {
@@ -805,7 +825,14 @@ class CallSignalingService {
   }
 
   private createPeerConnection(callId: string, peerId: string): RTCPeerConnection {
-    const pc = new RTCPeerConnection({ iceServers: buildIceServers() });
+    let pc: RTCPeerConnection;
+    try {
+      pc = new RTCPeerConnection({ iceServers: buildIceServers() });
+    } catch {
+      pc = new RTCPeerConnection({
+        iceServers: buildIceServers({ turnUrls: [], username: "", credential: "" }),
+      });
+    }
     this.pendingIceCandidates = [];
 
     if (this.localAudioStream) {

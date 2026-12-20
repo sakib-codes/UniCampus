@@ -17,6 +17,10 @@ import {
   type SystemNotificationTone,
 } from "@/lib/systemNotifications";
 import { RealtimePushBridge } from "@/components/common/RealtimePushBridge";
+import {
+  OPEN_CHAT_PEER_EVENT,
+  parseMessageTargetUrl,
+} from "@/lib/services/messagesService";
 
 interface ActiveNotification {
   id: string;
@@ -130,7 +134,22 @@ function NotificationCard({
           {item.actionLabel && item.actionHref && (
             <Link
               href={item.actionHref}
-              onClick={() => onDismiss(item.id)}
+              onClick={() => {
+                if (
+                  typeof window !== "undefined" &&
+                  item.actionHref?.startsWith("/messages")
+                ) {
+                  const target = parseMessageTargetUrl(item.actionHref);
+                  if (target.peerId || target.threadId) {
+                    window.dispatchEvent(
+                      new CustomEvent(OPEN_CHAT_PEER_EVENT, {
+                        detail: target,
+                      })
+                    );
+                  }
+                }
+                onDismiss(item.id);
+              }}
               className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline"
             >
               <span>{item.actionLabel}</span>

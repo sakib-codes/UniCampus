@@ -2,8 +2,9 @@
 
 import { useEffect, useState, useMemo, memo } from "react";
 import { motion, useReducedMotion } from "framer-motion";
-import { Calendar, Clock, MapPin, Printer } from "lucide-react";
+import { Calendar, ChevronLeft, ChevronRight, Clock, MapPin, Printer } from "lucide-react";
 import { ACTIVE_TERM } from "@/lib/canonicalCampus";
+import { computeWeekInfo } from "@/components/admin/routine/adminRoutineData";
 import { resolveFacultyIdentity } from "@/lib/activeIdentity";
 import {
   ADMIN_SETTINGS_UPDATED_EVENT,
@@ -96,6 +97,8 @@ export default function TeacherRoutinePage() {
     getActiveWorkingDayFullNames()
   );
   const [activeDay, setActiveDay] = useState<string>("All Days");
+  const [weekOffset, setWeekOffset] = useState(0);
+  const weekInfo = useMemo(() => computeWeekInfo(weekOffset), [weekOffset]);
   const [routineTick, setRoutineTick] = useState(0);
   const [maintenanceLocked, setMaintenanceLocked] = useState(
     () => readAdminSettings().maintenanceMode && currentUser?.role !== "admin"
@@ -236,11 +239,48 @@ export default function TeacherRoutinePage() {
         </div>
       </div>
 
+      {/* Week Navigator Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-surface border border-line rounded-2xl p-2 print:hidden">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setWeekOffset((w) => w - 1)}
+            aria-label="Previous week"
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span className="px-2 text-xs sm:text-sm font-semibold text-fg tabular-nums whitespace-nowrap">
+            {weekInfo.rangeLabel}
+          </span>
+          <button
+            type="button"
+            onClick={() => setWeekOffset((w) => w + 1)}
+            aria-label="Next week"
+            className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+        {weekOffset !== 0 && (
+          <button
+            type="button"
+            onClick={() => setWeekOffset(0)}
+            className="min-h-[44px] px-3 rounded-xl bg-brand-soft text-brand text-xs font-semibold hover:bg-brand/15 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+          >
+            Today
+          </button>
+        )}
+      </div>
+
       {/* Day Filter Tabs */}
       <Tabs
         tabs={dayOptions.map((day) => ({
           id: day,
-          label: day,
+          label:
+            day === "All Days"
+              ? day
+              : `${day} · ${weekInfo.dayShortDates[day] || ""}`,
           count: dayCounts[day] ?? 0,
         }))}
         value={activeDay}
@@ -273,7 +313,7 @@ export default function TeacherRoutinePage() {
                 <section key={group.day} className="space-y-3">
                   <div className="flex items-center gap-3">
                     <h2 className="text-sm font-semibold text-fg tracking-tight">
-                      {group.day}
+                      {weekInfo.dayFullLabels[group.day] || group.day}
                     </h2>
                     <span className="text-xs font-sans tabular-nums text-fg-muted bg-surface-2 border border-line px-2 py-0.5 rounded-full">
                       {group.items.length} {group.items.length === 1 ? "session" : "sessions"}

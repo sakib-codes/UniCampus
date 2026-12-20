@@ -18,8 +18,10 @@ import {
 import { useAdminAuth } from "@/context/AdminAuthContext";
 import type { Department, OrdinalSemesterName, Profile, Semester, Subject } from "@/types/admin";
 import {
+  computeWeekInfo,
   COURSE_OPTIONS,
   INITIAL_SLOTS,
+  resolveSlotDepartment,
   ROOMS,
   TIME_SLOTS,
   type BuildingType,
@@ -141,6 +143,7 @@ function computeCourseEnrolledCount(
 
 type ExtendedSlotData = SlotData & {
   teacherId?: string | null;
+  departmentId?: string | null;
   semesterName?: OrdinalSemesterName;
 };
 
@@ -151,6 +154,7 @@ export default function AdminRoutinePage() {
   const [building, setBuilding] = useState<BuildingType>("all");
   const [workingDays, setWorkingDays] = useState<string[]>(["Sun", "Mon", "Tue", "Wed", "Thu"]);
   const [selectedDay, setSelectedDay] = useState("Sun");
+  const [weekOffset, setWeekOffset] = useState(0);
   const [semesterScope, setSemesterScope] = useState<"all" | "target">("all");
   const [targetSemester, setTargetSemester] = useState<OrdinalSemesterName>(() =>
     isDemoMode ? "6th Semester" : "1st Semester"
@@ -247,14 +251,14 @@ export default function AdminRoutinePage() {
           const roomMatch = ROOMS.find(
             (rm) => rm.name.toLowerCase() === roomName.toLowerCase()
           );
-          const matchedDept = depts.find(
-            (d) => d.name.trim().toLowerCase() === (r.department_name || "").trim().toLowerCase()
-          );
+          const matchedDept = resolveSlotDepartment(r, depts, subs, teachers);
           const departmentCode = (
             matchedDept?.code ||
             subjectCode.split("-")[0] ||
-            "cse"
+            ""
           ).toLowerCase();
+          const resolvedDeptName =
+            matchedDept?.name || r.department_name || "";
           const deptType: DeptType = roomName.toLowerCase().includes("lab")
             ? "lab"
             : departmentCode === "eee"
@@ -281,8 +285,9 @@ export default function AdminRoutinePage() {
             section: r.section || "Section A",
             instructor: r.teacher_name || "Faculty Member",
             teacherId: r.teacher_id || null,
+            departmentId: matchedDept?.id || null,
             semesterName: r.semester_name,
-            instructorDept: r.department_name ?? "",
+            instructorDept: resolvedDeptName,
             departmentCode,
             initials: r.teacher_name
               ? r.teacher_name
@@ -347,28 +352,33 @@ export default function AdminRoutinePage() {
   }, [isDeptAdmin, deptAdminDept, deptFilter, liveDepartments]);
 
   const deptScopedSlots = useMemo(() => {
+    const matchesTargetDept = (s: ExtendedSlotData, dept: Department | null, fallbackCode: string) => {
+      if (dept) {
+        if (s.departmentId && s.departmentId === dept.id) return true;
+        const dCode = dept.code.trim().toLowerCase();
+        const dName = dept.name.trim().toLowerCase();
+        if (s.departmentCode?.trim().toLowerCase() === dCode) return true;
+        const instDept = s.instructorDept.trim().toLowerCase();
+        if (instDept && (instDept === dName || instDept === dCode)) return true;
+        // Fallback: match by teacher's current department
+        if (s.teacherId) {
+          const teacher = liveFaculty.find((f) => f.id === s.teacherId);
+          if (teacher?.department_id === dept.id) return true;
+        }
+        return false;
+      }
+      return s.departmentCode?.trim().toLowerCase() === fallbackCode.toLowerCase();
+    };
+
     if (isDeptAdmin) {
       if (!deptAdminDept) return [];
-      const code = deptAdminDept.code.toLowerCase();
-      const name = deptAdminDept.name.trim().toLowerCase();
-      return slots.filter(
-        (s) =>
-          s.departmentCode?.toLowerCase() === code ||
-          s.instructorDept.trim().toLowerCase() === name
-      );
+      return slots.filter((s) => matchesTargetDept(s, deptAdminDept, deptAdminDept.code));
     }
     if (deptFilter !== "all") {
-      const code = deptFilter.toLowerCase();
-      return slots.filter(
-        (s) =>
-          s.departmentCode?.toLowerCase() === code ||
-          (activeScopeDept &&
-            s.instructorDept.trim().toLowerCase() ===
-              activeScopeDept.name.trim().toLowerCase())
-      );
+      return slots.filter((s) => matchesTargetDept(s, activeScopeDept, deptFilter));
     }
     return slots;
-  }, [isDeptAdmin, deptAdminDept, deptFilter, activeScopeDept, slots]);
+  }, [isDeptAdmin, deptAdminDept, deptFilter, activeScopeDept, slots, liveFaculty]);
 
   const availableSemesters = useMemo(() => {
     const targetDeptId =
@@ -550,7 +560,7 @@ export default function AdminRoutinePage() {
     setToastMessage(msg);
   }, []);
 
-  const dynamicCourseOptions = useMemo<(RoutineCourseOption & { deptType: DeptType; isLab: boolean; semesterName?: OrdinalSemesterName })[]>(() => {
+  const dynamicCourseOptions = useMemo<(RoutineCourseOption & { deptType: DeptType; isLab: boolean; semesterName?: OrdinalSemesterName; departmentId?: string | null; departmentCode?: string })[]>(() => {
     if (liveSubjects.length === 0) {
       return !isDemoMode
         ? []
@@ -610,7 +620,9 @@ export default function AdminRoutinePage() {
         title: sub.title,
         instructor: instructorName,
         teacherId: sub.assigned_teacher_id || matchedTeacher?.id || null,
-        instructorDept: dept?.name || "Academic Department",
+        departmentId: dept?.id || sub.department_id || null,
+        departmentCode: dept?.code.toLowerCase() || codeLower,
+        instructorDept: dept?.name || "",
         initials,
         deptType,
         isLab: sub.type === "Lab",
@@ -633,12 +645,26 @@ export default function AdminRoutinePage() {
     }));
   }, [activeScopeDept, currentUser, isDeptAdmin, liveDepartments, liveFaculty]);
 
+  const weekInfo = useMemo(() => computeWeekInfo(weekOffset), [weekOffset]);
+
   const persistSingleSlot = useCallback(
     (slot: ExtendedSlotData) => {
       const [startTime, endTime] = splitTimeRange(slot.timeRange);
       const resolvedTeacher =
         liveFaculty.find((f) => f.id === slot.teacherId) ||
         liveFaculty.find((f) => f.full_name.toLowerCase() === slot.instructor.toLowerCase());
+      const resolvedDept = resolveSlotDepartment(
+        {
+          department_id: slot.departmentId,
+          department_name: slot.instructorDept,
+          subject_code: slot.courseCode,
+          teacher_id: resolvedTeacher?.id || slot.teacherId,
+          teacher_name: slot.instructor,
+        },
+        liveDepartments,
+        liveSubjects,
+        liveFaculty
+      );
       const mappedSlot = {
         id: slot.id,
         subject_code: slot.courseCode,
@@ -651,8 +677,9 @@ export default function AdminRoutinePage() {
         teacher_name: slot.instructor,
         teacher_id: resolvedTeacher?.id || slot.teacherId || null,
         department_name:
+          resolvedDept?.name ||
           slot.instructorDept ||
-          liveDepartments[0]?.name ||
+          activeScopeDept?.name ||
           "",
         semester_name: slot.semesterName || resolvedTargetSemester,
         meeting_url: sanitizeHttpUrl(slot.meetingUrl),
@@ -665,7 +692,7 @@ export default function AdminRoutinePage() {
           : [...existingRoutines, mappedSlot];
       adminService.publishRoutines(mergedRoutines);
     },
-    [liveDepartments, liveFaculty, resolvedTargetSemester]
+    [activeScopeDept?.name, liveDepartments, liveFaculty, liveSubjects, resolvedTargetSemester]
   );
 
   const handleUpdateSlot = useCallback(() => {
@@ -704,8 +731,10 @@ export default function AdminRoutinePage() {
                 courseName: match.title,
                 instructor: match.instructor,
                 teacherId: match.teacherId ?? null,
+                departmentId: match.departmentId ?? s.departmentId ?? null,
+                departmentCode: match.departmentCode || s.departmentCode,
                 semesterName: match.semesterName || s.semesterName || resolvedTargetSemester,
-                instructorDept: match.instructorDept,
+                instructorDept: match.instructorDept || s.instructorDept,
                 initials: match.initials,
                 enrolled: computeCourseEnrolledCount(
                   match.code,
@@ -743,7 +772,9 @@ export default function AdminRoutinePage() {
                 ...s,
                 instructor: match.full_name,
                 teacherId: match.id,
-                instructorDept: match.department_name || dept?.name || s.instructorDept,
+                departmentId: dept?.id || match.department_id || s.departmentId || null,
+                departmentCode: dept?.code.toLowerCase() || s.departmentCode,
+                instructorDept: dept?.name || match.department_name || s.instructorDept,
                 initials,
               }
             : s
@@ -823,9 +854,13 @@ export default function AdminRoutinePage() {
         section: "Section A",
         instructor: picked.instructor,
         teacherId: picked.teacherId ?? null,
+        departmentId: picked.departmentId ?? activeScopeDept?.id ?? null,
         semesterName: picked.semesterName || resolvedTargetSemester,
-        instructorDept: picked.instructorDept,
-        departmentCode: activeScopeDept?.code.toLowerCase() || (deptFilter !== "all" ? deptFilter.toLowerCase() : ""),
+        instructorDept: picked.instructorDept || activeScopeDept?.name || "",
+        departmentCode:
+          picked.departmentCode ||
+          activeScopeDept?.code.toLowerCase() ||
+          (deptFilter !== "all" ? deptFilter.toLowerCase() : ""),
         initials: picked.initials,
         enrolled: computeCourseEnrolledCount(
           picked.code,
@@ -844,7 +879,7 @@ export default function AdminRoutinePage() {
         `Assigned ${picked.code} (${created.semesterName}) to ${room.name} (${selectedDay} ${TIME_SLOTS[slotIdx].label}).`
       );
     },
-    [activeScopeDept?.code, advisingSubmissions, deptFilter, dynamicCourseOptions, isDemoMode, liveProfiles, persistSingleSlot, resolvedTargetSemester, selectedDay, triggerToast]
+    [activeScopeDept?.code, activeScopeDept?.id, activeScopeDept?.name, advisingSubmissions, deptFilter, dynamicCourseOptions, isDemoMode, liveProfiles, persistSingleSlot, resolvedTargetSemester, selectedDay, triggerToast]
   );
 
   const handleBreakClick = useCallback(() => {
@@ -909,6 +944,18 @@ export default function AdminRoutinePage() {
       const resolvedTeacher =
         liveFaculty.find((f) => f.id === s.teacherId) ||
         liveFaculty.find((f) => f.full_name.toLowerCase() === s.instructor.toLowerCase());
+      const resolvedDept = resolveSlotDepartment(
+        {
+          department_id: s.departmentId,
+          department_name: s.instructorDept,
+          subject_code: s.courseCode,
+          teacher_id: resolvedTeacher?.id || s.teacherId,
+          teacher_name: s.instructor,
+        },
+        liveDepartments,
+        liveSubjects,
+        liveFaculty
+      );
       return {
         id: s.id,
         subject_code: s.courseCode,
@@ -921,10 +968,10 @@ export default function AdminRoutinePage() {
         teacher_name: s.instructor,
         teacher_id: resolvedTeacher?.id || s.teacherId || null,
         department_name:
+          resolvedDept?.name ||
           s.instructorDept ||
           activeScopeDept?.name ||
-          liveDepartments[0]?.name ||
-          "Academic Department",
+          "",
         semester_name: (s.semesterName || resolvedTargetSemester) as OrdinalSemesterName,
         meeting_url: sanitizeHttpUrl(s.meetingUrl),
       };
@@ -942,7 +989,7 @@ export default function AdminRoutinePage() {
         mappedScoped.length === 1 ? "slot" : "slots"
       } (${resolvedTargetSemester}) to Student & Faculty portals.`
     );
-  }, [activeScopeDept?.name, deptScopedSlots, liveDepartments, liveFaculty, resolvedTargetSemester, slots, triggerToast]);
+  }, [activeScopeDept?.name, deptScopedSlots, liveDepartments, liveFaculty, liveSubjects, resolvedTargetSemester, slots, triggerToast]);
 
   return (
     <div className="w-full space-y-5 antialiased selection:bg-brand/30 pb-6">
@@ -1060,6 +1107,10 @@ export default function AdminRoutinePage() {
         selectedDay={selectedDay}
         onDayChange={setSelectedDay}
         workingDays={workingDays}
+        dayDates={weekInfo.dayShortDates}
+        weekOffset={weekOffset}
+        onWeekOffsetChange={setWeekOffset}
+        weekRangeLabel={weekInfo.rangeLabel}
         capacityFilter={capacityFilter}
         onCapacityFilterChange={setCapacityFilter}
         deptFilter={deptFilter}

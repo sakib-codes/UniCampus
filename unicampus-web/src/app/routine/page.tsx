@@ -12,7 +12,7 @@ import {
 import { adminService, PROGRAMS_UPDATED_EVENT } from "@/lib/services/adminService";
 import { advisingService } from "@/lib/services/advisingService";
 import { getSupabaseClient } from "@/lib/supabase/client";
-import { matchesSectionName, supabaseSyncBridge } from "@/lib/supabase/syncBridge";
+import { matchesSectionName, supabaseSyncBridge, type SyncAttendanceRecordRow } from "@/lib/supabase/syncBridge";
 import { normalizeCourseCode } from "@/components/advising/advisingData";
 import { Badge, Button } from "@/components/ui";
 import { Toast, type ToastTone } from "@/components/ui/Toast";
@@ -23,6 +23,7 @@ import {
   WEEKLY_ROUTINE_DATA,
   type ScheduleSlot,
 } from "@/components/routine/routineData";
+import { computeWeekInfo } from "@/components/admin/routine/adminRoutineData";
 import { RoutineHeaderControls } from "@/components/routine/RoutineHeaderControls";
 import { RoutineDailyList } from "@/components/routine/RoutineDailyList";
 import { RoutineSidebar } from "@/components/routine/RoutineSidebar";
@@ -161,6 +162,8 @@ export default function RoutinePage() {
     const todayName = DAYS_OF_WEEK[new Date().getDay()];
     return working.includes(todayName) ? todayName : working[0] || "Sunday";
   });
+  const [weekOffset, setWeekOffset] = useState(0);
+  const weekInfo = useMemo(() => computeWeekInfo(weekOffset), [weekOffset]);
   const [viewMode, setViewMode] = useState<"daily" | "weekly">("daily");
   const [filterType, setFilterType] = useState<"all" | "theory" | "lab">("all");
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
@@ -171,6 +174,7 @@ export default function RoutinePage() {
   const [swapRequests, setSwapRequests] = useState<SectionSwapRequest[]>([]);
   const [cancellingSwapId, setCancellingSwapId] = useState<string | null>(null);
   const [adminRoutines, setAdminRoutines] = useState<ClassRoutine[]>([]);
+  const [attendanceRecords, setAttendanceRecords] = useState<SyncAttendanceRecordRow[]>([]);
   const [toast, setToast] = useState<{
     open: boolean;
     message: string;
@@ -197,6 +201,14 @@ export default function RoutinePage() {
     void advisingService.hydrateFromSupabase().then(() => {
       setSyncTick((v) => v + 1);
     });
+    if (isLive && currentUser?.id) {
+      void supabaseSyncBridge
+        .fetchAttendanceRecords({
+          studentProfileId: currentUser.id,
+          limit: 500,
+        })
+        .then((rows) => setAttendanceRecords(rows));
+    }
     queueMicrotask(() => {
       loadRoutines();
     });
@@ -232,7 +244,7 @@ export default function RoutinePage() {
       window.removeEventListener("storage", handleUpdate);
       window.removeEventListener("storage", syncMaintenance);
     };
-  }, [currentUser?.role, loadRoutines]);
+  }, [currentUser?.id, isLive, currentUser?.role, loadRoutines]);
 
   const currentUserProfileId = currentUser?.id;
   const currentUserId = currentUserProfileId || "default";
@@ -372,14 +384,42 @@ export default function RoutinePage() {
       rawSlots = WEEKLY_ROUTINE_DATA[selectedDay] || [];
     }
 
+    const targetIso = weekInfo.dayIsoDates[selectedDay] || "";
+    const withAttendance = rawSlots.map((slot) => {
+      if (slot.isBreak || !slot.courseCode || !targetIso) return slot;
+      const normCode = normalizeCourseCode(slot.courseCode);
+      const rec = attendanceRecords.find((r) => {
+        if (normalizeCourseCode(r.courseCode || "") !== normCode) return false;
+        const d = r.attendanceDate || r.dateStr || "";
+        return d.startsWith(targetIso);
+      });
+      if (!rec || rec.status === "unscanned") return slot;
+      const label =
+        rec.status === "present"
+          ? "Present"
+          : rec.status === "late"
+          ? "Late"
+          : rec.status === "excused"
+          ? "Excused"
+          : "Absent";
+      return {
+        ...slot,
+        status:
+          rec.status === "present" || rec.status === "excused"
+            ? ("completed" as const)
+            : slot.status,
+        statusText: label,
+      };
+    });
+
     if (filterType === "theory") {
-      return rawSlots.filter((s) => s.isBreak || (!s.isLab && s.courseCode));
+      return withAttendance.filter((s) => s.isBreak || (!s.isLab && s.courseCode));
     }
     if (filterType === "lab") {
-      return rawSlots.filter((s) => s.isBreak || s.isLab);
+      return withAttendance.filter((s) => s.isBreak || s.isLab);
     }
-    return rawSlots;
-  }, [studentRoutines, isLive, selectedDay, filterType]);
+    return withAttendance;
+  }, [attendanceRecords, studentRoutines, isLive, selectedDay, filterType, weekInfo.dayIsoDates]);
 
   const dayCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -691,13 +731,17 @@ export default function RoutinePage() {
         semesterLabel={student.semester}
         dayCounts={dayCounts}
         activeDays={activeWorkingDays}
+        weekOffset={weekOffset}
+        onChangeWeekOffset={setWeekOffset}
+        weekRangeLabel={weekInfo.rangeLabel}
+        dayDates={weekInfo.dayShortDates}
       />
 
       {/* 2. Main Content View Area */}
       {viewMode === "daily" ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <RoutineDailyList
-            selectedDay={selectedDay}
+            selectedDay={weekInfo.dayFullLabels[selectedDay] || selectedDay}
             activeDaySlots={activeDaySlots}
             onOpenSwapModal={() => {
               if (maintenanceLocked) {

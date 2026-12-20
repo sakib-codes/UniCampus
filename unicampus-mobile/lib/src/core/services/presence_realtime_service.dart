@@ -25,12 +25,41 @@ class PresenceRealtimeService {
   String? _userId;
   PresenceStatus _myStatus = PresenceStatus.active;
   bool _inForeground = true;
+  bool _activeCallProtected = false;
   bool _subscribed = false;
+  Timer? _backgroundGraceTimer;
+  Timer? _remoteGraceTimer;
+  final Map<String, DateTime> _lastSeenOnlineAt = <String, DateTime>{};
+
+  static const Duration _backgroundGrace = Duration(seconds: 6);
+  static const Duration _remoteOfflineGrace = Duration(seconds: 4);
+
+  @visibleForTesting
+  bool get isActiveCallProtected => _activeCallProtected;
+
+  @visibleForTesting
+  bool get shouldTrackPresence =>
+      (_inForeground || _activeCallProtected) &&
+      _myStatus != PresenceStatus.offline;
 
   bool isUserOnline(String userId) {
     final clean = userId.trim();
     if (clean.isEmpty) return false;
     return onlineUserIds.value.contains(clean);
+  }
+
+  /// Keeps the user's presence tracked while an audio/screen call or incoming
+  /// ring is active, even if Android briefly backgrounds or overlays CallKit.
+  void setActiveCallProtection(bool active) {
+    if (_activeCallProtected == active) return;
+    _activeCallProtected = active;
+    if (active) {
+      _backgroundGraceTimer?.cancel();
+      _backgroundGraceTimer = null;
+      unawaited(_applyTracking());
+    } else if (!_inForeground) {
+      _scheduleBackgroundUntrack();
+    }
   }
 
   void connect({
@@ -86,7 +115,26 @@ class PresenceRealtimeService {
   void setAppInForeground(bool inForeground) {
     if (_inForeground == inForeground) return;
     _inForeground = inForeground;
-    unawaited(_applyTracking());
+    if (inForeground) {
+      _backgroundGraceTimer?.cancel();
+      _backgroundGraceTimer = null;
+      unawaited(_applyTracking());
+    } else if (_activeCallProtected) {
+      _backgroundGraceTimer?.cancel();
+      _backgroundGraceTimer = null;
+    } else {
+      _scheduleBackgroundUntrack();
+    }
+  }
+
+  void _scheduleBackgroundUntrack() {
+    _backgroundGraceTimer?.cancel();
+    _backgroundGraceTimer = Timer(_backgroundGrace, () {
+      _backgroundGraceTimer = null;
+      if (!_inForeground && !_activeCallProtected) {
+        unawaited(_applyTracking());
+      }
+    });
   }
 
   Future<void> _applyTracking() async {
@@ -94,7 +142,7 @@ class PresenceRealtimeService {
     final uid = _userId;
     if (channel == null || uid == null || !_subscribed) return;
     try {
-      if (_inForeground && _myStatus != PresenceStatus.offline) {
+      if (shouldTrackPresence) {
         await channel.track({
           'user_id': uid,
           'online_at': DateTime.now().toUtc().toIso8601String(),
@@ -110,18 +158,18 @@ class PresenceRealtimeService {
   void _syncOnlineUsers() {
     final channel = _channel;
     if (channel == null) return;
-    final ids = <String>{};
+    final rawIds = <String>{};
     try {
       final state = channel.presenceState();
       for (final singleState in state) {
         final key = singleState.key.trim();
         if (SupabaseService.isValidUuid(key)) {
-          ids.add(key);
+          rawIds.add(key);
         }
         for (final presence in singleState.presences) {
           final uid = presence.payload['user_id']?.toString().trim() ?? '';
           if (uid.isNotEmpty) {
-            ids.add(uid);
+            rawIds.add(uid);
           }
         }
       }
@@ -129,12 +177,55 @@ class PresenceRealtimeService {
       return;
     }
 
-    if (!setEquals(onlineUserIds.value, ids)) {
-      onlineUserIds.value = Set<String>.unmodifiable(ids);
+    final now = DateTime.now();
+    for (final id in rawIds) {
+      _lastSeenOnlineAt[id] = now;
+    }
+
+    final mergedIds = <String>{...rawIds};
+    Duration? earliestExpiry;
+    final staleKeys = <String>[];
+
+    for (final prevId in onlineUserIds.value) {
+      if (rawIds.contains(prevId)) continue;
+      final lastSeen = _lastSeenOnlineAt[prevId];
+      if (lastSeen == null) continue;
+      final elapsed = now.difference(lastSeen);
+      if (elapsed < _remoteOfflineGrace) {
+        mergedIds.add(prevId);
+        final remaining = _remoteOfflineGrace - elapsed;
+        if (earliestExpiry == null || remaining < earliestExpiry) {
+          earliestExpiry = remaining;
+        }
+      } else {
+        staleKeys.add(prevId);
+      }
+    }
+    for (final key in staleKeys) {
+      _lastSeenOnlineAt.remove(key);
+    }
+
+    _remoteGraceTimer?.cancel();
+    _remoteGraceTimer = null;
+    if (earliestExpiry != null) {
+      _remoteGraceTimer = Timer(
+        earliestExpiry + const Duration(milliseconds: 50),
+        _syncOnlineUsers,
+      );
+    }
+
+    if (!setEquals(onlineUserIds.value, mergedIds)) {
+      onlineUserIds.value = Set<String>.unmodifiable(mergedIds);
     }
   }
 
   Future<void> disconnect() async {
+    _backgroundGraceTimer?.cancel();
+    _backgroundGraceTimer = null;
+    _remoteGraceTimer?.cancel();
+    _remoteGraceTimer = null;
+    _lastSeenOnlineAt.clear();
+    _activeCallProtected = false;
     final channel = _channel;
     _channel = null;
     _userId = null;

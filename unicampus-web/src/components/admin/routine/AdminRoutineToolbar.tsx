@@ -1,6 +1,7 @@
 "use client";
 
 import { motion } from "framer-motion";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Select } from "@/components/ui";
 import { Switch } from "@/components/common/Switch";
 import type { Department } from "@/types/admin";
@@ -12,6 +13,10 @@ interface AdminRoutineToolbarProps {
   selectedDay: string;
   onDayChange: (day: string) => void;
   workingDays?: string[];
+  dayDates?: Record<string, string>;
+  weekOffset?: number;
+  onWeekOffsetChange?: (offset: number) => void;
+  weekRangeLabel?: string;
   capacityFilter: string;
   onCapacityFilterChange: (v: string) => void;
   deptFilter: string;
@@ -30,6 +35,10 @@ export function AdminRoutineToolbar({
   selectedDay,
   onDayChange,
   workingDays = ["Sun", "Mon", "Tue", "Wed", "Thu"],
+  dayDates,
+  weekOffset = 0,
+  onWeekOffsetChange,
+  weekRangeLabel,
   capacityFilter,
   onCapacityFilterChange,
   deptFilter,
@@ -43,6 +52,40 @@ export function AdminRoutineToolbar({
 }: AdminRoutineToolbarProps) {
   return (
     <div className="bg-surface rounded-2xl p-3.5 border border-line flex flex-col gap-3">
+      {onWeekOffsetChange && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-line">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onWeekOffsetChange(weekOffset - 1)}
+              aria-label="Previous week"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <div className="px-2.5 text-xs sm:text-sm font-semibold text-fg tabular-nums whitespace-nowrap">
+              {weekRangeLabel || "This Week"}
+            </div>
+            <button
+              type="button"
+              onClick={() => onWeekOffsetChange(weekOffset + 1)}
+              aria-label="Next week"
+              className="min-w-[44px] min-h-[44px] rounded-xl bg-surface-2 hover:bg-surface border border-line text-fg flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+          {weekOffset !== 0 && (
+            <button
+              type="button"
+              onClick={() => onWeekOffsetChange(0)}
+              className="min-h-[44px] px-3 rounded-xl bg-brand-soft text-brand text-xs font-semibold hover:bg-brand/15 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            >
+              Today
+            </button>
+          )}
+        </div>
+      )}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
           {/* Building Selector Segmented Pills */}
@@ -103,7 +146,14 @@ export function AdminRoutineToolbar({
                         transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                       />
                     )}
-                    {day}
+                    <span className="flex flex-col items-center leading-tight">
+                      <span>{day}</span>
+                      {dayDates?.[day] && (
+                        <span className="text-[11px] font-normal text-fg-muted tabular-nums">
+                          {dayDates[day]}
+                        </span>
+                      )}
+                    </span>
                   </button>
                 );
               })}

@@ -24,6 +24,7 @@ import {
   type PresenceStatus,
 } from "@/lib/presenceStatus";
 import { adminService } from "@/lib/services/adminService";
+import { callSignalingService } from "@/lib/services/callSignalingService";
 import { getSupabaseClient } from "@/lib/supabase/client";
 import {
   generateClientUuid,
@@ -70,6 +71,79 @@ export function toggleReactionInDbMap(
 }
 
 export const MESSAGES_UPDATED_EVENT = "unicampus:messages-updated";
+export const OPEN_CHAT_PEER_EVENT = "unicampus:open-chat-peer";
+export const REMOTE_PRESENCE_GRACE_MS = 5_000;
+
+export function parseMessageTargetUrl(href: string | null | undefined): {
+  peerId: string | null;
+  threadId: string | null;
+} {
+  if (!href) return { peerId: null, threadId: null };
+  const trimmed = href.trim();
+  if (!trimmed.startsWith("/messages")) {
+    return { peerId: null, threadId: null };
+  }
+  const qIdx = trimmed.indexOf("?");
+  if (qIdx === -1) return { peerId: null, threadId: null };
+  const params = new URLSearchParams(trimmed.slice(qIdx + 1));
+  const peer = params.get("peer")?.trim() || null;
+  const thread = params.get("thread")?.trim() || null;
+  return { peerId: peer, threadId: thread };
+}
+
+export function shouldSuppressMessageNotification(params: {
+  pathname: string;
+  visibilityState: string;
+  activeChatPeerId: string | null;
+  targetPeerId: string | null;
+}): boolean {
+  if (params.pathname !== "/messages") return false;
+  if (params.visibilityState !== "visible") return false;
+  if (!params.activeChatPeerId || !params.targetPeerId) return false;
+  return params.activeChatPeerId === params.targetPeerId;
+}
+
+export function computePresenceWithGrace(params: {
+  rawOnlineIds: Set<string>;
+  previousOnlineIds: Set<string>;
+  lastSeenOnlineAt: Map<string, number>;
+  now: number;
+  graceMs?: number;
+  protectedPeerIds?: Set<string>;
+}): { mergedOnlineIds: Set<string>; earliestExpiryMs: number | null } {
+  const graceMs = params.graceMs ?? REMOTE_PRESENCE_GRACE_MS;
+  const merged = new Set<string>(params.rawOnlineIds);
+  for (const id of params.rawOnlineIds) {
+    params.lastSeenOnlineAt.set(id, params.now);
+  }
+  if (params.protectedPeerIds) {
+    for (const id of params.protectedPeerIds) {
+      if (id) {
+        merged.add(id);
+        params.lastSeenOnlineAt.set(id, params.now);
+      }
+    }
+  }
+
+  let earliestExpiryMs: number | null = null;
+  for (const prevId of params.previousOnlineIds) {
+    if (merged.has(prevId)) continue;
+    const lastSeen = params.lastSeenOnlineAt.get(prevId);
+    if (lastSeen == null) continue;
+    const elapsed = params.now - lastSeen;
+    if (elapsed < graceMs) {
+      merged.add(prevId);
+      const remaining = graceMs - elapsed;
+      if (earliestExpiryMs == null || remaining < earliestExpiryMs) {
+        earliestExpiryMs = remaining;
+      }
+    } else {
+      params.lastSeenOnlineAt.delete(prevId);
+    }
+  }
+
+  return { mergedOnlineIds: merged, earliestExpiryMs };
+}
 
 function storageKeyFor(userKey: string): string {
   return `unicampus:messenger-v2:${userKey}`;
@@ -164,7 +238,11 @@ class MessagesService {
     NonNullable<ReturnType<typeof getSupabaseClient>>["channel"]
   > | null = null;
   private presenceListenerAttached = false;
+  private visibilityListenerAttached = false;
+  private activeChatPeerId: string | null = null;
   private onlineUserIds = new Set<string>();
+  private lastSeenOnlineAt = new Map<string, number>();
+  private remotePresenceGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private messageReactionMaps = new Map<string, Record<string, string[]>>();
   private pendingPinByPeer = new Map<
     string,
@@ -172,6 +250,14 @@ class MessagesService {
   >();
   private pendingDeletedIds = new Map<string, number>();
   private pendingSentIds = new Map<string, number>();
+
+  setActiveChatPeerId(peerId: string | null): void {
+    this.activeChatPeerId = peerId && peerId.trim() ? peerId.trim() : null;
+  }
+
+  getActiveChatPeerId(): string | null {
+    return this.activeChatPeerId;
+  }
 
   private readLocal(userKey: string): Conversation[] | null {
     if (typeof window === "undefined") return null;
@@ -283,13 +369,26 @@ class MessagesService {
         continue;
       }
       seenIds.add(existing.id);
+      const realtimeOnline = this.onlineUserIds.has(existing.id);
+      const fallbackRole =
+        existing.category === "faculty"
+          ? "teacher"
+          : existing.category === "office"
+          ? "admin"
+          : "student";
+      const nextPresenceStatus = realtimeOnline
+        ? existing.presenceStatus && existing.presenceStatus !== "Offline"
+          ? existing.presenceStatus
+          : resolveEffectivePresenceStatus("Active", fallbackRole, true)
+        : "Offline";
       liveConvs.push({
         ...existing,
         name: existing.name || "Campus Member",
         role: existing.role || "UniCampus Member",
         category: existing.category || "peers",
         avatar: existing.avatar ?? "",
-        isOnline: this.onlineUserIds.has(existing.id),
+        isOnline: realtimeOnline && nextPresenceStatus !== "Offline",
+        presenceStatus: nextPresenceStatus,
         lastActive: existing.lastActive || "Campus Member",
         unreadCount: existing.unreadCount ?? 0,
         lastMessage: existing.lastMessage || "",
@@ -542,47 +641,100 @@ class MessagesService {
       });
     }
 
+    if (!this.visibilityListenerAttached) {
+      this.visibilityListenerAttached = true;
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible") return;
+        const ch = this.presenceChannel;
+        const activeUid = this.realtimeUserId;
+        if (!ch || !activeUid) return;
+        const myStatus = readCachedPresenceStatus(currentUser.role);
+        if (myStatus !== "Offline") {
+          void ch.track({
+            user_id: activeUid,
+            online_at: new Date().toISOString(),
+          });
+        }
+      });
+    }
+
+    const applyPresenceSnapshot = () => {
+      const state = presenceChannel.presenceState<{ user_id?: string }>();
+      const rawIds = new Set<string>();
+      for (const [key, entries] of Object.entries(state)) {
+        if (isUuid(key)) rawIds.add(key);
+        for (const entry of entries) {
+          if (entry?.user_id) rawIds.add(entry.user_id);
+        }
+      }
+      const callState = callSignalingService.getState();
+      const protectedPeerIds = new Set<string>();
+      if (
+        callState.peerId &&
+        (callState.phase === "ringing_out" ||
+          callState.phase === "ringing_in" ||
+          callState.phase === "connecting" ||
+          callState.phase === "connected")
+      ) {
+        protectedPeerIds.add(callState.peerId);
+      }
+
+      const { mergedOnlineIds, earliestExpiryMs } = computePresenceWithGrace({
+        rawOnlineIds: rawIds,
+        previousOnlineIds: this.onlineUserIds,
+        lastSeenOnlineAt: this.lastSeenOnlineAt,
+        now: Date.now(),
+        graceMs: REMOTE_PRESENCE_GRACE_MS,
+        protectedPeerIds,
+      });
+      this.onlineUserIds = mergedOnlineIds;
+
+      if (this.remotePresenceGraceTimer) {
+        clearTimeout(this.remotePresenceGraceTimer);
+        this.remotePresenceGraceTimer = null;
+      }
+      if (earliestExpiryMs != null) {
+        this.remotePresenceGraceTimer = setTimeout(() => {
+          this.remotePresenceGraceTimer = null;
+          if (this.presenceChannel === presenceChannel) {
+            applyPresenceSnapshot();
+          }
+        }, earliestExpiryMs + 60);
+      }
+
+      // Also refresh cached local conversations immediately so UI updates without waiting for a full profile fetch
+      if (typeof window !== "undefined") {
+        const cached = this.readLocal(currentUser.id);
+        if (cached) {
+          const refreshed = cached.map((c) => {
+            const online = mergedOnlineIds.has(c.id);
+            const nextStatus = online
+              ? c.presenceStatus && c.presenceStatus !== "Offline"
+                ? c.presenceStatus
+                : resolveEffectivePresenceStatus(
+                    "Active",
+                    c.category === "faculty"
+                      ? "teacher"
+                      : c.category === "office"
+                      ? "admin"
+                      : "student",
+                    true
+                  )
+              : "Offline";
+            return {
+              ...c,
+              isOnline: online && nextStatus !== "Offline",
+              presenceStatus: nextStatus,
+            };
+          });
+          this.writeLocal(currentUser.id, refreshed);
+        }
+        window.dispatchEvent(new Event(MESSAGES_UPDATED_EVENT));
+      }
+    };
+
     presenceChannel
-      .on("presence", { event: "sync" }, () => {
-        const state = presenceChannel.presenceState<{ user_id?: string }>();
-        const ids = new Set<string>();
-        for (const [key, entries] of Object.entries(state)) {
-          if (isUuid(key)) ids.add(key);
-          for (const entry of entries) {
-            if (entry?.user_id) ids.add(entry.user_id);
-          }
-        }
-        this.onlineUserIds = ids;
-        // Also refresh cached local conversations immediately so UI updates without waiting for a full profile fetch
-        if (typeof window !== "undefined") {
-          const cached = this.readLocal(currentUser.id);
-          if (cached) {
-            const refreshed = cached.map((c) => {
-              const online = ids.has(c.id);
-              const nextStatus = online
-                ? c.presenceStatus && c.presenceStatus !== "Offline"
-                  ? c.presenceStatus
-                  : resolveEffectivePresenceStatus(
-                      "Active",
-                      c.category === "faculty"
-                        ? "teacher"
-                        : c.category === "office"
-                        ? "admin"
-                        : "student",
-                      true
-                    )
-                : "Offline";
-              return {
-                ...c,
-                isOnline: online && nextStatus !== "Offline",
-                presenceStatus: nextStatus,
-              };
-            });
-            this.writeLocal(currentUser.id, refreshed);
-          }
-          window.dispatchEvent(new Event(MESSAGES_UPDATED_EVENT));
-        }
-      })
+      .on("presence", { event: "sync" }, applyPresenceSnapshot)
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
           const myStatus = currentUser.availability_status

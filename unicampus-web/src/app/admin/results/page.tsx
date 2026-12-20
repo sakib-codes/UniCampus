@@ -93,6 +93,7 @@ export default function AdminResultsPage() {
   const [newTermYear, setNewTermYear] = useState(() => String(new Date().getFullYear()));
   const [newTermType, setNewTermType] = useState<ExamTermType>("annual");
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<"success" | "danger">("success");
 
   useEffect(() => {
     const sync = async () => {
@@ -400,11 +401,22 @@ export default function AdminResultsPage() {
     return { total, passed, aPlus, passRate };
   }, [isDemoMode, tabulationRows]);
 
-  const handleTogglePublish = () => {
+  const handleTogglePublish = async () => {
     if (isDeptAdmin || !activeExam) return;
     const next = !activeExam.is_published;
-    bdEducationService.toggleExamTermPublish(activeExam.id, next);
+    const res = await bdEducationService.toggleExamTermPublishAsync(
+      activeExam.id,
+      next
+    );
     setTick((t) => t + 1);
+    if (!res.ok) {
+      setToastTone("danger");
+      setToastMsg(
+        `Failed to update ${activeExam.name}: ${res.error || "Unknown error"}`
+      );
+      return;
+    }
+    setToastTone("success");
     setToastMsg(
       next
         ? `Published ${activeExam.name} results to Student & Guardian portals.`
@@ -481,7 +493,7 @@ export default function AdminResultsPage() {
       <Toast
         open={Boolean(toastMsg)}
         message={toastMsg ?? ""}
-        tone="success"
+        tone={toastTone}
         onClose={() => setToastMsg(null)}
       />
 

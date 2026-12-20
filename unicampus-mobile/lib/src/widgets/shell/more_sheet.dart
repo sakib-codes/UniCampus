@@ -338,6 +338,12 @@ class _MoreSheetState extends State<MoreSheet> {
           title: AppLocale.pick('Academics', 'একাডেমিক্স'),
           items: [
             _MoreItem(
+              icon: Icons.qr_code_scanner_rounded,
+              title: AppLocale.pick('Attendance & QR', 'উপস্থিতি ও কিউআর'),
+              subtitle: AppLocale.pick('Scan QR, PIN & corrections', 'কিউআর স্ক্যান, পিন ও সংশোধন'),
+              route: '/student/attendance',
+            ),
+            _MoreItem(
               icon: Icons.menu_book_outlined,
               title: AppLocale.pick('Course Materials', 'পাঠ্যসামগ্রী'),
               subtitle: AppLocale.pick('Lecture notes & PDFs', 'লেকচার নোট ও পিডিএফ'),

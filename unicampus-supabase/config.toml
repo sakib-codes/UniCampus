@@ -5,3 +5,6 @@ verify_jwt = false
 
 [functions.cleanup-ephemeral-tokens]
 verify_jwt = false
+
+[functions.class-reminder-push]
+verify_jwt = false

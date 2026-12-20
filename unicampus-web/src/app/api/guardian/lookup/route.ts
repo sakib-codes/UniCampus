@@ -9,6 +9,7 @@ export interface GuardianChildSummary {
   student_id: string | null;
   department_id: string | null;
   department_name: string | null;
+  department_code: string | null;
   semester_id: string | null;
   semester_name: string | null;
   avatar_url: string | null;
@@ -21,6 +22,28 @@ export interface GuardianChildSummary {
   class_roll: number | null;
   is_approved: boolean;
   account_status: string;
+  academic_hold?: boolean;
+  financial_hold?: boolean;
+}
+
+function deriveDeptCode(name?: string | null, code?: string | null): string | null {
+  const cleanCode = (code || "").trim().toUpperCase();
+  if (cleanCode && cleanCode !== "GEN") return cleanCode;
+  const cleanName = (name || "").trim();
+  if (!cleanName) return null;
+  const stopWords = new Set(["of", "and", "in", "the", "for", "&"]);
+  const words = cleanName
+    .split(/\s+/)
+    .filter((w) => w.length > 0 && !stopWords.has(w.toLowerCase()));
+  if (words.length === 1) {
+    return words[0].slice(0, 4).toUpperCase();
+  }
+  const acronym = words
+    .map((w) => w[0])
+    .join("")
+    .toUpperCase()
+    .slice(0, 6);
+  return acronym || null;
 }
 
 export interface GuardianAttendanceStats {
@@ -122,7 +145,7 @@ export async function POST(req: NextRequest) {
     const { data: candidates, error: profileErr } = await supabaseAdmin
       .from("profiles")
       .select(
-        "id, full_name, role, student_id, department_id, semester_id, avatar_url, program_id, program_name, academic_group, section_name, shift_name, academic_year, class_roll, father_phone, mother_phone, emergency_phone, is_approved, account_status, departments:department_id(name, code), semesters:semester_id(name)"
+        "id, full_name, role, student_id, department_id, semester_id, avatar_url, program_id, program_name, academic_group, section_name, shift_name, academic_year, class_roll, father_phone, mother_phone, emergency_phone, is_approved, account_status, academic_hold, financial_hold, departments:department_id(name, code), semesters:semester_id(name)"
       )
       .eq("role", "student")
       .or(
@@ -148,13 +171,16 @@ export async function POST(req: NextRequest) {
     const children: GuardianChildSummary[] = matchedRows.map((row) => {
       const depts = row.departments as { name?: string; code?: string } | null | undefined;
       const sems = row.semesters as { name?: string } | null | undefined;
+      const deptName = depts?.name ? String(depts.name) : null;
+      const deptCode = deriveDeptCode(deptName, depts?.code ?? null);
       return {
         id: String(row.id),
         full_name: String(row.full_name || ""),
         role: "student",
         student_id: row.student_id ? String(row.student_id) : null,
         department_id: row.department_id ? String(row.department_id) : null,
-        department_name: depts?.name ? String(depts.name) : null,
+        department_name: deptName,
+        department_code: deptCode,
         semester_id: row.semester_id ? String(row.semester_id) : null,
         semester_name: sems?.name ? String(sems.name) : null,
         avatar_url: row.avatar_url ? String(row.avatar_url) : null,
@@ -167,6 +193,8 @@ export async function POST(req: NextRequest) {
         class_roll: typeof row.class_roll === "number" ? row.class_roll : null,
         is_approved: Boolean(row.is_approved ?? false),
         account_status: String(row.account_status || "pending"),
+        academic_hold: Boolean(row.academic_hold ?? false),
+        financial_hold: Boolean(row.financial_hold ?? false),
       };
     });
 

@@ -628,6 +628,18 @@ class _AdminResultsScreenState extends State<AdminResultsScreen> {
         'actor_name': AuthController.instance.user.name,
       });
       await _loadLiveData();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              nextPublished
+                  ? 'Published "${term.name}" to Student & Guardian portals.'
+                  : 'Set "${term.name}" back to Draft.',
+            ),
+          ),
+        );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
